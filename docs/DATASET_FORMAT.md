@@ -132,7 +132,7 @@ Conventions (normative):
 | `streams.video_<id>` | `type`, `uri` | `camera`; original file name of the upload |
 | `streams.video_<id>.stream_properties` | `video_id`, `checksum_sha256` | Always present |
 | `streams.video_<id>.stream_properties` | `duration_s`, `fps` | Omitted when unknown |
-| `actions.<candidate_id>` | `name` | `<action name as lowercase [a-z0-9] slug, "_" separated>_<candidate_id>` (`action_<candidate_id>` without action) |
+| `actions.<candidate_id>` | `name` | `<action name as lowercase [a-z0-9] slug, "_" separated>_<candidate_id>` (`action_<candidate_id>` when the slug is empty or there is no action) |
 | `actions.<candidate_id>` | `type` | Action name (the label); empty string without action |
 | `action_data.num` | `action_id` | VLM Annotate action ID (omitted without action) |
 | `action_data.num` | `t_start_s`, `t_end_s` | Final interval |

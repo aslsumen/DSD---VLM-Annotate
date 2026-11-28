@@ -910,7 +910,7 @@ def _openlabel_document(
         candidate_id = item["candidate_id"]
         name = action["name"] if action else ""
         actions[str(candidate_id)] = {
-            "name": f"{_slug(name)}_{candidate_id}" if action else f"action_{candidate_id}",
+            "name": f"{_slug(name) or 'action'}_{candidate_id}",
             "type": name,
             "action_data": {"num": num, "text": text, "boolean": boolean},
         }
