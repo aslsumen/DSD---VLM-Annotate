@@ -265,3 +265,20 @@ def test_reaper_runs_before_claim_in_run_once(client, settings, app, probe, extr
     assert worker.run_once() is True  # reaps, then re-claims and completes
     row = _row(job_id)
     assert (row.status, row.attempts) == (JobStatus.succeeded, 2)
+
+
+def test_engine_owns_most_of_the_progress_bar(client, worker, monkeypatch) -> None:
+    job_id = _queued_job(client)
+    seen: list[float] = []
+
+    class Reporting(HookAdapter):
+        def propose(self, request):
+            for fraction in (0.0, 0.5, 1.0):
+                request.progress(fraction)
+                seen.append(_row(job_id).progress)
+            return [ProposedInterval(1.0, 4.0, 0.9, "x")]
+
+    monkeypatch.setattr("app.worker.get_adapter", lambda name, cfg: Reporting(lambda: None))
+    assert worker.run_once() is True
+    assert seen == [0.05, 0.45, 0.85]  # engine: 0.05 -> 0.85; clips and rows share the rest
+    assert _row(job_id).progress == 1.0

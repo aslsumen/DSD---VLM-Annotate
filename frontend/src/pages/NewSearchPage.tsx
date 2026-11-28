@@ -8,7 +8,7 @@ import { useRef, useState } from "react";
 
 import { ErrorNotice, Frame, Loading, Notice, PageHeader } from "../components/ui";
 import { api, toApiError, type ApiError } from "../lib/api";
-import { useApiData } from "../lib/hooks";
+import { useApiData, useSearchPolling } from "../lib/hooks";
 import { prepareSearch } from "../lib/operations";
 import { navigate } from "../lib/router";
 import { promptTitle, uniqueName } from "../lib/search";
@@ -40,6 +40,15 @@ export function NewSearchPage({ datasetId }: { datasetId: number }) {
   const submitting = useRef(false);
   const [pending, setPending] = useState<Awaited<ReturnType<typeof prepareSearch>> | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
+
+  // An upload still in flight has no Video row yet (the backend creates it as `ready` when the POST ends), so
+  // keep refreshing until a video is ready and none is still processing. Reloads keep the form state.
+  const videosNow = data.data?.videos;
+  const settled =
+    !!videosNow &&
+    videosNow.some((video) => video.status === "ready") &&
+    !videosNow.some((video) => video.status === "uploaded");
+  useSearchPolling(data, !!videosNow && !settled, 3000);
 
   if (data.loading && !data.data) {
     return (
@@ -94,7 +103,8 @@ export function NewSearchPage({ datasetId }: { datasetId: number }) {
       />
       {ready.length === 0 ? (
         <Notice tone="warning" title="No video to search">
-          Upload at least one MP4 video to this dataset first.
+          Upload at least one MP4 video to this dataset first. If an upload is still in progress, this page
+          updates by itself when the video is ready.
         </Notice>
       ) : null}
       <Frame className="form-frame">

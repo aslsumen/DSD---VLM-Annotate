@@ -14,7 +14,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
-import yaml
 
 from . import fusion, persistence as P, refinement
 from .adapters.base import make_backend
@@ -43,6 +42,7 @@ class _Job:
     verifier: object = None
     timings: dict = field(default_factory=dict)
     progress: Callable[[float], None] | None = None
+    last_progress: float = 0.0
 
 
 def _write_json(path: Path, obj) -> None:
@@ -107,8 +107,17 @@ def _ground_one(job: _Job, q: Query, w: Window) -> None:
 
 def _report(job: _Job, fraction: float) -> None:
     """Progress in [0, 1]; runs on the calling thread, so an exception from the callback aborts the job."""
+    fraction = max(fraction, job.last_progress)  # monotonic: phases and Stage-C passes never move the bar back
+    job.last_progress = fraction
     if job.progress:
         job.progress(fraction)
+
+
+# Display-only phase weights, calibrated from measured timings (scan ~45%, refine ~55% of wall time with verify
+# off). They only shape the progress bar; they never affect results.
+def _phase_ends(job: _Job) -> tuple[float, float]:
+    """(scan_end, refine_end) as fractions of the whole job; verify, when enabled, gets the remaining slice."""
+    return (0.4, 0.85) if job.settings.verify.enabled else (0.45, 1.0)
 
 
 def _ground_all(job: _Job, windows: list[Window], queries: list[Query], on_window=None) -> None:
@@ -146,7 +155,8 @@ def _hash(job: _Job, settings: Settings | None) -> str:
 
 def _scan(job: _Job) -> None:
     P.set_job_state(job.conn, job.job_id, "scanning")
-    _ground_all(job, _coarse_windows(job), job.queries, lambda done, total: _report(job, 0.8 * done / total))
+    end = _phase_ends(job)[0]
+    _ground_all(job, _coarse_windows(job), job.queries, lambda done, total: _report(job, end * done / total))
 
 
 def _refine(job: _Job) -> None:
@@ -154,18 +164,25 @@ def _refine(job: _Job) -> None:
     st = job.settings
     if not st.refine.enabled:
         return
-    for n, q in enumerate(job.queries, 1):
+    lo, hi = _phase_ends(job)
+    for n, q in enumerate(job.queries):
+        a = lo + (hi - lo) * n / len(job.queries)  # this query's equal slice [a, b] of the refine phase
+        b = lo + (hi - lo) * (n + 1) / len(job.queries)
         spans = refinement.plan_spans(_events(job, q, "coarse"), job.info.duration_sec,
                                       coarse=st.coarse, refine=st.refine)
         tiles = [t for sp in spans for t in refinement.tile(sp.start, sp.end, st.refine.window_seconds)]
-        _ground_all(job, _refine_windows(job, tiles), [q])
+        # the initial tile batch fills the first 80% of the slice, Stage-C passes creep through the rest, never past b
+        _ground_all(job, _refine_windows(job, tiles), [q],
+                    lambda done, total: _report(job, a + 0.8 * (b - a) * done / total))
         for _ in range(64):  # Stage C; terminates because each pass grows a span toward max_span_seconds
             tiles, spans = refinement.extend_spans(spans, _events(job, q), job.info.duration_sec,
                                                    refine=st.refine, grid_seconds=st.fusion.grid_seconds)
             if not tiles:
                 break
-            _ground_all(job, _refine_windows(job, tiles), [q])
-        _report(job, 0.8 + 0.2 * n / len(job.queries))
+            base = job.last_progress  # each pass covers half of what is left of the slice
+            _ground_all(job, _refine_windows(job, tiles), [q],
+                        lambda done, total, base=base: _report(job, base + 0.5 * (b - base) * done / total))
+        _report(job, b)
 
 
 def _verdict_key(e, model: str) -> str:
@@ -177,8 +194,12 @@ def _verify(job: _Job) -> None:
     if not job.settings.verify.enabled:
         return
     P.set_job_state(job.conn, job.job_id, "verifying")
-    for q in job.queries:
-        for e in _events(job, q, None, job.settings):
+    per_query = [(q, _events(job, q, None, job.settings)) for q in job.queries]
+    total, done, lo = sum(len(evs) for _, evs in per_query), 0, _phase_ends(job)[1]
+    for q, evs in per_query:
+        for e in evs:
+            _report(job, lo + (1 - lo) * done / total)
+            done += 1
             key = _verdict_key(e, job.settings.verify.model)
             if P.get_verdict(job.conn, key) is not None:
                 continue

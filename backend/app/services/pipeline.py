@@ -523,6 +523,7 @@ def _run_candidate_job(
 
     duration = float(video.duration_seconds)
     job.adapter_version = adapter.version
+    # The engine is ~95% of wall time, so it owns most of the bar: engine 0.05-0.85, rows 0.88, clips to 0.99.
     _set_progress(session, job, 0.05)
 
     job_id, video_id = job.id, video.id
@@ -537,7 +538,7 @@ def _run_candidate_job(
         # Stable per job id so a resumable engine can pick up where a failed attempt stopped.
         work_dir=storage.path_for(engine_job_key(job_id)),
         feature_cache_dir=storage.path_for(feature_cache_key(video_id)),
-        progress=lambda fraction: _set_progress(session, job, 0.05 + 0.30 * fraction),
+        progress=lambda fraction: _set_progress(session, job, 0.05 + 0.80 * fraction),
     )
     try:
         proposals = adapter.propose(request)
@@ -561,7 +562,7 @@ def _run_candidate_job(
     # Retries must be idempotent: clear any partial rows from a previous attempt.
     session.execute(delete(Candidate).where(Candidate.job_id == job.id))
     session.flush()
-    _set_progress(session, job, 0.35)
+    _set_progress(session, job, 0.85)
 
     if exhaustive:  # keep everything, likely ones first for reviewers
         ordered = sorted(proposals, key=lambda p: (-p.score, p.start_seconds))
@@ -608,7 +609,7 @@ def _run_candidate_job(
         session.add(candidate)
         created.append(candidate)
     session.flush()
-    _set_progress(session, job, 0.55)
+    _set_progress(session, job, 0.88)
 
     failures = 0
     for index, candidate in enumerate(created, start=1):
@@ -616,7 +617,7 @@ def _run_candidate_job(
         # fenced only at the bottom of the loop, so a job whose video was deleted
         # while the extractor was paused still wrote its file — a file no row
         # referenced, because the delete had already collected the candidates.
-        _set_progress(session, job, 0.55 + 0.4 * (index - 1) / len(created))
+        _set_progress(session, job, 0.88 + 0.11 * (index - 1) / len(created))
         candidate_id, created_at = candidate.id, candidate.created_at
         clip_key = f"clips/{candidate_id}-{uuid4().hex}.mp4"
         try:
@@ -651,7 +652,7 @@ def _run_candidate_job(
             candidate.clip_status = ClipStatus.failed
             candidate.clip_error = f"{exc.code}: {exc}"
             logger.warning("clip extraction failed for candidate %s: %s", candidate.id, exc)
-        _set_progress(session, job, 0.55 + 0.4 * index / len(created))
+        _set_progress(session, job, 0.88 + 0.11 * index / len(created))
 
     if failures:
         job.error_code = "CLIP_EXTRACTION_PARTIAL"
