@@ -12,12 +12,13 @@ import { navigate } from "../lib/router";
 import { useSession } from "../lib/session";
 
 function AuthLayout({ children }: { children: ReactNode }) {
-  const { hasRetainedToken, signOut } = useSession();
+  const { hasRetainedToken, signOut, notice } = useSession();
   return (
     <div className="auth-screen">
       <div className="auth-card">
         <Brand large />
         <Frame className="auth-frame">
+          {notice && <p className="muted" role="status">{notice}</p>}
           {children}
           {hasRetainedToken && (
             <button className="btn btn-secondary" onClick={() => void signOut()}>Sign out</button>
@@ -91,7 +92,6 @@ export function SignInPage() {
     <AuthLayout>
       <form className="stack" onSubmit={(event) => void submit(event)}>
         <h2>Sign in</h2>
-        {session.notice ? <p className="muted" role="status">{session.notice}</p> : null}
         <div className="field">
           <label htmlFor="signin-email">Email</label>
           <input

@@ -87,6 +87,12 @@ try {
         } else {
           release();
           await page.getByText(/Server sign-out could not be confirmed/).waitFor();
+          if (action === "sign out") {
+            await page.getByRole("link", { name: /forgot/i }).click();
+            await heading("Reset your password").waitFor();
+            await page.getByText(/Server sign-out could not be confirmed/).waitFor();
+            await page.getByRole("link", { name: "Back to sign in" }).click();
+          }
           const count = checks;
           await page.clock.fastForward(95000);
           await heading("Sign in").waitFor();
