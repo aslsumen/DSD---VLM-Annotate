@@ -1,77 +1,433 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "VLM Annotate export (OpenLABEL profile)",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "VLM Annotate export (OpenLABEL 1.0.0 profile)",
+  "description": "Profile of OpenLABEL 1.0.0 describing openlabel.json inside the dataset-export ZIP. Documents that satisfy it also satisfy openlabel_json_schema-v1.0.0.json.",
   "type": "object",
-  "required": ["openlabel"],
+  "required": [
+    "openlabel"
+  ],
+  "additionalProperties": false,
   "properties": {
     "openlabel": {
       "type": "object",
-      "required": ["metadata", "streams", "actions"],
+      "required": [
+        "metadata",
+        "streams",
+        "actions"
+      ],
+      "additionalProperties": false,
       "properties": {
         "metadata": {
           "type": "object",
-          "required": ["schema_version", "exported_at", "reviewer", "model", "dataset", "time_unit"],
+          "required": [
+            "schema_version",
+            "name",
+            "project",
+            "exported_at",
+            "time_unit",
+            "interval_convention"
+          ],
           "properties": {
-            "schema_version": { "const": "1.0.0" },
-            "name": { "type": "string" },
-            "exported_at": { "type": "string", "format": "date-time" },
-            "reviewer": { "type": "string", "minLength": 1 },
-            "model": { "type": "string", "minLength": 1 },
-            "dataset": { "type": "string", "minLength": 1 },
-            "time_unit": { "const": "seconds" }
+            "schema_version": {
+              "const": "1.0.0"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "project": {
+              "type": "string"
+            },
+            "exported_at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "time_unit": {
+              "const": "seconds"
+            },
+            "interval_convention": {
+              "const": "source-video-relative, half-open [start, end)"
+            }
           }
         },
         "streams": {
           "type": "object",
-          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^video_[0-9]+$"
+          },
           "additionalProperties": {
             "type": "object",
-            "required": ["type", "uri"],
+            "required": [
+              "type",
+              "uri",
+              "stream_properties"
+            ],
+            "additionalProperties": false,
             "properties": {
-              "type": { "type": "string" },
-              "uri": { "type": "string", "minLength": 1 },
-              "description": { "type": "string" }
+              "type": {
+                "const": "camera"
+              },
+              "uri": {
+                "type": "string",
+                "minLength": 1
+              },
+              "stream_properties": {
+                "type": "object",
+                "required": [
+                  "video_id",
+                  "checksum_sha256"
+                ],
+                "properties": {
+                  "video_id": {
+                    "type": "integer"
+                  },
+                  "duration_s": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "fps": {
+                    "type": "number",
+                    "exclusiveMinimum": 0
+                  },
+                  "checksum_sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                }
+              }
             }
           }
         },
         "actions": {
           "type": "object",
-          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[0-9]+$"
+          },
           "additionalProperties": {
             "type": "object",
-            "required": ["type", "attributes"],
+            "required": [
+              "name",
+              "type",
+              "action_data"
+            ],
+            "additionalProperties": false,
             "properties": {
-              "name": { "type": "string" },
-              "type": { "type": "string", "minLength": 1 },
-              "stream": { "type": "string" },
-              "attributes": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "type": {
+                "type": "string"
+              },
+              "action_data": {
                 "type": "object",
-                "required": ["num", "text", "boolean"],
+                "required": [
+                  "num",
+                  "text",
+                  "boolean"
+                ],
+                "additionalProperties": false,
                 "properties": {
                   "num": {
                     "type": "array",
-                    "items": { "$ref": "#/$defs/namedVal" },
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "name",
+                        "val"
+                      ],
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "val": {
+                          "type": "number"
+                        }
+                      }
+                    },
                     "allOf": [
-                      { "contains": { "type": "object", "required": ["name", "val"], "properties": { "name": { "const": "t_start_s" }, "val": { "type": "number" } } } },
-                      { "contains": { "type": "object", "required": ["name", "val"], "properties": { "name": { "const": "t_end_s" }, "val": { "type": "number" } } } },
-                      { "contains": { "type": "object", "required": ["name", "val"], "properties": { "name": { "const": "original_t_start_s" }, "val": { "type": "number" } } } },
-                      { "contains": { "type": "object", "required": ["name", "val"], "properties": { "name": { "const": "original_t_end_s" }, "val": { "type": "number" } } } },
-                      { "contains": { "type": "object", "required": ["name", "val"], "properties": { "name": { "const": "score" }, "val": { "type": "number", "minimum": 0, "maximum": 1 } } } }
+                      {
+                        "contains": {
+                          "type": "object",
+                          "required": [
+                            "name",
+                            "val"
+                          ],
+                          "properties": {
+                            "name": {
+                              "const": "t_start_s"
+                            },
+                            "val": {
+                              "type": "number"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "contains": {
+                          "type": "object",
+                          "required": [
+                            "name",
+                            "val"
+                          ],
+                          "properties": {
+                            "name": {
+                              "const": "t_end_s"
+                            },
+                            "val": {
+                              "type": "number"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "contains": {
+                          "type": "object",
+                          "required": [
+                            "name",
+                            "val"
+                          ],
+                          "properties": {
+                            "name": {
+                              "const": "original_t_start_s"
+                            },
+                            "val": {
+                              "type": "number"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "contains": {
+                          "type": "object",
+                          "required": [
+                            "name",
+                            "val"
+                          ],
+                          "properties": {
+                            "name": {
+                              "const": "original_t_end_s"
+                            },
+                            "val": {
+                              "type": "number"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "contains": {
+                          "type": "object",
+                          "required": [
+                            "name",
+                            "val"
+                          ],
+                          "properties": {
+                            "name": {
+                              "const": "score"
+                            },
+                            "val": {
+                              "type": "number"
+                            }
+                          }
+                        }
+                      }
                     ]
                   },
                   "text": {
                     "type": "array",
-                    "items": { "$ref": "#/$defs/namedVal" },
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "name",
+                        "val"
+                      ],
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "val": {
+                          "type": "string"
+                        }
+                      }
+                    },
                     "allOf": [
-                      { "contains": { "type": "object", "required": ["name", "val"], "properties": { "name": { "const": "prompt" }, "val": { "type": "string", "minLength": 1 } } } },
-                      { "contains": { "type": "object", "required": ["name", "val"], "properties": { "name": { "const": "review_status" }, "val": { "enum": ["accepted", "rejected", "unreviewed"] } } } }
+                      {
+                        "contains": {
+                          "type": "object",
+                          "required": [
+                            "name",
+                            "val"
+                          ],
+                          "properties": {
+                            "name": {
+                              "const": "stream"
+                            },
+                            "val": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "contains": {
+                          "type": "object",
+                          "required": [
+                            "name",
+                            "val"
+                          ],
+                          "properties": {
+                            "name": {
+                              "const": "prompt"
+                            },
+                            "val": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "contains": {
+                          "type": "object",
+                          "required": [
+                            "name",
+                            "val"
+                          ],
+                          "properties": {
+                            "name": {
+                              "const": "review_status"
+                            },
+                            "val": {
+                              "enum": [
+                                "true_positive",
+                                "false_positive",
+                                "unreviewed"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "contains": {
+                          "type": "object",
+                          "required": [
+                            "name",
+                            "val"
+                          ],
+                          "properties": {
+                            "name": {
+                              "const": "model"
+                            },
+                            "val": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "contains": {
+                          "type": "object",
+                          "required": [
+                            "name",
+                            "val"
+                          ],
+                          "properties": {
+                            "name": {
+                              "const": "model_version"
+                            },
+                            "val": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
                     ]
                   },
                   "boolean": {
                     "type": "array",
-                    "items": { "$ref": "#/$defs/namedVal" },
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "name",
+                        "val"
+                      ],
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "val": {
+                          "type": "boolean"
+                        }
+                      }
+                    },
                     "allOf": [
-                      { "contains": { "type": "object", "required": ["name", "val"], "properties": { "name": { "const": "score_calibrated" }, "val": { "type": "boolean" } } } }
+                      {
+                        "contains": {
+                          "type": "object",
+                          "required": [
+                            "name",
+                            "val"
+                          ],
+                          "properties": {
+                            "name": {
+                              "const": "corrected"
+                            },
+                            "val": {
+                              "type": "boolean"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "contains": {
+                          "type": "object",
+                          "required": [
+                            "name",
+                            "val"
+                          ],
+                          "properties": {
+                            "name": {
+                              "const": "proposal_clamped"
+                            },
+                            "val": {
+                              "type": "boolean"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "contains": {
+                          "type": "object",
+                          "required": [
+                            "name",
+                            "val"
+                          ],
+                          "properties": {
+                            "name": {
+                              "const": "score_calibrated"
+                            },
+                            "val": {
+                              "const": false
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "contains": {
+                          "type": "object",
+                          "required": [
+                            "name",
+                            "val"
+                          ],
+                          "properties": {
+                            "name": {
+                              "const": "mock"
+                            },
+                            "val": {
+                              "type": "boolean"
+                            }
+                          }
+                        }
+                      }
                     ]
                   }
                 }
@@ -79,15 +435,6 @@
             }
           }
         }
-      }
-    }
-  },
-  "$defs": {
-    "namedVal": {
-      "type": "object",
-      "required": ["name", "val"],
-      "properties": {
-        "name": { "type": "string" }
       }
     }
   }

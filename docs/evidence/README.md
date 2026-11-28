@@ -8,6 +8,7 @@ each file is the JSON result of a script that actually ran.
 | File | Producer | What it proves |
 |---|---|---|
 | `smoke-e2e-20261105-170733.json` | `scripts/smoke_e2e.py` | 26/26 checks on a real 2-minute H.264/AAC video: upload, ffmpeg probe, async job via the real worker, candidate intervals in range, real clip extraction, clip decodability, annotation, async export, archive contents, corrected-boundary precedence, mock provenance |
+| `openlabel-validation-20261128.txt` | `pytest backend/tests/test_export_openlabel.py` | `openlabel.json` from a real export validates against the official OpenLABEL 1.0.0 schema and `docs/export/export-schema.json`; the committed example validates against both |
 
 Each run creates a new timestamped file; keep them all (they are cheap) and reference the one used in the
 weekly report.

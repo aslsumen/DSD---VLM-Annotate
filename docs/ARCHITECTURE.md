@@ -98,7 +98,7 @@ flowchart LR
   success), resumes from a per-job work dir `data/storage/engine/job-<id>/` on retry, and loads the model once
   per worker. `POST /projects/{id}/actions/{id}/jobs` queues one job per video. It also keeps a per-video
   visual feature cache under `data/storage/engine/features/` (see "Visual feature cache" below).
-- Export is a ZIP with `manifest.json` + `labels.csv` + clips (not OpenLABEL JSON).
+- Export is a ZIP with `manifest.json` + `labels.csv` + `openlabel.json` + clips. `openlabel.json` is OpenLABEL 1.0.0 (see [DATASET_FORMAT.md](DATASET_FORMAT.md)); the dataset/search-scoped export API (`POST /api/exports`) does not exist yet.
 
 ### Visual feature cache
 

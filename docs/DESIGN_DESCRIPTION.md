@@ -72,7 +72,7 @@ and export), so a separate engine service is not built.
 | Object storage | **Local filesystem** behind a `StorageBackend` protocol |
 | Detection engine | `mock` adapter is the default (deterministic, labelled); `videojev` adapter runs the VideoJev-4B engine in the worker (opt-in, GPU). Backend tests (fake engine) and engine tests pass; real-model smoke on the 8 GB laptop is pending (2026-11-16). Gemini verify is off in the adapter |
 | Auth | **Optional single bearer token**; no users, roles, invitations, sessions |
-| Export | **ZIP + manifest + CSV**; no OpenLABEL JSON |
+| Export | **ZIP + manifest + CSV + `openlabel.json`** (OpenLABEL 1.0.0); dataset/search-scoped export API (`POST /api/exports`) does not exist yet |
 | Tests | 80 backend + 21 UI + real-ffmpeg smoke (26/26) |
 
 **Reuse:** media upload/probe/range streaming, clip extraction, job queue semantics, candidate model with

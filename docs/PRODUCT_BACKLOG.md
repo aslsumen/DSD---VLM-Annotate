@@ -21,7 +21,7 @@ not person-hours. Team velocity is unknown until Sprint 2 closes, so all sizing 
 | E9 Optional | Multi-model, comparison UI, active learning, tracking | Deferred |
 | E10 Accounts and access | Users, **global roles**, invitations, sessions, sign-out, lockout | In progress — MVP Must (users, global roles, invitations, sessions, sign-out and lockout implemented in the API; UI and password reset/deactivation pending) |
 | E11 Dataset and search domain | Dataset entity, assignments, search = one prompt over all videos | In progress — MVP Must (datasets, memberships, searches, per-video fan-out and status aggregation implemented; UI pending) |
-| E12 JSON export (OpenLABEL) | Multi-interval JSON, reviewer provenance, optional negatives | Not started — MVP Must |
+| E12 JSON export (OpenLABEL) | Multi-interval JSON, reviewer provenance, optional negatives | `openlabel.json` in the project export ZIP; dataset-scoped export API not started — MVP Must |
 | E13 Detection engine | Windowed grounding, fusion, flags, clips, VideoJev-4B backend, optional Gemini verify | In progress — MVP Must (engine + `videojev` adapter integrated; real-model smoke and product-footage validation pending) |
 
 ## 2. Backlog items
@@ -80,7 +80,7 @@ not person-hours. Team velocity is unknown until Sprint 2 closes, so all sizing 
 | PB-50 | E11 | Dataset assignments (user ↔ dataset) and scoped access checks | M | 5 | Done (API) 2026-11-19/25 | 3 | USR-3/USR-4; assignment is `POST /datasets/{id}/members` (a `DELETE` to revoke a membership does not exist yet) |
 | PB-51 | E11 | Search entity: one prompt over all videos, per-video fan-out, status aggregation | M | 8 | Done (API) 2026-11-20/26 | 3 | PR-1, DET-3; includes listing, cancel and restart, and idempotent creation (`request_scope_json`) |
 | PB-52 | E11 | Search history and prompt reuse | C | 3 | Partial (API) 2026-11-24 | 5 | PR-2; a search stores its prompt and the list endpoint returns history, but rerunning a search for newly uploaded videos is not implemented |
-| PB-53 | E12 | OpenLABEL-based JSON export with multiple intervals per action | M | 8 | Not started | 4 | EXP-1; schema proposal due 2026-11-17 |
+| PB-53 | E12 | OpenLABEL-based JSON export with multiple intervals per action | M | 8 | `openlabel.json` in the project export ZIP (one OpenLABEL action per candidate, grouped by `action_id`); dataset/search-scoped export API (`POST /api/exports`) does not exist yet | 4 | EXP-1; schema proposal due 2026-11-17 |
 | PB-54 | E12 | Optional rejected-as-negatives export | C | 2 | Not started | 5 | EXP-2 |
 | PB-55 | E12 | Reviewer attribution in export (pending customer answer) | M | 2 | Not started | 4 | EXP-1, REV-3, Q2 |
 | PB-56 | E13 | Detection engine service + `GroundingBackend` interface | M | 13 | Done | 3 | Built as a library in the worker, not a service (ADR-0007); ENG-1…ENG-13 not individually re-assessed |
@@ -125,7 +125,7 @@ not person-hours. Team velocity is unknown until Sprint 2 closes, so all sizing 
   `d03f1c4ffd30` … `b8d2e5a4c9f3`), with RBAC enforced on the auth/dataset/search routes and on the shared legacy
   video/job/candidate routes, and the suite green at 162 tests. Still open from that block: PB-46's 2 h inactivity
   window (expiry is absolute `VLM_AUTH_SESSION_HOURS`, 12 h default), PB-52 (rerunning a search for newly uploaded
-  videos), PB-53 (OpenLABEL JSON export), plus membership revocation, dataset-scoped exports (`dataset_exports` is
+  videos), the dataset-scoped export API for PB-53 (`openlabel.json` is in the project export ZIP), plus membership revocation, dataset-scoped exports (`dataset_exports` is
   still project-scoped) and the frontend cutover.
 - **Order of work:** authentication and dataset domain first (PB-43…PB-51), then JSON export and the Gemini
   detector (PB-53, PB-57), then the self-hosted engine and KPIs (PB-58…PB-65).
