@@ -150,7 +150,7 @@ Doubling sampling density increased average processing time (coarse scan + refin
 |---|---|---|---|---|
 | Refinement Density (52 videos with short events, 175 queries, full rerun) | 2 fps / 64 frames → 4 fps / 120 frames | 70.9% → 70.3% | CCR 87.1% → 85.4%; Refinement time per video 12.20 s → 19.84 s | Rejected: no quality gain observed |
 | Single-Threshold Fusion (300 videos, 822 queries, offline score re-fusion) | `high=0.25, low=0.15` → `high=low=0.5` (both `min_event_score=0.5`) | 77.1% → 65.9% | CCR unrecorded | Rejected: severe recall penalty |
-| Peak-Relative Trimming (same archived scores) | Standard fusion → Retain only interval spanning ≥ 50% of peak score (both `min_event_score=0.5`) | 77.1% → 69.1% | CCR unrecorded | Rejected: inferior recall and precision |
+| Peak-Relative Trimming (same archived scores) | Standard fusion → Retain only interval spanning ≥ 50% of peak score (both `min_event_score=0.5`) | 77.1% → 69.1% | CCR unrecorded | Rejected: inferior recall |
 
 The 175 queries in the refinement density study cover all annotations across the selected 52 videos, rather than isolating events under 5 seconds. To prevent out-of-memory (OOM) errors at 4 fps, the GPU weight budget was reduced from 6 GiB to 5 GiB and the CPU offload budget increased from 9 GiB to 10 GiB; the latency increase reflects both additional sampling frames and expanded CPU offloading, not frame rate alone.
 
