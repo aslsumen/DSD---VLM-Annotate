@@ -37,6 +37,17 @@ class Settings(BaseSettings):
     # When set, every /api/v1 route except /health requires
     # `Authorization: Bearer <token>`.  Empty means "development, open".
     api_token: str | None = None
+    # Sprint 3 session authentication.  Off by default so the existing demo
+    # keeps working; set VLM_AUTH_REQUIRED=true to enforce sign-in on the new
+    # auth and dataset routes (existing project routes stay on the static token).
+    auth_required: bool = False
+    # One-time bootstrap secret for the first administrator (POST /auth/bootstrap).
+    bootstrap_token: str | None = None
+    auth_session_hours: int = 12
+    auth_invitation_hours: int = 48
+    auth_max_failed_logins: int = 5
+    auth_lockout_minutes: int = 15
+    password_min_length: int = 8
     cors_origins: list[str] = Field(
         default_factory=lambda: [
             "http://localhost:5173",
@@ -83,6 +94,14 @@ class Settings(BaseSettings):
     # changes how fast a crashed job is retried, never results.
     worker_heartbeat_seconds: float = 30.0
     ffmpeg_binary: str | None = None
+
+    # --- storage cleanup ----------------------------------------------
+    # An unreferenced file younger than this is assumed to belong to a writer
+    # that is still running (a clip extraction, a fresh engine dir) and is left
+    # alone.  Five minutes is far longer than any clip extraction and far
+    # shorter than a human would notice a leak.
+    storage_gc_grace_seconds: float = 300.0
+    storage_gc_batch_size: int = 200
 
     @field_validator("data_dir", mode="before")
     @classmethod

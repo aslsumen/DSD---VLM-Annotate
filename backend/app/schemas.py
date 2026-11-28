@@ -18,6 +18,9 @@ from .models import (
     ExportStatus,
     JobKind,
     JobStatus,
+    SearchStatus,
+    SearchVideoStatus,
+    UserRole,
     Verdict,
     VideoStatus,
 )
@@ -92,7 +95,8 @@ class VideoOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    project_id: int
+    project_id: int | None
+    dataset_id: int | None
     original_filename: str
     content_type: str
     size_bytes: int
@@ -133,7 +137,7 @@ class JobOut(BaseModel):
     id: int
     kind: JobKind
     status: JobStatus
-    project_id: int
+    project_id: int | None
     video_id: int | None
     action_id: int | None
     export_id: int | None
@@ -172,6 +176,7 @@ class CandidateOut(BaseModel):
 
     id: int
     job_id: int
+    search_id: int | None
     video_id: int
     action_id: int | None
     start_seconds: float
@@ -272,3 +277,147 @@ class ErrorOut(BaseModel):
     code: str
     message: str
     details: dict[str, object] | None = None
+
+
+# --------------------------------------------------------------------------- #
+# Identity and access (Sprint 3)
+# --------------------------------------------------------------------------- #
+
+
+class BootstrapRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+    full_name: str = Field(min_length=1, max_length=200)
+    password: str = Field(min_length=8, max_length=200)
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=1, max_length=200)
+
+
+class UserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    email: str
+    full_name: str
+    role: UserRole
+    is_active: bool
+    created_at: datetime
+
+
+class LoginResponse(BaseModel):
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_at: datetime
+    user: UserOut
+
+
+class InvitationCreate(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+    role: UserRole = UserRole.annotator
+
+
+class InvitationCreated(BaseModel):
+    id: int
+    email: str
+    role: UserRole
+    expires_at: datetime
+    # Returned once because no mail transport exists yet; the client must deliver it.
+    token: str
+
+
+class InvitationAccept(BaseModel):
+    token: str = Field(min_length=20, max_length=200)
+    full_name: str = Field(min_length=1, max_length=200)
+    password: str = Field(min_length=8, max_length=200)
+
+
+class DatasetCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    description: str = Field(default="", max_length=2000)
+
+
+class DatasetOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    description: str
+    created_by_id: int | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class DatasetMemberAdd(BaseModel):
+    user_id: int | None = None
+    email: str | None = Field(default=None, max_length=320)
+
+
+class DatasetMemberOut(BaseModel):
+    user_id: int
+    email: str
+    full_name: str
+    role: UserRole
+    created_at: datetime
+
+
+# --------------------------------------------------------------------------- #
+# Searches (Sprint 3)
+# --------------------------------------------------------------------------- #
+
+
+class SearchCreate(BaseModel):
+    """Body for POST /datasets/{dataset_id}/searches."""
+
+    prompt: str = Field(min_length=1, max_length=5000)
+    title: str | None = Field(default=None, max_length=200)
+    video_ids: list[int] | None = Field(
+        default=None, min_length=1
+    )  # None = every ready video in the dataset
+    adapter_name: str | None = Field(default=None, max_length=100)
+    params: dict[str, object] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _strip(self) -> SearchCreate:
+        self.prompt = self.prompt.strip()
+        if not self.prompt:
+            raise ValueError("prompt must not be blank")
+        if self.title is not None:
+            self.title = self.title.strip() or None
+        return self
+
+
+class SearchVideoOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    search_id: int
+    video_id: int
+    job_id: int | None
+    status: SearchVideoStatus
+    error_message: str | None
+
+
+class SearchOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    dataset_id: int
+    prompt: str
+    title: str | None
+    status: SearchStatus
+    created_by_id: int | None
+    created_at: datetime
+    finished_at: datetime | None
+    error_message: str | None
+    total_videos: int = 0
+    queued_videos: int = 0
+    running_videos: int = 0
+    done_videos: int = 0
+    failed_videos: int = 0
+
+
+class SearchDetailOut(SearchOut):
+    videos: list[SearchVideoOut] = []
+
