@@ -17,3 +17,11 @@ export function reviewInterval(startText: string, endText: string, duration: num
   if (end > duration) return { error: "The interval must be within the video." };
   return { start, end };
 }
+
+// Imported metadata can contain sub-milliseconds. A handle must produce a
+// representable value inside the video even when dragged past its end.
+export function moveReviewBound(seconds: number, duration: number): number {
+  const nearest = Number(duration.toFixed(3));
+  const last = nearest > duration ? Number((nearest - 0.001).toFixed(3)) : nearest;
+  return Math.min(last, Math.max(0, Math.round(seconds * 1000) / 1000));
+}

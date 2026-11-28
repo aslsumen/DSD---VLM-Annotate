@@ -36,7 +36,7 @@ import {
   videoReviewer,
   type ReviewStatus,
 } from "../lib/search";
-import { reviewInterval, reviewSeconds } from "../lib/reviewBounds";
+import { moveReviewBound, reviewInterval, reviewSeconds } from "../lib/reviewBounds";
 import { useSession, type ReviewDraft } from "../lib/session";
 import type { Candidate, Video } from "../types";
 
@@ -214,7 +214,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   }
 
   function moveBound(which: "start" | "end", seconds: number) {
-    const value = Math.min(duration, Math.max(0, Math.round(seconds * 1000) / 1000));
+    const value = moveReviewBound(seconds, duration);
     editDraft(which === "start" ? { startText: String(value) } : { endText: String(value) });
   }
 

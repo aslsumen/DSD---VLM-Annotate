@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { reviewInterval } from "./reviewBounds";
+import { moveReviewBound, reviewInterval } from "./reviewBounds";
 
 describe("the interval confirmed by the reviewer", () => {
   it.each([
@@ -18,3 +18,11 @@ describe("the interval confirmed by the reviewer", () => {
     expect(reviewInterval(start, end, 3)).toHaveProperty("error");
   });
 });
+
+it.each([[2.265, 2.265], [2.2646, 2.264], [2.2641, 2.264], [1.001, 1.001]])(
+  "keeps the last selectable millisecond inside duration %s", (duration, last) => {
+    expect(moveReviewBound(duration + 1, duration)).toBe(last);
+    expect(reviewInterval("0", String(last), duration)).toEqual({ start: 0, end: last });
+    expect(reviewInterval("0", (last + 0.001).toFixed(3), duration)).toHaveProperty("error");
+  },
+);
