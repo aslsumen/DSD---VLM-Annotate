@@ -202,3 +202,49 @@ frontend/src/
   has no inactivity-based expiry, token refresh or password-reset endpoint. The forgot-password
   screen remains informational. Closing a browser request cannot undo writes already accepted by
   the API.
+
+### Authenticated review regression tests
+
+From the repository root, with Python 3.12+, Node 22.12+ and npm:
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -e './backend[dev]'
+cd frontend
+npm ci
+npx playwright install chromium
+npm run test:browser
+```
+
+On Windows use `.venv/Scripts/python.exe` for the installation step. The runner
+also accepts an absolute `VLM_PYTHON` path. Set `CHROME_CHANNEL=chrome` to run
+against installed Chrome. The suite builds the frontend, migrates temporary
+SQLite storage, starts FastAPI on loopback, uploads generated video and drains
+the mock worker. It checks the saved interval in SQLite, the ZIP manifest and
+OpenLABEL against both repository schemas. The end-of-video fixture places mock
+candidates at the measured duration before exercising unedited Accept and Reject.
+The pending upload test stalls the browser request before forwarding any bytes.
+
+The production probe rounds duration to milliseconds before upload persistence.
+An interval may end exactly at that duration. For imported sub-millisecond
+metadata the editor's last selectable position is the last whole millisecond
+inside the supplied video length. Typed values beyond the supplied duration
+are rejected.
+
+The session monitor treats 401 as definitive expiry. A 403 denies access, while
+503 and timeout leave verification temporarily unavailable. In each case the
+protected workspace closes and pending client requests are canceled. Temporary
+failures retain the bearer for revalidation; same-user review drafts can be
+restored. A canceled upload may need to be selected again. A PUT already accepted
+by the server can survive the browser cancellation. Future resumable uploads or
+post-recovery reconciliation should preserve the access gate.
+
+NFR-1/2 name desktop browsers and mobile Safari without version numbers.
+For the current session client the API floor is Chromium/Edge 124, Firefox 124
+and Safari/iOS Safari 17.4. Chromium 116 supports AbortSignal.any, but through
+123 its timeout signal can report AbortError instead of the TimeoutError used
+by the client. These are API floors, not acceptance-test results for those
+versions. Supporting earlier versions would require a shared signal composition
+implementation with listener cleanup on successful requests, timeout cleanup,
+abort-reason propagation, and session-change tests across JSON requests and
+sign-in. See [MDN browser compatibility data](https://github.com/mdn/browser-compat-data/blob/main/api/AbortSignal.json).

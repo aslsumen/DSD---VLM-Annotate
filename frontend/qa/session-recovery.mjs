@@ -18,7 +18,7 @@ const user = { id: 1, role: "administrator", full_name: "QA One", email: "one@ex
 let browser;
 try {
   browser = process.env.ENGINE === "webkit" ? await webkit.launch()
-    : await chromium.launch({ channel: "chrome" });
+    : await chromium.launch({ channel: process.env.CHROME_CHANNEL });
   for (const action of ["retry", "sign out", "fresh login", "logout during retry"]) {
     const page = await browser.newPage();
     try {
