@@ -48,7 +48,8 @@ bash scripts/setup.sh
 ```
 
 The script checks Python/Node versions, creates `.venv`, installs the backend lockfile, applies migrations and
-builds the UI. Then start the API and worker in two terminals (sections 3 and 4).
+builds the UI. Then create the first administrator and start the app with `scripts/vlm.sh admin` and
+`scripts/vlm.sh start` (`scripts\vlm.ps1` on Windows; section 3).
 
 ## 3. Backend and worker
 
@@ -74,27 +75,49 @@ cd ..
 > **Run the migration before starting the API for the first time.** The API defaults to
 > `VLM_AUTO_CREATE_SCHEMA=true`; if it starts on an empty database it creates the tables *without* Alembic's
 > version row, and any later `alembic upgrade head` fails with `table ... already exists`. Recovery: stop the
-> API/worker, delete the development database (`data/vlm_annotate.db`, no real data), rerun the migration, and
+> API/worker, delete the development database (`<data dir>/vlm_annotate.db`, no real data), rerun the migration, and
 > start the API again.
 >
 > **Keep `VLM_API_TOKEN` unset for demos**: browsers cannot send the bearer header to `<video>`, so playback
 > returns 401 when the token is enabled (known limitation R-18).
 
-Start the API (terminal 1):
+### 3.1 First administrator
+
+A new database has no users. Create the first administrator from the command line (no token needed; it writes
+to the database directly and may be repeated to add more administrators):
+
+```bash
+scripts/vlm.sh admin                 # prompts for email, name and password (twice)
+scripts/vlm.sh admin --email a@b.c --name "Ada" --password-stdin < password.txt
+```
+
+`admin` applies pending migrations first. The HTTP route `POST /api/v1/auth/bootstrap` (needs
+`VLM_BOOTSTRAP_TOKEN`) still works for remote setups.
+
+### 3.2 Start and stop
+
+```bash
+scripts/vlm.sh start                          # API + worker, foreground; Ctrl+C stops both
+scripts/vlm.sh start --detach                 # background; prints URL, log paths and the stop command
+scripts/vlm.sh start --host 0.0.0.0 --port 8001
+scripts/vlm.sh stop
+```
+
+On Windows use `scripts\vlm.ps1` with `-Detach`, `-BindHost`, `-Port`, `-EnvFile`, `-Email`, `-Name`,
+`-PasswordStdin`. `start` applies migrations, prints the data dir and database in use, writes logs to
+`<data dir>/logs/api.log` and `worker.log`, and keeps pid files in `<data dir>/run/`. If those pid files point
+at live processes, `start` refuses (only one worker may run per GPU machine; a second one can run out of GPU
+memory). If either process exits, the other is stopped and the script exits non-zero.
+
+To run the two processes by hand instead (from `backend/`; `--once` processes at most one job and `--drain`
+processes the queue then exits):
 
 ```powershell
 cd backend
-..\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+..\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000   # terminal 1
+..\.venv\Scripts\python.exe -m app.worker --loop                                    # terminal 2
+..\.venv\Scripts\python.exe -m app.cli create-admin                                 # first administrator
 ```
-
-Start the worker (terminal 2):
-
-```powershell
-cd backend
-..\.venv\Scripts\python.exe -m app.worker --loop
-```
-
-Useful worker modes: `--once` (process at most one job), `--drain` (process the queue then exit).
 
 Check it:
 
@@ -128,15 +151,18 @@ The API serves the SPA at `/` and the REST API at `/api/v1`; interactive docs ar
 
 ## 5. Configuration
 
-Environment variables (prefix `VLM_`) or a `.env` file at the repository root:
+Environment variables (prefix `VLM_`) or a `.env` file at the repository root. To use a different env file
+(another data source), pass `--env-file F` to `scripts/vlm.sh` or set `VLM_ENV_FILE=F`; that file is then used
+*instead of* the repository `.env`, and a missing file is an error.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `VLM_DATABASE_URL` | `sqlite:///data/vlm_annotate.db` | SQLAlchemy URL; PostgreSQL supported |
-| `VLM_DATA_DIR` | `./data` | Root for `storage/videos`, `storage/clips`, `storage/exports` |
+| `VLM_DATA_DIR` | `./data` | The one data-source knob: database, `storage/videos`, `storage/clips`, `storage/exports`, `logs/` and `run/` live under it. Relative paths resolve against the repository root, not the working directory |
+| `VLM_DATABASE_URL` | *(empty)* | Optional override. Empty = `sqlite:///<VLM_DATA_DIR>/vlm_annotate.db`; a relative SQLite path resolves against the repository root; PostgreSQL supported |
+| `VLM_ENV_FILE` | *(empty)* | Env file to load instead of the repository `.env` (what `--env-file` sets); read by the app, Alembic and the worker |
 | `VLM_API_TOKEN` | *(empty)* | When set, all `/api/v1` routes require `Authorization: Bearer <token>`. **Known limitation:** browsers cannot send this header for `<video>` playback, so stream/clip requests will 401 — do not enable it for demos that need video until PB-41 (signed media URLs) lands |
 | `VLM_AUTH_REQUIRED` | `false` | Session auth for the `/api/v1/auth`, `/api/v1/datasets` and `/api/v1/searches` routes, **and** for any dataset-owned row reached through the legacy video/job/candidate routes (anonymous → 401). Project-owned rows (`dataset_id is None`) stay open either way. Set `true` to reject anonymous calls |
-| `VLM_BOOTSTRAP_TOKEN` | *(empty)* | One-time secret for `POST /api/v1/auth/bootstrap`, which creates the first administrator. Disabled when empty |
+| `VLM_BOOTSTRAP_TOKEN` | *(empty)* | One-time secret for `POST /api/v1/auth/bootstrap`, the HTTP route for creating the first administrator. Disabled when empty; `scripts/vlm.sh admin` does not need it |
 | `VLM_AUTH_SESSION_HOURS` | `12` | Absolute session lifetime |
 | `VLM_AUTH_INVITATION_HOURS` | `48` | Invitation lifetime (single use) |
 | `VLM_AUTH_MAX_FAILED_LOGINS` | `5` | Failures before the account is locked |
@@ -223,7 +249,7 @@ without `data/storage/` has no videos or clips. Restore by copying it back befor
 | `422 MEDIA_PROBE_FAILED` on upload | File is not decodable / truncated | Re-export the video; check `GET /api/v1/system/media` |
 | `415 UNRECOGNISED_CONTAINER` | Wrong extension or non-video bytes | Use mp4/mov/m4v/webm/mkv; do not rename a file's extension |
 | `413 UPLOAD_TOO_LARGE` | Above `VLM_MAX_UPLOAD_BYTES` | Raise the limit or compress the video |
-| Job stays `queued` | Worker not running | Start `python -m app.worker --loop` |
+| Job stays `queued` | Worker not running | `scripts/vlm.sh start` (or `python -m app.worker --loop` from `backend/`) |
 | Job `running` but nothing happens | Worker died mid-job | Restart the worker: after 3 missed heartbeats (`VLM_WORKER_HEARTBEAT_SECONDS`) the job is requeued with `WORKER_LOST`; or cancel it in the UI |
 | Job `failed` with `FFMPEG_NOT_FOUND` | No ffmpeg binary | `pip install imageio-ffmpeg` or set `VLM_FFMPEG_BINARY` |
 | `401 UNAUTHENTICATED` in UI | `VLM_API_TOKEN` set but no token entered | Paste the token in the UI / send the header |
@@ -231,7 +257,7 @@ without `data/storage/` has no videos or clips. Restore by copying it back befor
 | Port 8000 busy | Another process | `--port 8001` and update the Vite proxy |
 | Clips missing, candidates present | ffmpeg failure on that file | Check job `error_code=CLIP_EXTRACTION_PARTIAL`; source video still reviewable |
 | `ModuleNotFoundError: app` | Wrong working directory | Run commands from `backend/` |
-| `table projects already exists` during migration | API started before migrations | Stop API/worker, delete `data/vlm_annotate.db` (dev), rerun `alembic upgrade head` |
+| `table projects already exists` during migration | API started before migrations | Stop API/worker, delete `<data dir>/vlm_annotate.db` (dev), rerun `alembic upgrade head` |
 | `npm ci` or Vite fails with an engine/version error | Node older than 20.19 | Install Node 22 LTS and delete `frontend/node_modules` |
 | Engine install fails on Windows | GPU engine is Linux/WSL2 only | Use WSL2; the app works without the engine |
 | `python` not found (macOS/Linux) | Only `python3` is installed | Use `python3` or set `PYTHON=python3` for the setup script |

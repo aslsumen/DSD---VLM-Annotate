@@ -72,8 +72,8 @@ if (-not $SkipFrontend) {
 }
 
 Write-Host ""
-Write-Host "Setup complete. Start two terminals:" -ForegroundColor Green
-Write-Host "  1) cd backend; ..\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000"
-Write-Host "  2) cd backend; ..\.venv\Scripts\python.exe -m app.worker --loop"
+Write-Host "Setup complete. Next:" -ForegroundColor Green
+Write-Host "  1) scripts\vlm.ps1 admin    # create the first administrator (once per data dir)"
+Write-Host "  2) scripts\vlm.ps1 start    # API + worker  (-Detach to background, 'stop' to stop)"
 Write-Host "Then open http://127.0.0.1:8000  (API docs: http://127.0.0.1:8000/api/docs)"
 Write-Host "The real GPU engine is optional: see video_grounding/README.md."

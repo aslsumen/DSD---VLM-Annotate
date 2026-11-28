@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Header, Request, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ..config import Settings
 from ..deps import (
     Principal,
     get_db,
@@ -46,6 +47,36 @@ def normalise_email(value: str) -> str:
     if len(email) > 320 or not _EMAIL_RE.fullmatch(email):
         raise ApiError(422, "INVALID_EMAIL", "a valid email address is required")
     return email
+
+
+def create_user(
+    session: Session,
+    settings: Settings,
+    *,
+    email: str,
+    full_name: str,
+    password: str,
+    role: UserRole,
+) -> User:
+    """Validate and add a new user (not committed); shared by HTTP bootstrap and the CLI."""
+    email = normalise_email(email)
+    if len(password) < settings.password_min_length:
+        raise ApiError(
+            422,
+            "PASSWORD_TOO_SHORT",
+            f"password must be at least {settings.password_min_length} characters",
+        )
+    if session.scalar(select(User).where(User.email == email)) is not None:
+        raise ApiError(409, "EMAIL_ALREADY_EXISTS", "an account with this email already exists")
+    user = User(
+        email=email,
+        full_name=full_name.strip(),
+        password_hash=hash_password(password),
+        role=role,
+    )
+    session.add(user)
+    session.flush()
+    return user
 
 
 def _issue_session(session: Session, user: User, hours: int) -> tuple[str, datetime]:
@@ -97,20 +128,14 @@ def bootstrap_admin(
     if session.scalar(select(func.count()).select_from(User)) > 0:
         raise ApiError(409, "ALREADY_BOOTSTRAPPED", "an administrator already exists")
 
-    email = normalise_email(payload.email)
-    if len(payload.password) < settings.password_min_length:
-        raise ApiError(
-            422,
-            "PASSWORD_TOO_SHORT",
-            f"password must be at least {settings.password_min_length} characters",
-        )
-    user = User(
-        email=email,
-        full_name=payload.full_name.strip(),
-        password_hash=hash_password(payload.password),
+    user = create_user(
+        session,
+        settings,
+        email=payload.email,
+        full_name=payload.full_name,
+        password=payload.password,
         role=UserRole.administrator,
     )
-    session.add(user)
     session.commit()
     session.refresh(user)
     return user

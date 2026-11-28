@@ -7,11 +7,13 @@ committed: see ``.env.example``.
 
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -29,7 +31,9 @@ class Settings(BaseSettings):
     api_version: str = "v1"
 
     # --- persistence -------------------------------------------------
-    database_url: str = f"sqlite:///{(REPO_ROOT / 'data' / 'vlm_annotate.db').as_posix()}"
+    # VLM_DATA_DIR is the one knob: unless VLM_DATABASE_URL is given, the SQLite DB lives
+    # in it.  Relative paths resolve against the repository root, never the cwd.
+    database_url: str = ""
     data_dir: Path = REPO_ROOT / "data"
     auto_create_schema: bool = True
 
@@ -108,6 +112,24 @@ class Settings(BaseSettings):
     def _expand_data_dir(cls, value: str | Path) -> Path:
         return Path(value).expanduser()
 
+    @model_validator(mode="after")
+    def _resolve_paths(self) -> Settings:
+        if not self.data_dir.is_absolute():
+            self.data_dir = REPO_ROOT / self.data_dir
+        if not self.database_url:
+            self.database_url = f"sqlite:///{(self.data_dir / 'vlm_annotate.db').as_posix()}"
+            return self
+        url = make_url(self.database_url)
+        if url.get_backend_name() == "sqlite" and url.database and url.database != ":memory:":
+            path = Path(url.database).expanduser()
+            if not path.is_absolute():
+                path = REPO_ROOT / path
+            if path.as_posix() != url.database:
+                self.database_url = url.set(database=path.as_posix()).render_as_string(
+                    hide_password=False
+                )
+        return self
+
     @field_validator("allowed_video_extensions")
     @classmethod
     def _normalise_extensions(cls, value: list[str]) -> list[str]:
@@ -124,7 +146,16 @@ class Settings(BaseSettings):
 
 @lru_cache
 def get_settings() -> Settings:
-    settings = Settings()
+    # VLM_ENV_FILE replaces the default env files entirely, so a chosen file never
+    # mixes with the repository .env.  A missing file is an error, not a silent default.
+    env_file = os.environ.get("VLM_ENV_FILE")
+    if env_file:
+        path = Path(env_file).expanduser()
+        if not path.is_file():
+            raise FileNotFoundError(f"VLM_ENV_FILE does not exist: {path}")
+        settings = Settings(_env_file=path)
+    else:
+        settings = Settings()
     settings.ensure_directories()
     return settings
 
