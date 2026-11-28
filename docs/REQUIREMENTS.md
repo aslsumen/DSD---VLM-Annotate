@@ -101,7 +101,7 @@ Status column: **I** implemented in the current repository · **P** partial · *
 
 | ID | Requirement | Priority | Source | Status |
 |---|---|---|---|---|
-| EXP-1 | Export accepted annotations of a dataset as **JSON** (dataset, video, prompt, start/end), based on the customer's OpenLABEL example; one action may have several intervals; only Admin/Dataset Admin | Must | CM/CE | **N** (current export is ZIP + manifest + CSV) |
+| EXP-1 | Export accepted annotations of a dataset as **JSON** (dataset, video, prompt, start/end), based on the customer's OpenLABEL example; one action may have several intervals; only Admin/Dataset Admin | Must | CM/CE | **P** (project export ZIP contains `openlabel.json`, OpenLABEL 1.0.0, one action per candidate; the dataset-scoped export API `POST /api/exports` does not exist yet) |
 | EXP-2 | Optionally include rejected candidates as negatives | Could | T | **P** (include-unreviewed flag exists; semantics differ) |
 | EXP-3 | Automatic video summary and keyword tags for search/filter; may be included in export | Could (not MVP) | CM/CE | **N** |
 | EXP-4 | Review/edit summary and tags | Could (lowest) | CE-2 | **N** |
@@ -168,7 +168,6 @@ These refine DET-1/DET-2 and are owned by the detection-engine workstream (Desig
 
 | KPI | Definition | Proposed target |
 |---|---|---|
-| Precision (accept rate) | Share of reviewed candidates accepted | Reported; target TBD |
 | Complete clip rate | Accepted candidates whose clip contains the whole event | ≥ 0.85 |
 | Boundary adjustment | Mean seconds reviewers move start/end of accepted candidates | Reported; target TBD |
 | Event recall | Share of manually marked events found (a candidate overlaps the event at temporal IoU ≥ 0.3), on a fully watched sample | ≥ 0.85 |

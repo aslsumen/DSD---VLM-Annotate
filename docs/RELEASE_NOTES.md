@@ -38,7 +38,7 @@ in the backend alongside the untouched project/action slice. The UI has **not** 
 
 ### Known limitations
 
-- OpenLABEL JSON export and dataset-scoped exports are not implemented (`dataset_exports` is still project-scoped).
+- The project export ZIP contains `openlabel.json` (OpenLABEL 1.0.0, see DATASET_FORMAT.md); the dataset/search-scoped export API (`POST /api/exports`) does not exist yet (`dataset_exports` is still project-scoped).
 - A dataset membership cannot be revoked (no `DELETE /datasets/{id}/members`) and the `PATCH` route in the target
   contract does not exist.
 - Rerunning an existing search for newly uploaded videos is not implemented.

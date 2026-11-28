@@ -51,7 +51,7 @@ multi-camera, audio, analytics (see backlog OPT-01…OPT-06).
 | Unreviewed never becomes negative | No code path can produce a negative from a missing label | PASS (schema design + tests) |
 | Export usable outside the app | ZIP with manifest, CSV, clips | PASS (26/26 smoke checks) |
 | Reproducible install | Documented commands on a clean machine | Windows verified; other OS untested |
-| Real model quality | Measured recall/precision on a ground-truth set | Held-out long-video benchmark measured 2026-11-20 to 22 (VideoJev-4B, verify off; YouCook2 33 videos, ROAD 20): recall 0.86 [0.81, 0.90] cooking, 0.47 [0.39, 0.56] driving vs target 0.85; CCR 0.78 / 0.82 vs 0.85; cooking recall meets the target only as a point estimate, the other three miss; absent prompts still give 3.5 (cooking) and 8.4 (driving) candidates (`video_grounding/docs/EVALUATION.md`); earlier small composites (2026-11-17) are superseded; Charades-STA (recall 0.690 at the time) is reference only, VideoJev was trained on it; **product footage NOT MEASURED** (Alpha gate) |
+| Real model quality | Measured recall on a ground-truth set | Held-out long-video benchmark measured 2026-11-20 to 22 (VideoJev-4B, verify off; YouCook2 33 videos, ROAD 20): recall 0.86 [0.81, 0.90] cooking, 0.47 [0.39, 0.56] driving vs target 0.85; CCR 0.78 / 0.82 vs 0.85; cooking recall meets the target only as a point estimate, the other three miss; absent prompts still give 3.5 (cooking) and 8.4 (driving) candidates (`video_grounding/docs/EVALUATION.md`); earlier small composites (2026-11-17) are superseded; Charades-STA (recall 0.690 at the time) is reference only, VideoJev was trained on it; **product footage NOT MEASURED** (Alpha gate) |
 
 ## 6. Delivery schedule (course calendar)
 

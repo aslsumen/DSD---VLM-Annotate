@@ -193,8 +193,8 @@ frontend/src/
 - The API lets Dataset Administrators invite Annotators only (v1.2 also allows
   Dataset Administrators).
 - REV-3 and REV-5 are enforced in the client only.
-- The JSON export follows the Design 4.3 proposal; the OpenLABEL-based schema is
-  still to be agreed.
+- The browser JSON export follows the Design 4.3 proposal. The backend project
+  export ZIP contains `openlabel.json` (OpenLABEL 1.0.0, see docs/DATASET_FORMAT.md).
 - With sign-in required, the legacy project/video/job routes do not check roles
   or enforce Dataset membership. Review writes still use the legacy annotation routes.
   `<video>` requests cannot send the bearer header (protected media, R-18).

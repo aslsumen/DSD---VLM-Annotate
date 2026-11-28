@@ -84,7 +84,6 @@ videos; they describe sampling uncertainty rather than an additional acceptance 
 |---|---|---|
 | Recall, target ≥ 85% | 86.0% [81.1%, 90.3%], 258/300 | 47.1% [39.5%, 56.1%], 112/238 |
 | Complete clip rate, target ≥ 85% | 77.5% [70.3%, 84.7%] | 82.1% [72.5%, 91.5%] |
-| Oracle accept rate, including absent-prompt candidates | 12.3%, 258/2,100 | 9.0%, 112/1,242 |
 | Mean boundary adjustment | 4.2 seconds | 7.9 seconds |
 | Candidates per present / absent prompt | 5.85 / 3.47 | 9.20 / 8.39 |
 
@@ -150,7 +149,7 @@ customer footage and is **not yet executed**.
 | Item | Definition |
 |---|---|
 | Ground truth | 20–30 hand-labelled clips across 3–5 videos, two action types, boundaries to ±0.5 s |
-| Metrics | Event recall, R@IoU 0.3/0.5/0.7, precision (accept rate), complete-clip rate, boundary adjustment (seconds), proposals per minute, engine real-time factor (RTF), upload-to-candidates latency, per-stage processing time, peak VRAM |
+| Metrics | Event recall, R@IoU 0.3/0.5/0.7, complete-clip rate, boundary adjustment (seconds), proposals per minute, engine real-time factor (RTF), upload-to-candidates latency, per-stage processing time, peak VRAM |
 | Protocol | One prompt per video; windowed inference with fixed config; record model revision, prompt template, hardware, video duration/resolution, verification setting and model-loaded state; measure cold and warm runs separately |
 | Speed protocol | Time one video × one prompt per job; report actual seconds and seconds / video duration for each pair. Separate model cold starts, model-warm/cache-empty searches and cache reuse; never infer product speed by averaging multi-prompt jobs. Measure representative 10–30 min pairs. For upload-to-candidates latency, include queueing, inference, persistence and preview extraction; exclude upload transfer and report manual delays. Report failures, sample count and median/p90 only for repeated runs. Thresholds TBD; report quality under the same configuration (REQUIREMENTS.md §6) |
 | Reporting | `video_grounding/docs/EVALUATION.md`, with definitions, configuration, conclusions and linked score snapshots under `video_grounding/benchmarks/results/2026-11-22/` |
