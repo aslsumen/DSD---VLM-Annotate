@@ -168,3 +168,42 @@ desktop and 375 px; no open P0 defect; known limitations listed in the review sl
 - **P2** (cosmetic, edge case): backlog with an ID.
 Every defect records: steps, expected, actual, browser/OS, evidence path. No defect is closed without a
 reproduction or a test.
+
+### 2026-11-28 — PR #56 integrated with #51
+
+Local integration commit `3f2ada96a714e7f3b7abb64133c3051930944e50` joins
+`ba0800c` and `dcf6afc`. The follow-up `deddff61517e985520caf1810c5fbb601b3d255d`
+moves the revocation notice into AuthLayout. macOS 27.2 arm64, Python 3.12.16,
+isolated SQLite and storage, deterministic mock detector.
+
+| Check | Observed result |
+|---|---|
+| Backend pytest | 186 passed, 1 failed (existing #55 backslash case). Includes 61 search, 11 dataset authorization, 8 auth and 13 storage GC cases. |
+| video_grounding pytest | 64 passed, CPU. Real VideoJev inference unverified. |
+| scripts/smoke_e2e.py | 26/26 FFmpeg/API/worker checks. The script labels all environments windows-local, including this Mac. |
+| Alembic upgrade head + check | Fresh database and upgrade from d03f1c4ffd30 both reached c4f7a1e9b2d5 with no drift. All original values in 10 linked rows preserved, SQLite foreign_key_check empty. |
+| Ruff check / format --check app tests | Lint passed, 17 of 50 files would be reformatted. Backend tree identical to main. Including migrations gives 35 lint findings and 24 of 58 files to format. |
+| npm test / npm run build | 100/100 Vitest, TypeScript and production Vite build passed after the fix. |
+| Chrome 158 / WebKit 26.5 with auth required | Six recovery/review groups per browser and three Alpha replay groups per browser. Covered expiry and draft recovery, bounds and saved timestamps through SQLite and ZIP, outstanding writes, outage, account replacement, slow polling, lost enqueue response, reload and JSON export. Project/Action fixtures. |
+| node frontend/qa/session-recovery.mjs | Four scenarios each on Chrome and WebKit after the fix, intercepted API. New reset-page assertion timed out on the old build and passed on the corrected build. |
+
+The UI calls /projects and project actions for dataset and search screens. A
+successful Alpha replay therefore does not demonstrate membership enforcement,
+native search history/cancel/retry or playback of dataset-owned media. Recheck
+these against the dataset routes after S3-08/S3-09. Direct video/clip sources
+cannot attach the session bearer (R-18). Project ZIP and client JSON do not
+verify dataset OpenLABEL export. Concurrent annotation writes still lack a
+version precondition. GitHub returned zero commit statuses and PR workflow
+runs for the published ba0800c head.
+
+On Chrome and WebKit, the authenticated native API run created a dataset with two
+videos. Replaying the create request returned the same search. Cancel returned
+200 and retry after cancellation returned the documented 409. A fresh search
+completed both videos and returned eight candidates per run. After login the UI
+did not list the native dataset. In each browser the media element received 401
+for both source and clip. A bearer-authenticated Range GET returned 206 for each.
+
+On deddff6 both engines recovered a draft after 503 and discarded it after
+cross-tab logout or account replacement. Two preloaded editors both received
+200 for a save; SQLite retained the second note while the first tab showed
+its own note. Firefox was unavailable. Selected [browser output](evidence/pr56-integration-browser.txt).

@@ -1,0 +1,55 @@
+Authenticated browser QA, macOS arm64, isolated SQLite and storage.
+Detector: mock. Native API and Alpha UI use separate fixtures.
+
+chrome
+PASS both limits in focus after expiry; invalid intervals; SQLite/ZIP; pending PUT, selections and note
+PASS pending session recovery retry
+PASS pending session recovery offline
+PASS pending session recovery timeout
+PASS pending session recovery replace
+{"strict":true,"initial":2,"checksAfterMount":2,"checksAfterExpiry":0}
+PASS Strict Mode serializes timer and delivered events, aborts after definitive expiry
+
+webkit
+PASS both limits in focus after expiry; invalid intervals; SQLite/ZIP; pending PUT, selections and note
+PASS pending session recovery retry
+PASS pending session recovery offline
+PASS pending session recovery timeout
+PASS pending session recovery replace
+{"strict":true,"initial":2,"checksAfterMount":2,"checksAfterExpiry":0}
+PASS Strict Mode serializes timer and delivered events, aborts after definitive expiry
+
+alpha-chrome-second
+PASS double submit, lost 202 after backend commit, recoverable API error and identical retry with one queued job.
+PASS serialized polling with a 3.4 s request, timer cleanup on navigation and reload while queued.
+PASS worker completion, terminal polling stop, full-video seek/play, persisted review and corrected JSON export.
+PASS confirmed server logout returns to sign in with auth ON.
+PASS signed-in browser returns to sign-in after one injected jobs 401 and stops polling.
+
+alpha-webkit-second
+PASS double submit, lost 202 after backend commit, recoverable API error and identical retry with one queued job.
+PASS serialized polling with a 3.4 s request, timer cleanup on navigation and reload while queued.
+PASS worker completion, terminal polling stop, full-video seek/play, persisted review and corrected JSON export.
+
+native-chrome-second
+PASS native dataset API, two uploads, idempotent search, cancel/retry refused 409, fresh search, real mock worker, two done, candidates 8
+OBSERVED native dataset absent from authenticated UI
+R-18 native element /videos/1/stream HTTP 401; bearer Range 206
+R-18 native element /candidates/1/clip HTTP 401; bearer Range 206
+
+native-webkit-second
+PASS native dataset API, two uploads, idempotent search, cancel/retry refused 409, fresh search, real mock worker, two done, candidates 8
+OBSERVED native dataset absent from authenticated UI
+R-18 native element /videos/1/stream HTTP 401; bearer Range 206
+R-18 native element /candidates/1/clip HTTP 401; bearer Range 206
+
+chrome-drafts
+PASS draft recovered after 503; cross-tab logout and account replacement discarded prior drafts
+PASS recovery from outage and cross-tab draft lifecycle
+
+webkit-drafts
+PASS draft recovered after 503; cross-tab logout and account replacement discarded prior drafts
+PASS recovery from outage and cross-tab draft lifecycle
+
+Concurrent editors, both engines on deddff6
+Both PUT requests returned 200. Tab one retained its local note; SQLite contained the second note.

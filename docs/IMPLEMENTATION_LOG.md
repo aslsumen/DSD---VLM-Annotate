@@ -1016,3 +1016,10 @@ Phase 3D is the independent review gate.
 **Decisions:** (ADR links)
 **Open items / blockers:**
 ```
+
+### 2026-11-28 — session review integration
+
+Merged #51 into the local #56 branch without conflicts and verified both fresh
+and populated SQLite upgrades. A failed server logout now leaves its warning
+visible on password recovery screens. The new browser regression reproduced
+the missing warning before the fix. See [integration results](TEST_PLAN.md#2026-11-28--pr-56-integrated-with-51).
