@@ -7,6 +7,7 @@ the VLM Annotate database.
 vlm-annotate-project-<id>-<YYYYMMDD-HHMMSS>.zip
 ├── manifest.json
 ├── labels.csv
+├── openlabel.json
 ├── README.txt
 └── clips/
     └── candidate_00001.mp4 ...
@@ -40,6 +41,7 @@ vlm-annotate-project-<id>-<YYYYMMDD-HHMMSS>.zip
         "id": 1,
         "original_filename": "synthetic_2min.mp4",
         "duration_seconds": 120.0,
+        "fps": 30.0,
         "checksum_sha256": "…64 hex chars…"
       },
       "action": {
@@ -77,6 +79,7 @@ vlm-annotate-project-<id>-<YYYYMMDD-HHMMSS>.zip
 | `provenance.mock` | **`true` means the intervals are not model predictions** |
 | `job.adapter_name` / `job.adapter_version` | `videojev` / `videojev-4b-<engine version>` for real-model items. The manifest does not record the engine config, model revision, `min_event_score` or sampling; keep those with the deployment (`VLM_VIDEOJEV_CONFIG`). Candidates from `videojev` are `proposal` intervals with `score` = the engine's peak score; they are still unreviewed model output, not ground truth |
 | `provenance.proposal_clamped` | The model returned out-of-range boundaries that were clamped |
+| `video.fps` | Frames per second probed at upload; `null` when unknown |
 | `video.checksum_sha256` | SHA-256 of the uploaded source file, for traceability |
 
 ## 3. `labels.csv`
@@ -99,20 +102,76 @@ manifest, so CSV consumers can choose the simple view without losing the audit t
 - Filename: `clips/candidate_<zero-padded id>.mp4`.
 - A failed clip is omitted; `clip.status` explains why.
 
-## 5. `README.txt`
+## 5. `openlabel.json`
+
+The same labels as `manifest.json`, expressed as OpenLABEL 1.0.0
+(ASAM). The file validates against the official schema, vendored unchanged as
+[`export/openlabel_json_schema-v1.0.0.json`](export/openlabel_json_schema-v1.0.0.json) (source:
+<https://github.com/Vicomtech/video-content-description-VCD/blob/master/schema/openlabel_json_schema-v1.0.0.json>,
+MIT license), and against the profile [`export/export-schema.json`](export/export-schema.json) (draft-07), which
+adds the required fields below. A generated example is [`export/export-example.json`](export/export-example.json).
+
+Conventions (normative):
+
+- Times are seconds from the start of the source video; intervals are half-open `[start, end)`.
+- One OpenLABEL action per exported candidate; the action key is the `candidate_id`. Candidates that share an
+  `action_id` belong to the same VLM Annotate action (prompt).
+- `t_start_s` / `t_end_s` are the **final** interval; `original_t_*` are the model proposal. The clip preview
+  window is not exported.
+- All IDs are VLM Annotate database IDs.
+- The official schema allows only `name`, `type`, `action_data`, `action_data_pointers`, `frame_intervals`,
+  `ontology_uid` and `resource_uid` on an action; every VLM Annotate field is therefore an `action_data` entry
+  (`num`, `text` or `boolean`, each `{"name", "val"}`).
+
+| Location | Field | Meaning |
+|---|---|---|
+| `metadata` | `schema_version` | OpenLABEL version, `1.0.0` |
+| `metadata` | `name`, `project` | `VLM Annotate export: <project>`, project name |
+| `metadata` | `exported_at` | ISO 8601; equals `manifest.json` `exported_at` |
+| `metadata` | `time_unit`, `interval_convention` | `seconds`; `source-video-relative, half-open [start, end)` |
+| `streams.video_<id>` | `type`, `uri` | `camera`; original file name of the upload |
+| `streams.video_<id>.stream_properties` | `video_id`, `checksum_sha256` | Always present |
+| `streams.video_<id>.stream_properties` | `duration_s`, `fps` | Omitted when unknown |
+| `actions.<candidate_id>` | `name` | `<action name as lowercase [a-z0-9] slug, "_" separated>_<candidate_id>` (`action_<candidate_id>` when the slug is empty or there is no action) |
+| `actions.<candidate_id>` | `type` | Action name (the label); empty string without action |
+| `action_data.num` | `action_id` | VLM Annotate action ID (omitted without action) |
+| `action_data.num` | `t_start_s`, `t_end_s` | Final interval |
+| `action_data.num` | `original_t_start_s`, `original_t_end_s`, `score` | Model proposal and its score |
+| `action_data.text` | `stream` | Key in `streams` |
+| `action_data.text` | `prompt` | Action description sent to the detector |
+| `action_data.text` | `review_status` | `true_positive`, `false_positive` or `unreviewed` |
+| `action_data.text` | `reviewer`, `reviewed_at` | Only when the candidate has an annotation |
+| `action_data.text` | `clip_file` | Only when `clip.file` is set |
+| `action_data.text` | `model`, `model_version` | Detector adapter name and version |
+| `action_data.boolean` | `corrected` | A human correction exists |
+| `action_data.boolean` | `proposal_clamped` | The model returned out-of-range boundaries that were clamped |
+| `action_data.boolean` | `score_calibrated` | Always `false`: no detector score is calibrated yet |
+| `action_data.boolean` | `mock` | `true` means the intervals are not model predictions |
+
+### Differences from the 2026-11-18 client draft (PDF)
+
+- `attributes` became `action_data` (the official container).
+- `stream` moved from the action into `action_data` text, because the official schema forbids extra action keys.
+- The stream key is `video_<id>` instead of the file stem, because file names can repeat.
+- `duration_s` and `checksum_sha256` moved into `stream_properties`; `fps` was added (the backend probes it).
+- `model`, `model_version` and `mock` moved from `metadata` to each action, because one project export can
+  contain candidates from different detectors.
+
+## 6. `README.txt`
 
 Mirrors the units and precedence rules and states how many items came from the mock adapter. It travels with
 the dataset so the rules cannot be lost.
 
-## 6. Validation checklist for consumers
+## 7. Validation checklist for consumers
 
 1. `schema_version` is `1.0`.
 2. For every item: `0 ≤ final.start < final.end ≤ video.duration_seconds`.
 3. `final` equals `corrected` when `corrected` is non-null, otherwise `proposal`.
 4. Every non-null `clip.file` exists in the archive and decodes.
-5. If `provenance.mock` is true, do not present the dataset as model-labelled ground truth. Real-adapter items are model proposals until a reviewer has labelled them.
+5. `openlabel.json` action keys equal the manifest `candidate_id` values, and each `stream` text names a key in `streams`.
+6. If `provenance.mock` is true, do not present the dataset as model-labelled ground truth. Real-adapter items are model proposals until a reviewer has labelled them.
 
-## 7. Versioning
+## 8. Versioning
 
 Adding fields is backward-compatible; changing units, precedence or the `verdict` domain requires a new
 `schema_version`. Planned additions: per-item frame timestamps, model confidence calibration, and an optional

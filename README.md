@@ -231,7 +231,8 @@ See [MODEL_EVALUATION.md](docs/MODEL_EVALUATION.md).
 Accounts, global roles, invitations, sessions, datasets, memberships, searches (fan-out, aggregated status,
 history, cancel and restart, idempotent creation) and dataset authorization on the shared legacy routes are
 implemented in the backend and covered by the suite (179 tests as of 2026-11-27); the frontend has not been cut
-over yet. OpenLABEL JSON export, dataset-scoped exports, membership revocation, rerunning a search for newly
+over yet. The project export ZIP contains `openlabel.json` (OpenLABEL 1.0.0, see
+[docs/DATASET_FORMAT.md](docs/DATASET_FORMAT.md)). Dataset-scoped exports (`POST /api/exports`), membership revocation, rerunning a search for newly
 uploaded videos, signed media URLs (R-18) and the remaining account self-service (password reset, user
 deactivation) are still Sprint 3/4 scope.
 
