@@ -168,7 +168,6 @@ These refine DET-1/DET-2 and are owned by the detection-engine workstream (Desig
 
 | KPI | Definition | Proposed target |
 |---|---|---|
-| Precision (accept rate) | Share of reviewed candidates accepted | Reported; target TBD |
 | Complete clip rate | Accepted candidates whose clip contains the whole event | ≥ 0.85 |
 | Boundary adjustment | Mean seconds reviewers move start/end of accepted candidates | Reported; target TBD |
 | Event recall | Share of manually marked events found (a candidate overlaps the event at temporal IoU ≥ 0.3), on a fully watched sample | ≥ 0.85 |
