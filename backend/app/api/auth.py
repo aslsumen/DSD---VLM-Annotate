@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import secrets
 from datetime import datetime, timedelta
@@ -13,12 +14,13 @@ from sqlalchemy.orm import Session
 from ..config import Settings
 from ..deps import (
     Principal,
+    _bearer_token,
     get_db,
     require_authenticated,
     require_roles,
 )
 from ..errors import ApiError
-from ..models import Invitation, User, UserRole, UserSession, utcnow
+from ..models import Invitation, PasswordResetToken, User, UserRole, UserSession, utcnow
 from ..schemas import (
     BootstrapRequest,
     InvitationAccept,
@@ -26,6 +28,8 @@ from ..schemas import (
     InvitationCreated,
     LoginRequest,
     LoginResponse,
+    PasswordResetConfirm,
+    PasswordResetRequest,
     UserOut,
 )
 from ..security import (
@@ -37,12 +41,12 @@ from ..security import (
 )
 
 public_router = APIRouter(prefix="/auth", tags=["auth"])
+
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
-
-from app.deps import _bearer_token
 
 
 def normalise_email(value: str) -> str:
@@ -347,3 +351,51 @@ def list_users(
     session: Session = Depends(get_db),
 ) -> list[User]:
     return list(session.scalars(select(User).order_by(User.id)))
+
+
+PASSWORD_RESET_TOKEN_LIFETIME = timedelta(minutes=30)
+PASSWORD_RESET_RESPONSE = {"detail": "if this email is registered, a password reset link has been created"}
+
+
+@public_router.post("/password-reset/request", status_code=status.HTTP_202_ACCEPTED)
+def request_password_reset(payload: PasswordResetRequest, session: Session = Depends(get_db)) -> dict:
+    """Create a single-use reset token; identical response whether or not the email exists."""
+    email = normalise_email(payload.email)
+    user = session.scalar(select(User).where(User.email == email))
+    if user is not None and user.is_active:
+        token = secrets.token_urlsafe(32)
+        session.add(
+            PasswordResetToken(
+                user_id=user.id,
+                token_hash=hash_token(token),
+                expires_at=utcnow() + PASSWORD_RESET_TOKEN_LIFETIME,
+            )
+        )
+        session.commit()
+        # Dev-mode delivery: no email service exists yet, so the token goes to the server log.
+        logger.info("DEV password reset token for %s: %s", user.email, token)
+    return PASSWORD_RESET_RESPONSE
+
+
+@public_router.post("/password-reset/confirm")
+def confirm_password_reset(payload: PasswordResetConfirm, session: Session = Depends(get_db)) -> dict:
+    """Redeem a reset token: set the new password, burn the token, revoke all sessions."""
+    record = session.scalar(
+        select(PasswordResetToken).where(PasswordResetToken.token_hash == hash_token(payload.token))
+    )
+    now = utcnow()
+    if record is None or record.used_at is not None or record.expires_at <= now:
+        raise ApiError(400, "INVALID_RESET_TOKEN", "the reset token is invalid, already used, or expired")
+    user = session.get(User, record.user_id)
+    if user is None or not user.is_active:
+        raise ApiError(400, "INVALID_RESET_TOKEN", "the reset token is invalid, already used, or expired")
+    user.password_hash = hash_password(payload.new_password)
+    user.failed_login_count = 0
+    user.locked_until = None
+    record.used_at = now
+    for user_session in session.scalars(
+        select(UserSession).where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None))
+    ):
+        user_session.revoked_at = now
+    session.commit()
+    return {"detail": "password updated; sign in with your new password"}

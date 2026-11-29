@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+
+logging.basicConfig(level=logging.INFO)
 import secrets
 
 from fastapi import APIRouter, Depends, FastAPI
