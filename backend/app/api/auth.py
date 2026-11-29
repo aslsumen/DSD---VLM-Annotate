@@ -41,6 +41,9 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
+from app.deps import _bearer_token
+
+
 def normalise_email(value: str) -> str:
     email = value.strip().lower()
     if len(email) > 320 or not _EMAIL_RE.fullmatch(email):
@@ -156,6 +159,49 @@ def login(
     token, expires_at = _issue_session(session, user, settings.auth_session_hours)
     session.refresh(user)
     return _login_response(user, token, expires_at)
+
+
+REFRESH_GRACE_PERIOD = timedelta(hours=24)
+
+
+@public_router.post("/refresh", response_model=LoginResponse)
+def refresh_session(
+    request: Request,
+    session: Session = Depends(get_db),
+) -> LoginResponse:
+    """Rotate a session: revoke the presented token, issue a fresh one.
+
+    Works while the session is valid and for a short grace period after
+    expiry.  The presented token stops working immediately (rotation), so a
+    stolen token can only be used once before the real user's next refresh
+    kills it.  Beyond the grace period, a fresh sign-in is required.
+    """
+    token = _bearer_token(request)
+    if not token:
+        raise ApiError(401, "UNAUTHENTICATED", "sign-in is required for this endpoint")
+
+    record = session.scalar(
+        select(UserSession).where(UserSession.token_hash == hash_token(token))
+    )
+    now = utcnow()
+    if record is None or record.revoked_at is not None:
+        raise ApiError(401, "INVALID_SESSION", "the session token is invalid or revoked")
+    if record.expires_at <= now - REFRESH_GRACE_PERIOD:
+        raise ApiError(
+            401,
+            "SESSION_EXPIRED",
+            "the session expired too long ago; sign in again",
+        )
+
+    user = session.get(User, record.user_id)
+    if user is None or not user.is_active:
+        raise ApiError(401, "INVALID_SESSION", "the session token is invalid or revoked")
+
+    record.revoked_at = now
+    settings = request.app.state.settings
+    new_token, expires_at = _issue_session(session, user, settings.auth_session_hours)
+    session.refresh(user)
+    return _login_response(user, new_token, expires_at)
 
 
 @public_router.post(
