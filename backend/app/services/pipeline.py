@@ -851,43 +851,54 @@ def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
 
 
+VERDICT_MAP = {
+    "true_positive": "accepted",
+    "false_positive": "rejected",
+    "unreviewed": "unreviewed",
+}
+
+
 def _openlabel_document(
     project: Project, items: list[dict[str, Any]], exported_at: str
 ) -> dict[str, Any]:
-    """OpenLABEL 1.0.0 view of the export items: one action per candidate, one stream per video."""
+    """OpenLABEL view of the export items, matching docs/export/export-schema.json v1.1."""
     streams: dict[str, Any] = {}
     actions: dict[str, Any] = {}
     for item in items:
         video, action, final = item["video"], item["action"], item["final"]
         stream_key = f"video_{video['id']}"
         if stream_key not in streams:
-            props: dict[str, Any] = {"video_id": video["id"]}
-            if video["duration_seconds"] is not None:
-                props["duration_s"] = video["duration_seconds"]
-            if video.get("fps") is not None:
-                props["fps"] = video["fps"]
-            props["checksum_sha256"] = video["checksum_sha256"]
-            streams[stream_key] = {
+            stream: dict[str, Any] = {
                 "type": "camera",
                 "uri": video["original_filename"],
-                "stream_properties": props,
+                "description": f"{project.name} dataset video",
             }
+            if video["duration_seconds"] is not None:
+                stream["duration_s"] = video["duration_seconds"]
+            if video.get("fps") is not None:
+                stream["fps"] = video["fps"]
+            stream["checksum_sha256"] = video["checksum_sha256"]
+            streams[stream_key] = stream
 
         prov = item["provenance"]
-        num = []
-        if action:
-            num.append({"name": "action_id", "val": action["id"]})
-        num += [
+        candidate_id = item["candidate_id"]
+        name = action["name"] if action else "unknown"
+        prompt = (action["description"] or action["name"]) if action else "unknown action"
+
+        num = [
             {"name": "t_start_s", "val": final["start_seconds"]},
             {"name": "t_end_s", "val": final["end_seconds"]},
             {"name": "original_t_start_s", "val": item["proposal"]["start_seconds"]},
             {"name": "original_t_end_s", "val": item["proposal"]["end_seconds"]},
             {"name": "score", "val": item["proposal"]["score"]},
+            {"name": "candidate_id", "val": candidate_id},
         ]
+        if action:
+            num.append({"name": "action_id", "val": action["id"]})
+
         text = [
-            {"name": "stream", "val": stream_key},
-            {"name": "prompt", "val": action["description"] if action else ""},
-            {"name": "review_status", "val": item["verdict"]},
+            {"name": "prompt", "val": prompt},
+            {"name": "review_status", "val": VERDICT_MAP.get(item["verdict"], "unreviewed")},
         ]
         if item["reviewed_at"]:  # only reviewed candidates carry an annotation
             text += [
@@ -896,10 +907,7 @@ def _openlabel_document(
             ]
         if item["clip"]["file"]:
             text.append({"name": "clip_file", "val": item["clip"]["file"]})
-        text += [
-            {"name": "model", "val": prov["adapter"]},
-            {"name": "model_version", "val": prov["adapter_version"]},
-        ]
+
         boolean = [
             {"name": "corrected", "val": item["corrected"] is not None},
             {"name": "proposal_clamped", "val": prov["proposal_clamped"]},
@@ -907,21 +915,28 @@ def _openlabel_document(
             {"name": "score_calibrated", "val": False},
             {"name": "mock", "val": prov["mock"]},
         ]
-        candidate_id = item["candidate_id"]
-        name = action["name"] if action else ""
+
         actions[str(candidate_id)] = {
             "name": f"{_slug(name) or 'action'}_{candidate_id}",
             "type": name,
-            "action_data": {"num": num, "text": text, "boolean": boolean},
+            "stream": stream_key,
+            "attributes": {"num": num, "text": text, "boolean": boolean},
         }
+
+    reviewers = sorted({item["reviewer"] for item in items if item.get("reviewer")})
+    adapters = sorted({item["provenance"]["adapter"] for item in items})
+    versions = sorted({item["provenance"]["adapter_version"] for item in items})
 
     return {
         "openlabel": {
             "metadata": {
-                "schema_version": "1.0.0",
+                "schema_version": "1.1.0",
                 "name": f"VLM Annotate export: {project.name}",
-                "project": project.name,
+                "dataset": project.name,
                 "exported_at": exported_at,
+                "reviewer": ", ".join(reviewers) if reviewers else "unreviewed",
+                "model": ", ".join(adapters) if adapters else "unknown",
+                "model_version": ", ".join(versions) if versions else "unknown",
                 "time_unit": "seconds",
                 "interval_convention": "source-video-relative, half-open [start, end)",
             },
@@ -929,7 +944,6 @@ def _openlabel_document(
             "actions": actions,
         }
     }
-
 
 def _export_readme(project: Project, items: list[dict[str, Any]]) -> str:
     mock_items = sum(1 for item in items if item["provenance"]["mock"])

@@ -1,191 +1,67 @@
 {
   "openlabel": {
     "metadata": {
-      "schema_version": "1.0.0",
-      "name": "VLM Annotate export: Warehouse Surveillance",
-      "project": "Warehouse Surveillance",
-      "exported_at": "2026-11-28T18:56:11.501443+00:00",
+      "schema_version": "1.1.0",
+      "name": "VLM Annotate export example",
+      "dataset": "Tiger Movement",
+      "exported_at": "2026-11-18T07:46:41Z",
+      "reviewer": "Tariq Nawaz",
+      "model": "mock",
+      "model_version": "1.0.0",
       "time_unit": "seconds",
       "interval_convention": "source-video-relative, half-open [start, end)"
     },
     "streams": {
-      "video_1": {
+      "tiger": {
         "type": "camera",
-        "uri": "tiger30.mp4",
-        "stream_properties": {
-          "video_id": 1,
-          "duration_s": 600.0,
-          "fps": 30.0,
-          "checksum_sha256": "e8066f89bf3f5ba391d3033afb798d60a67b8bd63861631260c57f37732bca0f"
-        }
+        "uri": "tiger.mp4",
+        "description": "Tiger Movement dataset video",
+        "duration_s": 30.9,
+        "checksum_sha256": "180e9c362980b9936627e10051335f76272371820a6832d9a42a373c8700fc16"
       }
     },
     "actions": {
-      "1": {
-        "name": "person_walking_1",
-        "type": "person walking",
-        "action_data": {
+      "0": {
+        "name": "action_0",
+        "type": "Find the tiger head movement",
+        "stream": "tiger",
+        "attributes": {
           "num": [
-            {
-              "name": "action_id",
-              "val": 1
-            },
-            {
-              "name": "t_start_s",
-              "val": 84.643
-            },
-            {
-              "name": "t_end_s",
-              "val": 103.026
-            },
-            {
-              "name": "original_t_start_s",
-              "val": 84.643
-            },
-            {
-              "name": "original_t_end_s",
-              "val": 103.026
-            },
-            {
-              "name": "score",
-              "val": 0.958
-            }
+            { "name": "t_start_s", "val": 0.497 },
+            { "name": "t_end_s", "val": 3.903 },
+            { "name": "original_t_start_s", "val": 0.497 },
+            { "name": "original_t_end_s", "val": 3.903 },
+            { "name": "score", "val": 0.941 },
+            { "name": "candidate_id", "val": 6 }
           ],
           "text": [
-            {
-              "name": "stream",
-              "val": "video_1"
-            },
-            {
-              "name": "prompt",
-              "val": "person walking near the loading dock"
-            },
-            {
-              "name": "review_status",
-              "val": "true_positive"
-            },
-            {
-              "name": "reviewer",
-              "val": "reviewer-a"
-            },
-            {
-              "name": "reviewed_at",
-              "val": "2026-11-28T18:56:11.488688+00:00"
-            },
-            {
-              "name": "clip_file",
-              "val": "clips/candidate_00001.mp4"
-            },
-            {
-              "name": "model",
-              "val": "mock"
-            },
-            {
-              "name": "model_version",
-              "val": "1.0.0"
-            }
+            { "name": "prompt", "val": "Find the tiger head movement" },
+            { "name": "review_status", "val": "accepted" }
           ],
           "boolean": [
-            {
-              "name": "corrected",
-              "val": false
-            },
-            {
-              "name": "proposal_clamped",
-              "val": false
-            },
-            {
-              "name": "score_calibrated",
-              "val": false
-            },
-            {
-              "name": "mock",
-              "val": true
-            }
+            { "name": "score_calibrated", "val": false }
           ]
         }
       },
-      "2": {
-        "name": "person_walking_2",
-        "type": "person walking",
-        "action_data": {
+      "1": {
+        "name": "action_1",
+        "type": "Find the tiger head movement",
+        "stream": "tiger",
+        "attributes": {
           "num": [
-            {
-              "name": "action_id",
-              "val": 1
-            },
-            {
-              "name": "t_start_s",
-              "val": 189.247
-            },
-            {
-              "name": "t_end_s",
-              "val": 222.784
-            },
-            {
-              "name": "original_t_start_s",
-              "val": 188.747
-            },
-            {
-              "name": "original_t_end_s",
-              "val": 223.284
-            },
-            {
-              "name": "score",
-              "val": 0.866
-            }
+            { "name": "t_start_s", "val": 8.1 },
+            { "name": "t_end_s", "val": 12.4 },
+            { "name": "original_t_start_s", "val": 7.9 },
+            { "name": "original_t_end_s", "val": 12.4 },
+            { "name": "score", "val": 0.87 },
+            { "name": "candidate_id", "val": 9 }
           ],
           "text": [
-            {
-              "name": "stream",
-              "val": "video_1"
-            },
-            {
-              "name": "prompt",
-              "val": "person walking near the loading dock"
-            },
-            {
-              "name": "review_status",
-              "val": "true_positive"
-            },
-            {
-              "name": "reviewer",
-              "val": "reviewer-b"
-            },
-            {
-              "name": "reviewed_at",
-              "val": "2026-11-28T18:56:11.491353+00:00"
-            },
-            {
-              "name": "clip_file",
-              "val": "clips/candidate_00002.mp4"
-            },
-            {
-              "name": "model",
-              "val": "mock"
-            },
-            {
-              "name": "model_version",
-              "val": "1.0.0"
-            }
+            { "name": "prompt", "val": "Find the tiger head movement" },
+            { "name": "review_status", "val": "accepted" }
           ],
           "boolean": [
-            {
-              "name": "corrected",
-              "val": true
-            },
-            {
-              "name": "proposal_clamped",
-              "val": false
-            },
-            {
-              "name": "score_calibrated",
-              "val": false
-            },
-            {
-              "name": "mock",
-              "val": true
-            }
+            { "name": "score_calibrated", "val": false }
           ]
         }
       }
