@@ -7,6 +7,12 @@ Use this for the Sprint 3 Alpha or a supervisor demo. The commands below use the
 > contract and the export — not model accuracy. The real `videojev` adapter (VideoJev-4B) is available on a GPU
 > worker (see "Real model path" below) but is not validated on product footage; do not claim accuracy.
 
+For authenticated integration checks set `VLM_AUTH_REQUIRED=true` on the API and
+worker, use isolated fixtures, and keep authentication enabled throughout.
+The Alpha screens create legacy projects. Demonstrate dataset membership and
+Search through the dataset API until the frontend cutover. Protected playback
+is tracked under R-18. See [integration results](TEST_PLAN.md#2026-11-28--pr-56-integrated-with-51).
+
 ## 1. Pre-flight (10 minutes before)
 
 Build the UI from `frontend/` with `npm run build`. Use an isolated local demo database and storage

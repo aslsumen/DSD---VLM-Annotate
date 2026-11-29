@@ -136,3 +136,18 @@ def test_delete_video_cleans_engine_files_written_by_in_flight_job(client, worke
     assert worker.run_once()
     assert not storage.path_for(f"engine/job-{job_id}").exists()
     assert not storage.path_for(f"engine/features/video-{video['id']}").exists()
+
+
+def test_upload_persists_normalized_probe_duration(client, app, monkeypatch) -> None:
+    import imageio_ffmpeg
+
+    from app.services.media import FFmpegMediaProbe
+
+    monkeypatch.setattr(app.state, "probe", FFmpegMediaProbe())
+    monkeypatch.setattr(
+        imageio_ffmpeg, "read_frames", lambda *a, **kw: iter([{"duration": 2.2646}])
+    )
+    project = create_project(client)
+    video = upload_video(client, project["id"])
+    assert video["duration_seconds"] == 2.265
+    assert client.get(f"/api/v1/videos/{video['id']}").json()["duration_seconds"] == 2.265
