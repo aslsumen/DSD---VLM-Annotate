@@ -63,8 +63,8 @@ if [ "${SKIP_FRONTEND:-0}" != "1" ]; then
 fi
 
 echo ""
-echo "Setup complete. Start two terminals:"
-echo "  1) cd backend && ../.venv/bin/python -m uvicorn app.main:app --port 8000"
-echo "  2) cd backend && ../.venv/bin/python -m app.worker --loop"
+echo "Setup complete. Next:"
+echo "  1) scripts/vlm.sh admin    # create the first administrator (once per data dir)"
+echo "  2) scripts/vlm.sh start    # API + worker  (--detach to background, 'stop' to stop)"
 echo "Then open http://127.0.0.1:8000  (API docs: http://127.0.0.1:8000/api/docs)"
 echo "The real GPU engine is optional: see video_grounding/README.md."

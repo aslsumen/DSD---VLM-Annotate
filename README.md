@@ -58,27 +58,25 @@ powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
 bash scripts/setup.sh
 ```
 
-Then start the two processes:
-
-```powershell
-# Windows — terminal 1: API
-cd backend
-..\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
-
-# Windows — terminal 2: worker
-cd backend
-..\.venv\Scripts\python.exe -m app.worker --loop
-```
+Then create the first administrator (once per data dir) and start the API and the worker together:
 
 ```bash
-# macOS / Linux — terminal 1: API
-cd backend
-../.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
-
-# macOS / Linux — terminal 2: worker
-cd backend
-../.venv/bin/python -m app.worker --loop
+# macOS / Linux                         # Windows PowerShell: scripts\vlm.ps1 <same subcommands>, -Detach / -EnvFile / -Port
+scripts/vlm.sh admin                    # prompts for email, name, password; applies migrations first
+scripts/vlm.sh start                    # API + worker in the foreground, Ctrl+C stops both
+scripts/vlm.sh start --detach           # leave them running in the background
+scripts/vlm.sh stop
 ```
+
+`start` applies migrations, prints the data dir and database it is using, and writes logs to
+`<data dir>/logs/` (`api.log`, `worker.log`). Options: `--host`, `--port` (default `127.0.0.1:8000`),
+`--env-file`. Only one worker may run per GPU machine, so a second `start` for the same data dir is refused.
+
+**Data source.** `VLM_DATA_DIR` is the single knob: the database (`<data dir>/vlm_annotate.db`), uploads, clips,
+exports and logs all live under it (default: `data/` in the repository; a relative path is resolved against the
+repository root). To use another data source, put `VLM_DATA_DIR=...` in a separate env file and pass
+`--env-file that.env` to `admin`, `start` and `stop` (this file replaces the repository `.env`; same as setting
+`VLM_ENV_FILE`), or export `VLM_DATA_DIR`. `VLM_DATABASE_URL` is an optional override (for example PostgreSQL).
 
 Open <http://127.0.0.1:8000> (UI) and <http://127.0.0.1:8000/api/docs> (API). The setup script already built
 `frontend/dist`; if you change the UI, rebuild it and restart the API (it mounts `dist/` at startup).
@@ -100,7 +98,7 @@ npm run build
 > **Migration order matters.** Always run `alembic upgrade head` **before** starting the API for the first time.
 > The API has `VLM_AUTO_CREATE_SCHEMA=true`, so starting it on an empty database creates the tables *without*
 > Alembic's version row; a later migration then fails with `table ... already exists`. Fix: stop the API, delete
-> the development database (`data/vlm_annotate.db`, it contains no real data), run `alembic upgrade head`, and
+> the development database (`<data dir>/vlm_annotate.db`, it contains no real data), run `alembic upgrade head`, and
 > start the API again.
 
 > **Keep `VLM_API_TOKEN` unset for demos.** Browsers cannot send the bearer header to `<video>`, so enabling the
