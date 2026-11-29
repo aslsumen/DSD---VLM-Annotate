@@ -8,7 +8,7 @@ import { useRef, useState } from "react";
 
 import { ErrorNotice, Frame, Loading, Notice, PageHeader } from "../components/ui";
 import { api, toApiError, type ApiError } from "../lib/api";
-import { useApiData, useSearchPolling } from "../lib/hooks";
+import { useApiData, useStatusPolling } from "../lib/hooks";
 import { prepareSearch } from "../lib/operations";
 import { navigate } from "../lib/router";
 import { promptTitle, uniqueName } from "../lib/search";
@@ -48,7 +48,7 @@ export function NewSearchPage({ datasetId }: { datasetId: number }) {
     !!videosNow &&
     videosNow.some((video) => video.status === "ready") &&
     !videosNow.some((video) => video.status === "uploaded");
-  useSearchPolling(data, !!videosNow && !settled, 3000);
+  useStatusPolling(data, !!videosNow && !settled, 3000);
 
   if (data.loading && !data.data) {
     return (
