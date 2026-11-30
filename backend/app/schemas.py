@@ -337,6 +337,18 @@ class DatasetCreate(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     description: str = Field(default="", max_length=2000)
 
+    @model_validator(mode="after")
+    def _strip(self) -> DatasetCreate:
+        """Reject a blank name, as ProjectCreate and ActionCreate already do.
+
+        Without this, ``{"name": "   "}`` passed ``min_length`` and stored an
+        empty dataset name.
+        """
+        self.name = self.name.strip()
+        if not self.name:
+            raise ValueError("name must not be blank")
+        return self
+
 
 class DatasetOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
