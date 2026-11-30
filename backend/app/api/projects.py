@@ -335,7 +335,12 @@ def update_action(
     if action is None:
         raise ApiError(404, "ACTION_NOT_FOUND", f"action {action_id} does not exist")
     if payload.name is not None:
-        action.name = payload.name.strip()
+        # Mirror update_project: a whitespace-only name used to blank the
+        # action and could trip uq_action_project_name with a 500.
+        name = payload.name.strip()
+        if not name:
+            raise ApiError(422, "INVALID_NAME", "action name must not be blank")
+        action.name = name
     if payload.description is not None:
         action.description = payload.description
     session.commit()
