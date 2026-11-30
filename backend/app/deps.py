@@ -42,7 +42,13 @@ def require_token(request: Request, settings: Settings = Depends(settings_dep)) 
         return
     header = request.headers.get("authorization", "")
     scheme, _, token = header.partition(" ")
-    if scheme.lower() != "bearer" or not token or not secrets.compare_digest(token, expected):
+    # Compare bytes: compare_digest() raises TypeError on non-ASCII str, which
+    # would turn a mistyped token into a 500 instead of a 401.
+    if (
+        scheme.lower() != "bearer"
+        or not token
+        or not secrets.compare_digest(token.encode("utf-8"), expected.encode("utf-8"))
+    ):
         raise ApiError(
             401,
             "UNAUTHENTICATED",

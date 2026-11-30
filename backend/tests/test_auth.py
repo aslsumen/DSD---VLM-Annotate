@@ -214,3 +214,22 @@ def test_login_rejects_unknown_email(auth_client) -> None:
     )
     assert unknown.status_code == 401
     assert unknown.json()["code"] == "INVALID_CREDENTIALS"
+
+
+def test_bootstrap_rejects_non_ascii_token_without_crashing(auth_client) -> None:
+    """compare_digest() raises TypeError on non-ASCII str: answer 403, not 500.
+
+    The header is sent as raw bytes, which is how a mistyped non-ASCII secret
+    reaches the server over the wire.
+    """
+    response = auth_client.post(
+        "/api/v1/auth/bootstrap",
+        json={
+            "email": "someone@example.com",
+            "full_name": "Someone",
+            "password": "someone-password",
+        },
+        headers={"X-Bootstrap-Token": b"caf\xc3\xa9"},
+    )
+    assert response.status_code == 403
+    assert response.json()["code"] == "INVALID_BOOTSTRAP_TOKEN"

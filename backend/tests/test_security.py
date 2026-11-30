@@ -23,6 +23,25 @@ def test_bearer_token_is_enforced_when_configured(settings, probe, extractor) ->
         assert allowed.status_code == 200
 
 
+def test_non_ascii_bearer_token_is_rejected_not_a_crash(settings, probe, extractor) -> None:
+    """A hand-typed token with accents must be a 401, never a 500.
+
+    ``secrets.compare_digest()`` raises ``TypeError`` when given ``str``
+    operands with non-ASCII characters, so the guard used to blow up before it
+    could answer.  The header is sent as raw bytes to model what a browser or
+    curl would put on the wire.
+    """
+    secured = settings.model_copy(update={"api_token": "s3cret"})
+    application = create_app(secured, probe=probe, extractor=extractor)
+    with TestClient(application) as client:
+        response = client.get(
+            "/api/v1/projects",
+            headers={"Authorization": b"Bearer caf\xc3\xa9"},
+        )
+        assert response.status_code == 401
+        assert response.json()["code"] == "UNAUTHENTICATED"
+
+
 def test_unknown_adapter_is_rejected(client) -> None:
     _, action, video = _ready(client)
     response = client.post(
