@@ -73,10 +73,16 @@ def create_app(
             path = request.url.path
             if path.startswith("/api/v1") and path not in PUBLIC_PATHS:
                 scheme, _, token = request.headers.get("authorization", "").partition(" ")
+                # compare_digest() rejects non-ASCII str operands with a
+                # TypeError, which would surface as a 500 instead of a 401 for
+                # a hand-typed token.  Compare bytes: the encoding is exact and
+                # ASCII tokens behave exactly as before.
                 if (
                     scheme.lower() != "bearer"
                     or not token
-                    or not secrets.compare_digest(token, settings.api_token or "")
+                    or not secrets.compare_digest(
+                        token.encode("utf-8"), (settings.api_token or "").encode("utf-8")
+                    )
                 ):
                     return JSONResponse(
                         status_code=401,

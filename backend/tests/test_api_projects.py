@@ -36,6 +36,23 @@ def test_patch_and_delete_project(client) -> None:
     assert client.get(f"/api/v1/projects/{project['id']}").status_code == 404
 
 
+def test_patch_action_rejects_blank_name(client) -> None:
+    """A whitespace-only rename must not blank the action (nor 500 on the
+    project-wide unique name)."""
+    project = create_project(client)
+    action = create_action(client, project["id"], name="wave")
+
+    blank = client.patch(f"/api/v1/actions/{action['id']}", json={"name": "   "})
+    assert blank.status_code == 422
+    assert blank.json()["code"] == "INVALID_NAME"
+
+    assert client.get(f"/api/v1/projects/{project['id']}/actions").json()[0]["name"] == "wave"
+
+    renamed = client.patch(f"/api/v1/actions/{action['id']}", json={"name": "  waving  "})
+    assert renamed.status_code == 200
+    assert renamed.json()["name"] == "waving"
+
+
 def test_duplicate_action_name_conflicts(client) -> None:
     project = create_project(client)
     create_action(client, project["id"], name="wave")

@@ -124,11 +124,15 @@ The API accepts such jobs without the engine; a worker without it fails the job 
 
 ```powershell
 # Windows
-.\.venv\Scripts\python.exe -m pytest backend -q                 # 179 tests
+.\.venv\Scripts\python.exe -m pytest backend -q                 # 204 tests
 .\.venv\Scripts\python.exe -m ruff check backend\app backend\tests
 .\.venv\Scripts\python.exe scripts\smoke_e2e.py                 # real ffmpeg, 26/26 checks
-cd frontend; npm run build; npm test
+cd frontend; npm run build; npm test                            # 104 tests
 ```
+
+Known local failure (verified 2026-11-30, Windows): `test_cli_and_paths.py::test_relative_paths_resolve_against_repo_root_not_cwd`
+fails because the resolved SQLite URL percent-encodes the drive letter (`C%3A` instead of `C:`). It is a path-handling
+gap in the test on Windows, not a product defect, and it is unrelated to the API.
 
 ```bash
 # macOS / Linux
@@ -168,7 +172,7 @@ traceback when you ask for help.
 | Candidate intervals with proposal/preview separation | Working, tested |
 | True/false-positive review, corrections, explicit unreviewed | Working (API + UI), tested |
 | Dataset export: manifest, labels.csv, clips, provenance | Working, tested |
-| Responsive web UI | Working — build + 21 unit tests + a headless-Chrome end-to-end pass (reported, not committed as a test) |
+| Responsive web UI | Working — build + 104 unit tests + a committed Playwright browser pass (`npm run test:browser`) |
 | **Real VLM inference** | **Integrated, not yet validated on product footage** — `videojev` adapter (VideoJev-4B, worker GPU); mock stays the default |
 | 10–30 minute real footage validation | Pending for 10–30 minute product footage. A 52-second public clip passed the real VideoJev web smoke on the RTX 3070 laptop. |
 
@@ -181,7 +185,7 @@ backend/
     services/          storage, media (ffmpeg), pipeline (queue/export)
     adapters/          VLMAdapter boundary: mock, videojev (real), Qwen2.5-VL (stub)
   alembic/             database migrations (initial schema verified)
-  tests/               179 pytest tests (incl. search fan-out / status / scoping / listing / idempotency,
+  tests/               204 pytest tests (incl. search fan-out / status / scoping / listing / idempotency,
                        job-lifecycle sync on cancel / reaper / retry / video delete, review-filter combinations,
                        concurrent search completion and restart, dataset authorization on the shared legacy routes,
                        job/SearchVideo/Search consistency and the reconcile sweep, video deletion atomicity and
@@ -228,7 +232,7 @@ See [MODEL_EVALUATION.md](docs/MODEL_EVALUATION.md).
 
 Accounts, global roles, invitations, sessions, datasets, memberships, searches (fan-out, aggregated status,
 history, cancel and restart, idempotent creation) and dataset authorization on the shared legacy routes are
-implemented in the backend and covered by the suite (179 tests as of 2026-11-27); the frontend has not been cut
+implemented in the backend and covered by the suite (204 tests as of 2026-11-30); the frontend has not been cut
 over yet. The project export ZIP contains `openlabel.json` (OpenLABEL 1.0.0, see
 [docs/DATASET_FORMAT.md](docs/DATASET_FORMAT.md)). Dataset-scoped exports (`POST /api/exports`), membership revocation, rerunning a search for newly
 uploaded videos, signed media URLs (R-18) and the remaining account self-service (password reset, user
@@ -251,7 +255,7 @@ provisional ([checklist](docs/course/OFFICIAL_GUIDELINES_CHECKLIST.md)).
 | **Customer decisions (latest emails)** | [CUSTOMER_DECISIONS.md](docs/customer/CUSTOMER_DECISIONS.md) |
 | **Client meeting brief (13 Nov 2026)** | [CLIENT_MEETING_BRIEF_2026-11-13.md](docs/CLIENT_MEETING_BRIEF_2026-11-13.md) · [DOCX](docs/CLIENT_MEETING_BRIEF_2026-11-13.docx) · [PDF](docs/CLIENT_MEETING_BRIEF_2026-11-13.pdf) |
 | **As-built prototype baseline (2026-11-05)** | [IMPLEMENTED_BASELINE_2026-11-05.md](docs/as-built/IMPLEMENTED_BASELINE_2026-11-05.md) |
-| Weekly reports | [week-01](docs/weekly-reports/week-01.md), [week-02](docs/weekly-reports/week-02.md), [week-03](docs/weekly-reports/week-03.md) |
+| Weekly reports | [week-01](docs/weekly-reports/week-01.md), [week-02](docs/weekly-reports/week-02.md), [week-03](docs/weekly-reports/week-03.md), [week-04](docs/weekly-reports/week-04.md), [week-05](docs/weekly-reports/week-05.md) |
 | Decisions | [docs/decisions/](docs/decisions/) |
 | Decks and upload checklist | [presentations/README.md](presentations/README.md) |
 

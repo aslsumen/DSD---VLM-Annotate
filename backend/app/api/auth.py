@@ -121,8 +121,10 @@ def bootstrap_admin(
             "BOOTSTRAP_DISABLED",
             "bootstrap is disabled; set VLM_BOOTSTRAP_TOKEN to enable it",
         )
+    # See deps.require_token: bytes, because compare_digest() raises TypeError
+    # on non-ASCII str and the route would answer 500 instead of 403.
     if not x_bootstrap_token or not secrets.compare_digest(
-        x_bootstrap_token, settings.bootstrap_token
+        x_bootstrap_token.encode("utf-8"), settings.bootstrap_token.encode("utf-8")
     ):
         raise ApiError(403, "INVALID_BOOTSTRAP_TOKEN", "the bootstrap token is not valid")
     if session.scalar(select(func.count()).select_from(User)) > 0:
