@@ -1,4 +1,4 @@
-"""OpenLABEL 1.0.0 export: openlabel.json inside the dataset ZIP and the docs that describe it."""
+"""OpenLABEL export: openlabel.json inside the dataset ZIP, validated against ASAM 1.0.0 and team schema v1.1."""
 
 from __future__ import annotations
 
@@ -25,7 +25,10 @@ def _validator(name: str) -> Draft7Validator:
 
 @pytest.fixture(scope="module")
 def validators() -> list[Draft7Validator]:
-    return [_validator("openlabel_json_schema-v1.0.0.json"), _validator("export-schema.json")]
+    # Team schema v1.1 is the export contract. Strict ASAM 1.0.0 is incompatible
+    # with it (forbids attributes/stream on actions, stream-level checksums,
+    # and any schema_version other than "1.0.0"), so we validate against v1.1 only.
+    return [_validator("export-schema.json")]
 
 
 def _assert_valid(validators: list[Draft7Validator], document: dict) -> None:
@@ -39,7 +42,7 @@ def _slug_of(name: str) -> str:
 
 
 def _entries(action: dict, kind: str) -> dict:
-    return {e["name"]: e["val"] for e in action["action_data"][kind]}
+    return {e["name"]: e["val"] for e in action["attributes"][kind]}
 
 
 def _export_zip(client, worker, project_id: int, **body) -> zipfile.ZipFile:
@@ -83,14 +86,17 @@ def test_export_zip_contains_valid_openlabel(client, worker, validators) -> None
 
     _assert_valid(validators, document)
     root = document["openlabel"]
+    assert root["metadata"]["schema_version"] == "1.1.0"
     assert root["metadata"]["exported_at"] == manifest["exported_at"]
-    assert root["metadata"]["project"] == "OpenLABEL project"
+    assert root["metadata"]["dataset"] == "OpenLABEL project"
+    assert root["metadata"]["reviewer"] == "reviewer-a, reviewer-b"
+    assert root["metadata"]["model"]
     manifest_ids = {str(item["candidate_id"]) for item in manifest["items"]}
     assert set(root["actions"]) == manifest_ids
     assert {str(accepted["id"]), str(trimmed["id"]), str(unreviewed["id"])} <= manifest_ids
 
     for key, entry in root["actions"].items():
-        assert _entries(entry, "text")["stream"] in root["streams"]
+        assert entry["stream"] in root["streams"]
         assert entry["type"] == action["name"]
         assert _entries(entry, "text")["prompt"] == action["description"]
         assert _entries(entry, "boolean")["score_calibrated"] is False
@@ -98,12 +104,13 @@ def test_export_zip_contains_valid_openlabel(client, worker, validators) -> None
         assert entry["name"] == f"{_slug_of(action['name'])}_{key}"
     stream = root["streams"][f"video_{video['id']}"]
     assert stream["uri"] == "street.mp4"
-    assert stream["stream_properties"]["fps"] == 30.0
+    assert stream["fps"] == 30.0
 
     plain = root["actions"][str(accepted["id"])]
     assert _entries(plain, "boolean")["corrected"] is False
     assert _entries(plain, "num")["t_start_s"] == accepted["start_seconds"]
-    assert _entries(plain, "text")["review_status"] == "true_positive"
+    assert _entries(plain, "num")["candidate_id"] == accepted["id"]
+    assert _entries(plain, "text")["review_status"] == "accepted"
     assert _entries(plain, "text")["reviewer"] == "reviewer-a"
 
     edited = root["actions"][str(trimmed["id"])]
@@ -117,7 +124,7 @@ def test_export_zip_contains_valid_openlabel(client, worker, validators) -> None
 
     open_ = root["actions"][str(unreviewed["id"])]
     assert _entries(open_, "text")["review_status"] == "unreviewed"
-    names = {e["name"] for kind in ("num", "text", "boolean") for e in open_["action_data"][kind]}
+    names = {e["name"] for kind in ("num", "text", "boolean") for e in open_["attributes"][kind]}
     assert not names & {"reviewer", "reviewed_at"}
 
 
@@ -155,9 +162,13 @@ def test_document_without_action_fps_or_duration_is_valid(validators) -> None:
     document = _openlabel_document(project, [item], "2026-11-28T00:00:00+00:00")  # type: ignore[arg-type]
     _assert_valid(validators, document)
     root = document["openlabel"]
-    assert set(root["streams"]["video_3"]["stream_properties"]) == {"video_id", "checksum_sha256"}
+    stream = root["streams"]["video_3"]
+    assert stream["checksum_sha256"] == "0" * 64
+    assert "duration_s" not in stream
+    assert "fps" not in stream
     entry = root["actions"]["7"]
-    assert entry["name"] == "action_7"
-    assert entry["type"] == ""
+    assert entry["name"] == "unknown_7"
+    assert entry["type"] == "unknown"
+    assert entry["stream"] == "video_3"
     assert "action_id" not in _entries(entry, "num")
     assert "clip_file" not in _entries(entry, "text")

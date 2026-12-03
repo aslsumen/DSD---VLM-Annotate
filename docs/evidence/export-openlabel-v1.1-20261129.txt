@@ -1,0 +1,19 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.14.8, pytest-9.2.0, pluggy-1.7.0 -- /Users/tariqnawazbhatti/DSD---VLM-Annotate/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /Users/tariqnawazbhatti/DSD---VLM-Annotate/backend
+configfile: pyproject.toml
+plugins: cov-7.1.0, anyio-4.16.0
+collecting ... collected 3 items
+
+tests/test_export_openlabel.py::test_export_zip_contains_valid_openlabel PASSED [ 33%]
+tests/test_export_openlabel.py::test_committed_example_validates PASSED  [ 66%]
+tests/test_export_openlabel.py::test_document_without_action_fps_or_duration_is_valid PASSED [100%]
+
+=============================== warnings summary ===============================
+tests/test_export_openlabel.py::test_export_zip_contains_valid_openlabel
+  /Users/tariqnawazbhatti/DSD---VLM-Annotate/.venv/lib/python3.14/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+========================= 3 passed, 1 warning in 0.17s =========================

@@ -1,12 +1,10 @@
 {
-  "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "VLM Annotate export (OpenLABEL 1.0.0 profile)",
-  "description": "Profile of OpenLABEL 1.0.0 describing openlabel.json inside the dataset-export ZIP. Documents that satisfy it also satisfy openlabel_json_schema-v1.0.0.json.",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "VLM Annotate export (OpenLABEL profile)",
   "type": "object",
   "required": [
     "openlabel"
   ],
-  "additionalProperties": false,
   "properties": {
     "openlabel": {
       "type": "object",
@@ -15,135 +13,116 @@
         "streams",
         "actions"
       ],
-      "additionalProperties": false,
       "properties": {
         "metadata": {
           "type": "object",
           "required": [
             "schema_version",
-            "name",
-            "project",
             "exported_at",
-            "time_unit",
-            "interval_convention"
+            "reviewer",
+            "model",
+            "dataset",
+            "time_unit"
           ],
           "properties": {
             "schema_version": {
-              "const": "1.0.0"
+              "const": "1.1.0"
             },
             "name": {
-              "type": "string",
-              "minLength": 1
-            },
-            "project": {
               "type": "string"
             },
             "exported_at": {
               "type": "string",
               "format": "date-time"
             },
+            "reviewer": {
+              "type": "string",
+              "minLength": 1
+            },
+            "model": {
+              "type": "string",
+              "minLength": 1
+            },
+            "dataset": {
+              "type": "string",
+              "minLength": 1
+            },
             "time_unit": {
               "const": "seconds"
             },
+            "model_version": {
+              "type": "string",
+              "minLength": 1
+            },
             "interval_convention": {
-              "const": "source-video-relative, half-open [start, end)"
+              "type": "string",
+              "minLength": 1
             }
           }
         },
         "streams": {
           "type": "object",
-          "propertyNames": {
-            "pattern": "^video_[0-9]+$"
-          },
+          "minProperties": 1,
           "additionalProperties": {
             "type": "object",
             "required": [
               "type",
-              "uri",
-              "stream_properties"
+              "uri"
             ],
-            "additionalProperties": false,
             "properties": {
               "type": {
-                "const": "camera"
+                "type": "string"
               },
               "uri": {
                 "type": "string",
                 "minLength": 1
               },
-              "stream_properties": {
-                "type": "object",
-                "required": [
-                  "video_id",
-                  "checksum_sha256"
-                ],
-                "properties": {
-                  "video_id": {
-                    "type": "integer"
-                  },
-                  "duration_s": {
-                    "type": "number",
-                    "minimum": 0
-                  },
-                  "fps": {
-                    "type": "number",
-                    "exclusiveMinimum": 0
-                  },
-                  "checksum_sha256": {
-                    "type": "string",
-                    "pattern": "^[0-9a-f]{64}$"
-                  }
-                }
+              "description": {
+                "type": "string"
+              },
+              "duration_s": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "checksum_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
               }
             }
           }
         },
         "actions": {
           "type": "object",
-          "propertyNames": {
-            "pattern": "^[0-9]+$"
-          },
+          "minProperties": 1,
           "additionalProperties": {
             "type": "object",
             "required": [
-              "name",
               "type",
-              "action_data"
+              "attributes"
             ],
-            "additionalProperties": false,
             "properties": {
               "name": {
+                "type": "string"
+              },
+              "type": {
                 "type": "string",
                 "minLength": 1
               },
-              "type": {
+              "stream": {
                 "type": "string"
               },
-              "action_data": {
+              "attributes": {
                 "type": "object",
                 "required": [
                   "num",
                   "text",
                   "boolean"
                 ],
-                "additionalProperties": false,
                 "properties": {
                   "num": {
                     "type": "array",
                     "items": {
-                      "type": "object",
-                      "required": [
-                        "name",
-                        "val"
-                      ],
-                      "properties": {
-                        "name": {
-                          "type": "string"
-                        },
-                        "val": {
-                          "type": "number"
-                        }
-                      }
+                      "$ref": "#/$defs/namedVal"
                     },
                     "allOf": [
                       {
@@ -226,7 +205,9 @@
                               "const": "score"
                             },
                             "val": {
-                              "type": "number"
+                              "type": "number",
+                              "minimum": 0,
+                              "maximum": 1
                             }
                           }
                         }
@@ -236,38 +217,9 @@
                   "text": {
                     "type": "array",
                     "items": {
-                      "type": "object",
-                      "required": [
-                        "name",
-                        "val"
-                      ],
-                      "properties": {
-                        "name": {
-                          "type": "string"
-                        },
-                        "val": {
-                          "type": "string"
-                        }
-                      }
+                      "$ref": "#/$defs/namedVal"
                     },
                     "allOf": [
-                      {
-                        "contains": {
-                          "type": "object",
-                          "required": [
-                            "name",
-                            "val"
-                          ],
-                          "properties": {
-                            "name": {
-                              "const": "stream"
-                            },
-                            "val": {
-                              "type": "string"
-                            }
-                          }
-                        }
-                      },
                       {
                         "contains": {
                           "type": "object",
@@ -280,7 +232,8 @@
                               "const": "prompt"
                             },
                             "val": {
-                              "type": "string"
+                              "type": "string",
+                              "minLength": 1
                             }
                           }
                         }
@@ -298,44 +251,10 @@
                             },
                             "val": {
                               "enum": [
-                                "true_positive",
-                                "false_positive",
+                                "accepted",
+                                "rejected",
                                 "unreviewed"
                               ]
-                            }
-                          }
-                        }
-                      },
-                      {
-                        "contains": {
-                          "type": "object",
-                          "required": [
-                            "name",
-                            "val"
-                          ],
-                          "properties": {
-                            "name": {
-                              "const": "model"
-                            },
-                            "val": {
-                              "type": "string"
-                            }
-                          }
-                        }
-                      },
-                      {
-                        "contains": {
-                          "type": "object",
-                          "required": [
-                            "name",
-                            "val"
-                          ],
-                          "properties": {
-                            "name": {
-                              "const": "model_version"
-                            },
-                            "val": {
-                              "type": "string"
                             }
                           }
                         }
@@ -345,19 +264,7 @@
                   "boolean": {
                     "type": "array",
                     "items": {
-                      "type": "object",
-                      "required": [
-                        "name",
-                        "val"
-                      ],
-                      "properties": {
-                        "name": {
-                          "type": "string"
-                        },
-                        "val": {
-                          "type": "boolean"
-                        }
-                      }
+                      "$ref": "#/$defs/namedVal"
                     },
                     "allOf": [
                       {
@@ -369,58 +276,7 @@
                           ],
                           "properties": {
                             "name": {
-                              "const": "corrected"
-                            },
-                            "val": {
-                              "type": "boolean"
-                            }
-                          }
-                        }
-                      },
-                      {
-                        "contains": {
-                          "type": "object",
-                          "required": [
-                            "name",
-                            "val"
-                          ],
-                          "properties": {
-                            "name": {
-                              "const": "proposal_clamped"
-                            },
-                            "val": {
-                              "type": "boolean"
-                            }
-                          }
-                        }
-                      },
-                      {
-                        "contains": {
-                          "type": "object",
-                          "required": [
-                            "name",
-                            "val"
-                          ],
-                          "properties": {
-                            "name": {
                               "const": "score_calibrated"
-                            },
-                            "val": {
-                              "const": false
-                            }
-                          }
-                        }
-                      },
-                      {
-                        "contains": {
-                          "type": "object",
-                          "required": [
-                            "name",
-                            "val"
-                          ],
-                          "properties": {
-                            "name": {
-                              "const": "mock"
                             },
                             "val": {
                               "type": "boolean"
@@ -434,6 +290,20 @@
               }
             }
           }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "namedVal": {
+      "type": "object",
+      "required": [
+        "name",
+        "val"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
         }
       }
     }
