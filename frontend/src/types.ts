@@ -137,6 +137,26 @@ export interface Job {
   finished_at: string | null;
 }
 
+export interface DatasetExport {
+  id: number;
+  project_id: number | null;
+  dataset_id: number | null;
+  format: "zip";
+  status: "queued" | "running" | "ready" | "failed";
+  include_unreviewed: boolean;
+  item_count: number;
+  size_bytes: number | null;
+  error_message: string | null;
+  created_at: string;
+  finished_at: string | null;
+  has_file: boolean;
+}
+
+export interface ExportCreated {
+  export: DatasetExport;
+  job: Job;
+}
+
 export interface Annotation {
   verdict: Verdict;
   corrected_start_seconds: number | null;
