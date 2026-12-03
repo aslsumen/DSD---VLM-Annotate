@@ -129,23 +129,43 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   const [media, setMedia] = useState<{ path: string; url: string } | null>(null);
   const [mediaError, setMediaError] = useState<ApiError | null>(null);
   const [mediaAttempt, retryMedia] = useReducer((attempt: number) => attempt + 1, 0);
+  // ponytail: whole-file blob because <video> cannot send the Bearer header; signed short-lived media URLs would allow streaming/range seeks
+  // Object URLs of the two most recent media paths, so going back and forth between two videos does not re-download.
+  const mediaCache = useRef(new Map<string, string>());
+  useEffect(() => {
+    const cache = mediaCache.current;
+    return () => {
+      cache.forEach((url) => URL.revokeObjectURL(url));
+      cache.clear();
+    };
+  }, []);
   useEffect(() => {
     setMediaError(null);
     setMedia(null);
     if (!mediaPath || !protectedMedia) return;
+    const cache = mediaCache.current;
+    const cached = cache.get(mediaPath);
+    if (cached) {
+      cache.delete(mediaPath); // re-insert: Map order doubles as recency
+      cache.set(mediaPath, cached);
+      setMedia({ path: mediaPath, url: cached });
+      return;
+    }
     const controller = new AbortController();
-    let url: string | undefined;
     fetchMedia(mediaPath, controller.signal).then(blob => {
       if (controller.signal.aborted) return;
-      url = URL.createObjectURL(blob);
+      const url = URL.createObjectURL(blob);
+      cache.set(mediaPath, url);
+      for (const [path, old] of cache) {
+        if (cache.size <= 2) break;
+        cache.delete(path);
+        URL.revokeObjectURL(old);
+      }
       setMedia({ path: mediaPath, url });
     }).catch(error => {
       if (!controller.signal.aborted) setMediaError(toApiError(error));
     });
-    return () => {
-      controller.abort();
-      if (url) URL.revokeObjectURL(url);
-    };
+    return () => controller.abort();
   }, [mediaPath, protectedMedia, mediaAttempt]);
   const mediaSrc = protectedMedia ? (media?.path === mediaPath ? media?.url : undefined) : mediaPath ?? undefined;
 
@@ -174,13 +194,22 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   }
 
   // Return to an unsubmitted edit when the same user resumes this search.
+  const lastVisible = useRef({ filter, sort, ids: [] as number[] });
   useEffect(() => {
+    const prev = lastVisible.current;
+    lastVisible.current = { filter, sort, ids: visible.map((candidate) => candidate.id) };
     if (selected || visible.length === 0) return;
+    // The selection left the filtered list (e.g. decided under "unreviewed"): take over its slot.
+    const slot = selectedId !== null && prev.filter === filter && prev.sort === sort ? prev.ids.indexOf(selectedId) : -1;
+    if (slot >= 0) {
+      setSelectedId(visible[Math.min(slot, visible.length - 1)].id);
+      return;
+    }
     const first = visible.find((candidate) => !candidate.annotation
       && drafts.has(`${datasetId}/${searchId}/${candidate.id}`))
       ?? visible.find((candidate) => !candidate.annotation) ?? visible[0];
     setSelectedId(first.id);
-  }, [visible, selected, drafts, datasetId, searchId]);
+  }, [visible, selected, selectedId, filter, sort, drafts, datasetId, searchId]);
 
   // Reset the editor when the selection changes.
   useEffect(() => {
@@ -554,6 +583,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                   </div>
                 </div>
                 {mediaError && <ErrorNotice error={mediaError} title="Could not load media" onRetry={retryMedia} />}
+                {protectedMedia && !mediaSrc && !mediaError && <Loading label="Loading video…" />}
                 <video
                   key={view === "full" ? `v-${selected.video_id}` : `c-${selected.id}`}
                   ref={videoRef}
