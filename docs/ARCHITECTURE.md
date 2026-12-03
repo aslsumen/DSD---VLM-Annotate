@@ -91,7 +91,7 @@ flowchart LR
 - Local storage behind a `StorageBackend` protocol; generated keys, traversal guard.
 - Optional single bearer token enforced in middleware; session auth, global roles, datasets, memberships and
   searches exist in the API (2026-11-19 → 2026-11-26), and the shared legacy routes enforce the dataset boundary
-  through `app/access.py` (anonymous → 401, non-member → 404, wrong role → 403). The UI still drives projects.
+  through `app/access.py` (anonymous → 401, non-member → 404, wrong role → 403). The UI uses datasets and searches only; legacy projects are not shown.
 - Adapters: `mock` (CI default), `videojev` (real detector, the `video_grounding/` engine with VideoJev-4B, run
   in the worker process only; [ADR-0007](decisions/ADR-0007-videojev-zero-shot-grounding-adapter.md)), and a
   registered `qwen2.5-vl` stub. The `videojev` adapter is *exhaustive* (all events kept, zero events is

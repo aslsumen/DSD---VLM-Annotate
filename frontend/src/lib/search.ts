@@ -1,5 +1,5 @@
-/** Shared review and progress calculations, including the legacy project export formatter. */
-import type { ActionDefinition, Candidate, Job, Project, UserRole, Video } from "../types";
+/** Shared review and progress calculations. */
+import type { Candidate, Job, UserRole } from "../types";
 
 export type SearchStatus = "queued" | "running" | "done" | "partial" | "failed" | "empty";
 export type ReviewStatus = "unreviewed" | "accepted" | "rejected";
@@ -76,21 +76,6 @@ export function summarizeSearch(jobs: Job[]): SearchSummary {
   };
 }
 
-/**
- * Videos a search has not processed yet (DS-7: every video of a dataset ends up
- * with results for every search). A video counts as unprocessed when it is ready
- * and has no job for this search, or only a canceled one. Failed jobs are not
- * included: they are restarted with "Restart" (NFR-9).
- */
-export function unprocessedVideos(videos: Video[], jobs: Job[]): Video[] {
-  const latest = latestJobsByVideo(jobs);
-  return videos.filter((video) => {
-    if (video.status !== "ready") return false;
-    const job = latest.get(video.id);
-    return !job || job.status === "canceled";
-  });
-}
-
 export function isActive(status: SearchStatus): boolean {
   return status === "queued" || status === "running";
 }
@@ -149,22 +134,6 @@ export function promptTitle(prompt: string, maxWords = 8, maxChars = 56): string
   return title.charAt(0).toUpperCase() + title.slice(1);
 }
 
-/** Action names are unique per project; suffix " (2)", " (3)"… when needed. */
-export function uniqueName(base: string, taken: Iterable<string>): string {
-  const used = new Set([...taken].map((name) => name.toLowerCase()));
-  const trimmed = base.trim().slice(0, 190) || "Search";
-  if (!used.has(trimmed.toLowerCase())) {
-    return trimmed;
-  }
-  for (let index = 2; index < 1000; index += 1) {
-    const candidate = `${trimmed} (${index})`;
-    if (!used.has(candidate.toLowerCase())) {
-      return candidate;
-    }
-  }
-  return `${trimmed} (${Date.now()})`;
-}
-
 /** Final timestamps: the reviewer's correction when present, otherwise the proposal. */
 export function finalBounds(candidate: Candidate): { start: number; end: number } {
   const annotation = candidate.annotation;
@@ -205,59 +174,3 @@ export const ROLE_LABEL: Record<UserRole, string> = {
   dataset_admin: "Dataset Administrator",
   annotator: "Annotator",
 };
-
-export interface ExportSearch {
-  action: ActionDefinition;
-  candidates: Candidate[];
-  adapters: string[];
-}
-
-/**
- * JSON export built in the browser from reviewed candidates (EXP-1, EXP-2).
- * Structure: the first proposal of Design Description 4.3; the OpenLABEL-based
- * schema is still being agreed with the customer. Unreviewed candidates are never
- * exported; rejected ones only when `includeRejected` is set (EXP-2).
- */
-export function buildExportDocument(
-  project: Project,
-  searches: ExportSearch[],
-  videos: Video[],
-  includeRejected: boolean,
-  exportedAt: Date = new Date(),
-) {
-  const videoById = new Map(videos.map((video) => [video.id, video]));
-  return {
-    format: "vlm-annotate/annotations",
-    format_version: "0.1",
-    format_note:
-      "First proposal (Design Description v1.2, 4.3). To be replaced by the OpenLABEL-based structure.",
-    dataset: project.name,
-    exported_at: exportedAt.toISOString(),
-    include_rejected: includeRejected,
-    searches: searches.map(({ action, candidates, adapters }) => ({
-      prompt: action.description,
-      title: action.name,
-      model: adapters.join(", ") || null,
-      annotations: candidates
-        .filter((candidate) => {
-          const status = reviewStatus(candidate);
-          return status === "accepted" || (includeRejected && status === "rejected");
-        })
-        .map((candidate) => {
-          const bounds = finalBounds(candidate);
-          const video = videoById.get(candidate.video_id);
-          return {
-            video: video?.original_filename ?? `video-${candidate.video_id}`,
-            start_s: bounds.start,
-            end_s: bounds.end,
-            status: reviewStatus(candidate),
-            original_start_s: candidate.start_seconds,
-            original_end_s: candidate.end_seconds,
-            confidence: candidate.score,
-            reviewer: candidate.annotation?.reviewer ?? null,
-            reviewed_at: candidate.annotation?.updated_at ?? null,
-          };
-        }),
-    })),
-  };
-}
