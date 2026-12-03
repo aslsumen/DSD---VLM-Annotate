@@ -9,8 +9,8 @@ Use this for the Sprint 3 Alpha or a supervisor demo. The commands below use the
 
 For authenticated integration checks set `VLM_AUTH_REQUIRED=true` on the API and
 worker, use isolated fixtures, and keep authentication enabled throughout.
-The UI works on datasets and searches; legacy projects are not shown. UI export is not available for
-datasets yet (the backend only has project export, issue #69), and membership has no UI yet: add
+The UI works on datasets and searches; legacy projects are not shown. The Export page builds one ZIP per
+dataset (all its searches; Administrators and Dataset Administrators only), and membership has no UI yet: add
 members with `POST /api/v1/datasets/{id}/members`. Protected playback is tracked under R-18. See [integration results](TEST_PLAN.md#2026-11-28--pr-56-integrated-with-51).
 
 ## 1. Pre-flight (10 minutes before)

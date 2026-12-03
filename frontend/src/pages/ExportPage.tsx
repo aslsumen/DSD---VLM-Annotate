@@ -1,12 +1,197 @@
-import { Notice, PageHeader } from "../components/ui";
+/**
+ * Dataset export: one ZIP per dataset (all its searches) built by the worker.
+ * Administrators and Dataset Administrators only (enforced by the route guard
+ * and by the server): `manifest.json`, `labels.csv`, `openlabel.json`, clips.
+ */
+import { useEffect, useRef, useState } from "react";
 
-export function ExportPage() {
+import { ErrorNotice, Frame, Icon, Loading, Notice, PageHeader } from "../components/ui";
+import { api, downloadExport, toApiError, type ApiError } from "../lib/api";
+import { formatBytes, formatDateTime } from "../lib/format";
+import { useApiData, useStatusPolling } from "../lib/hooks";
+import type { DatasetExport } from "../types";
+
+const EXPORT_LABEL: Record<DatasetExport["status"], string> = {
+  queued: "Queued",
+  running: "Building",
+  ready: "Ready",
+  failed: "Failed",
+};
+
+export function ExportPage({ initialDatasetId }: { initialDatasetId: number | null }) {
+  const datasets = useApiData((signal) => api.listDatasets(signal), []);
+  const [datasetId, setDatasetId] = useState<number | null>(initialDatasetId);
+  const [includeUnreviewed, setIncludeUnreviewed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ApiError | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (datasetId === null && datasets.data && datasets.data.length > 0) setDatasetId(datasets.data[0].id);
+  }, [datasets.data, datasetId]);
+
+  const exports = useApiData(
+    (signal) => (datasetId ? api.listExports(datasetId, signal) : Promise.resolve([])),
+    [datasetId],
+  );
+  const building = exports.data?.some((item) => item.status === "queued" || item.status === "running") ?? false;
+  useStatusPolling(exports, building, 2500);
+  const reload = exports.reload;
+
+  async function create() {
+    if (!datasetId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      // The list polls while an export is queued or running, so no job loop is needed here.
+      await api.createExport(datasetId, includeUnreviewed);
+    } catch (failure) {
+      setError(toApiError(failure));
+    } finally {
+      if (mounted.current) setBusy(false);
+      reload();
+    }
+  }
+
+  async function download(item: DatasetExport) {
+    setError(null);
+    try {
+      await downloadExport(item.id, `dataset-${item.dataset_id}-export-${item.id}.zip`);
+    } catch (failure) {
+      setError(toApiError(failure));
+    }
+  }
+
+  async function remove(item: DatasetExport) {
+    setError(null);
+    try {
+      await api.deleteExport(item.id);
+    } catch (failure) {
+      setError(toApiError(failure));
+    } finally {
+      reload();
+    }
+  }
+
   return (
-    <div className="page page--medium">
-      <PageHeader title="Export" back={{ href: "#/", label: "Datasets" }} />
-      <Notice title="Dataset export is unavailable">
-        The server currently supports exports for legacy projects only.
-      </Notice>
+    <div className="page page--wide">
+      <PageHeader
+        kicker="Export"
+        title="Export dataset"
+        subtitle="One ZIP with every search in the dataset: manifest.json, labels.csv, openlabel.json and preview clips."
+        back={{ href: "#/", label: "Datasets" }}
+      />
+      {datasets.error ? <ErrorNotice error={datasets.error} onRetry={datasets.reload} /> : null}
+      {datasets.data && datasets.data.length === 0 ? <Notice>There is no dataset to export yet.</Notice> : null}
+
+      {datasets.data && datasets.data.length > 0 ? (
+        <div className="export-grid">
+          <Frame className="form-frame">
+            <div className="stack">
+              <div className="stack-sm">
+                <span className="label">Dataset</span>
+                <div className="radio-list" role="radiogroup" aria-label="Dataset">
+                  {datasets.data.map((dataset) => (
+                    <button
+                      key={dataset.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={datasetId === dataset.id}
+                      className={datasetId === dataset.id ? "radio-item is-on" : "radio-item"}
+                      onClick={() => {
+                        setDatasetId(dataset.id);
+                        setError(null);
+                      }}
+                    >
+                      <span className="radio-item__dot" />
+                      <span className="radio-item__label">{dataset.name}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <label className="check small">
+                <input
+                  type="checkbox"
+                  checked={includeUnreviewed}
+                  onChange={(event) => setIncludeUnreviewed(event.target.checked)}
+                />
+                Include unreviewed candidates
+              </label>
+              <div className="form-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-lg"
+                  disabled={busy || building || !datasetId}
+                  onClick={() => void create()}
+                >
+                  <Icon name="export" />
+                  {busy || building ? "Building…" : "Create export"}
+                </button>
+              </div>
+            </div>
+          </Frame>
+
+          <section className="stack">
+            <h3>Exports</h3>
+            {error ? <ErrorNotice error={error} title="Export action failed" /> : null}
+            {exports.loading && !exports.data ? <Loading /> : null}
+            {exports.error ? <ErrorNotice error={exports.error} onRetry={reload} /> : null}
+            {exports.data && exports.data.length === 0 ? <Notice>No export has been created for this dataset.</Notice> : null}
+            {exports.data && exports.data.length > 0 ? (
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>Export</th>
+                      <th>Status</th>
+                      <th className="right">Items</th>
+                      <th className="right">Size</th>
+                      <th>Created</th>
+                      <th className="right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {exports.data.map((item) => (
+                      <tr key={item.id}>
+                        <td className="tabular">
+                          #{item.id}
+                          {item.include_unreviewed ? <span className="muted small"> · with unreviewed</span> : null}
+                        </td>
+                        <td>
+                          <span className={`chip chip--export-${item.status}`} title={item.error_message ?? undefined}>
+                            {EXPORT_LABEL[item.status]}
+                          </span>
+                        </td>
+                        <td className="right tabular">{item.item_count}</td>
+                        <td className="right tabular">{formatBytes(item.size_bytes)}</td>
+                        <td className="muted small">{formatDateTime(item.created_at)}</td>
+                        <td className="right">
+                          {item.status === "ready" && item.has_file ? (
+                            <button type="button" className="btn btn-ghost btn-sm" onClick={() => void download(item)}>
+                              Download
+                            </button>
+                          ) : null}
+                          {item.status !== "running" ? (
+                            <button type="button" className="btn btn-ghost btn-sm" onClick={() => void remove(item)}>
+                              Delete
+                            </button>
+                          ) : null}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
+          </section>
+        </div>
+      ) : null}
     </div>
   );
 }

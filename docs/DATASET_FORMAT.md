@@ -4,7 +4,7 @@ An export is a ZIP produced by the worker. It is designed so a third party can u
 the VLM Annotate database.
 
 ```text
-vlm-annotate-project-<id>-<YYYYMMDD-HHMMSS>.zip
+vlm-annotate-project-<id>-<YYYYMMDD-HHMMSS>.zip   (dataset exports: vlm-annotate-dataset-<id>-…)
 ├── manifest.json
 ├── labels.csv
 ├── openlabel.json
@@ -82,13 +82,19 @@ vlm-annotate-project-<id>-<YYYYMMDD-HHMMSS>.zip
 | `video.fps` | Frames per second probed at upload; `null` when unknown |
 | `video.checksum_sha256` | SHA-256 of the uploaded source file, for traceability |
 
+A **dataset export** (one per dataset, all of its searches) has `"dataset": {"id", "name"}` instead of
+`"project"`. Every item carries `"search": {"id", "title", "prompt"}` (`null` for project exports) and `"action"`
+is `null` for search candidates. In `labels.csv`, `action_name` falls back to the search title (else its prompt)
+and `prompt` holds the action description or search prompt; OpenLABEL `prompt` and action `name`/`type` follow
+the same fallback.
+
 ## 3. `labels.csv`
 
 One row per exported item, UTF-8, comma-separated:
 
 ```csv
-candidate_id,verdict,video_id,video_filename,action_name,start_seconds,end_seconds,proposal_start_seconds,proposal_end_seconds,score,clip_file,reviewer,reviewed_at,note
-1,true_positive,1,synthetic_2min.mp4,person waves,5.608,8.608,5.108,9.231,0.95,clips/candidate_00001.mp4,smoke-script,2026-11-05T17:07:33+00:00,synthetic check
+candidate_id,verdict,video_id,video_filename,action_name,start_seconds,end_seconds,proposal_start_seconds,proposal_end_seconds,score,clip_file,reviewer,reviewed_at,note,prompt
+1,true_positive,1,synthetic_2min.mp4,person waves,5.608,8.608,5.108,9.231,0.95,clips/candidate_00001.mp4,smoke-script,2026-11-05T17:07:33+00:00,synthetic check,a person waves at the camera with their right hand
 ```
 
 `start_seconds`/`end_seconds` are the **final** interval. Nuance (proposal vs correction) is preserved in the

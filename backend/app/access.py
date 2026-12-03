@@ -43,7 +43,9 @@ from .errors import ApiError
 from .models import (
     Candidate,
     Dataset,
+    DatasetExport,
     DatasetMembership,
+    JobKind,
     ProcessingJob,
     Search,
     SearchVideo,
@@ -61,6 +63,7 @@ __all__ = [
     "dataset_for_job",
     "dataset_for_video",
     "enforce_candidate_access",
+    "enforce_export_access",
     "enforce_job_access",
     "enforce_video_access",
     "filter_visible_jobs",
@@ -111,6 +114,11 @@ def dataset_for_job(session: Session, job: ProcessingJob) -> Dataset | None:
             dataset = _dataset_or_none(session, video.dataset_id)
             if dataset is not None:
                 return dataset
+
+    if job.export_id is not None:
+        export = session.get(DatasetExport, job.export_id)
+        if export is not None and export.dataset_id is not None:
+            return _dataset_or_none(session, export.dataset_id)
 
     search_video = session.scalar(select(SearchVideo).where(SearchVideo.job_id == job.id))
     if search_video is not None:
@@ -228,6 +236,8 @@ def enforce_job_access(
         if principal.role == UserRole.administrator:
             return
         raise ApiError(404, "JOB_NOT_FOUND", f"job {job.id} does not exist")
+    if job.kind == JobKind.dataset_export:
+        allowed_roles = DATASET_WRITE_ROLES  # same roles as the export itself
     _require_membership_then_roles(
         session,
         principal,
@@ -259,6 +269,29 @@ def enforce_candidate_access(
     )
 
 
+def enforce_export_access(
+    session: Session,
+    principal: Principal,
+    export: DatasetExport,
+    *,
+    allowed_roles: Iterable[UserRole] = DATASET_WRITE_ROLES,
+) -> None:
+    """Authorize ``principal`` against an export; legacy project exports are open."""
+    if export.dataset_id is None:
+        return
+    dataset = session.get(Dataset, export.dataset_id)
+    if dataset is None:
+        raise ApiError(404, "EXPORT_NOT_FOUND", f"export {export.id} does not exist")
+    _require_membership_then_roles(
+        session,
+        principal,
+        dataset,
+        not_found_code="EXPORT_NOT_FOUND",
+        not_found_message=f"export {export.id} does not exist",
+        allowed_roles=allowed_roles,
+    )
+
+
 def filter_visible_jobs(
     session: Session,
     principal: Principal,
@@ -280,6 +313,8 @@ def filter_visible_jobs(
         if dataset is None:
             if job.project_id is not None:
                 visible.append(job)
+            continue
+        if job.kind == JobKind.dataset_export and principal.role not in DATASET_WRITE_ROLES:
             continue
         if is_dataset_member(session, dataset.id, user_id):
             visible.append(job)

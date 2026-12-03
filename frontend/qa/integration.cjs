@@ -238,7 +238,23 @@ async function checkTimestamp(s,p,project) {
     'import sqlite3,json,sys; print(json.dumps(sqlite3.connect(sys.argv[1]).execute("select corrected_start_seconds,corrected_end_seconds,note from annotations where candidate_id=?",(sys.argv[2],)).fetchone()))',s.db,String(candidate.id)]);
   assert.deepEqual(JSON.parse(row),[0.137,1.843,body.note]);
   await p.goto(s.base + '/#/export?dataset=' + project.id);
-  await p.getByText('Dataset export is unavailable', {exact:true}).waitFor();
+  const exportRow = p.locator('tbody tr').first();
+  await p.getByRole('button', {name:'Create export', exact:true}).waitFor();
+  await p.getByRole('button', {name:'Create export', exact:true}).click();
+  await exportRow.getByText('Queued', {exact:true}).waitFor();
+  await s.worker();
+  await exportRow.getByText('Ready', {exact:true}).waitFor();
+  const [download] = await Promise.all([p.waitForEvent('download'), exportRow.getByRole('button', {name:'Download', exact:true}).click()]);
+  assert.match(download.suggestedFilename(), /^dataset-\d+-export-\d+\.zip$/);
+  const datasetZip = path.join(s.runtime,'dataset-export.zip');
+  await download.saveAs(datasetZip);
+  const datasetVerified = await run(python, [path.join(__dirname, 'verify-openlabel.py'), datasetZip, String(candidate.id)]);
+  assert.deepEqual(JSON.parse(datasetVerified.stdout).final,{start_seconds:0.137,end_seconds:1.843});
+  const {stdout:datasetCheck} = await run(python,['-c',
+    'import sys,zipfile,json,csv,io; z=zipfile.ZipFile(sys.argv[1]); m=json.loads(z.read("manifest.json")); r=list(csv.DictReader(io.StringIO(z.read("labels.csv").decode()))); print(json.dumps([m["dataset"],m["items"][0]["search"]["prompt"],"project" in m,r[0]["prompt"]]))',datasetZip]);
+  assert.deepEqual(JSON.parse(datasetCheck),[{id:project.id,name:project.name},'A person stretches.',false,'A person stretches.']);
+  await exportRow.getByRole('button', {name:'Delete', exact:true}).click();
+  await p.getByText('No export has been created for this dataset.', {exact:true}).waitFor();
   // Retain the OpenLABEL regression for the supported legacy contract using its own IDs.
   const credentials = {headers: auth(await login(s))};
   const legacy = await s.json('post','/projects',201,{...credentials,data:{name:'Legacy export fixture'}});

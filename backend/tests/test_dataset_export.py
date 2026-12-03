@@ -1,0 +1,234 @@
+"""Dataset-scoped export: one archive per dataset, carrying each candidate's search prompt."""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import zipfile
+
+from app import db
+from app.models import DatasetExport, ProcessingJob
+from sqlalchemy import select
+from tests.conftest import (
+    accept_invitation,
+    auth_header,
+    bootstrap_admin,
+    create_action,
+    create_dataset,
+    create_project,
+    invite_user,
+    make_video_bytes,
+    upload_video,
+)
+
+PROMPT = "a person waves at the camera"
+
+
+def _search_with_candidates(client, worker) -> tuple[dict, dict, list[dict]]:
+    dataset = client.post("/api/v1/datasets", json={"name": "Export DS", "description": ""}).json()
+    client.post(
+        f"/api/v1/datasets/{dataset['id']}/videos",
+        files={"file": ("clip.mp4", make_video_bytes(), "video/mp4")},
+    )
+    search = client.post(
+        f"/api/v1/datasets/{dataset['id']}/searches", json={"prompt": PROMPT, "title": "Waves"}
+    ).json()
+    assert worker.run_once() is True
+    candidates = client.get(f"/api/v1/searches/{search['id']}/candidates").json()
+    assert len(candidates) >= 2
+    return dataset, search, candidates
+
+
+def test_dataset_export_carries_search_prompt_and_corrected_bounds(client, worker) -> None:
+    dataset, search, candidates = _search_with_candidates(client, worker)
+    first = candidates[0]
+    corrected = (first["start_seconds"] + 0.5, first["end_seconds"] - 0.5)
+    assert (
+        client.put(
+            f"/api/v1/candidates/{first['id']}/annotation",
+            json={
+                "verdict": "true_positive",
+                "corrected_start_seconds": corrected[0],
+                "corrected_end_seconds": corrected[1],
+            },
+        ).status_code
+        == 200
+    )
+
+    # Nothing reviewed beyond `first`; the other candidates need include_unreviewed.
+    created = client.post(f"/api/v1/datasets/{dataset['id']}/exports", json={})
+    assert created.status_code == 202, created.text
+    body = created.json()
+    assert body["export"]["dataset_id"] == dataset["id"]
+    assert body["export"]["project_id"] is None
+    assert worker.run_once() is True
+    export_id = body["export"]["id"]
+
+    listed = client.get(f"/api/v1/datasets/{dataset['id']}/exports").json()
+    assert [e["id"] for e in listed] == [export_id]
+    assert listed[0]["status"] == "ready" and listed[0]["item_count"] == 1
+
+    download = client.get(f"/api/v1/exports/{export_id}/download")
+    assert download.status_code == 200
+    assert f"dataset-{dataset['id']}" in download.headers["content-disposition"]
+    with zipfile.ZipFile(io.BytesIO(download.content)) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        rows = list(csv.DictReader(io.StringIO(archive.read("labels.csv").decode())))
+        root = json.loads(archive.read("openlabel.json"))["openlabel"]
+        readme = archive.read("README.txt").decode()
+
+    assert "project" not in manifest
+    assert manifest["dataset"] == {"id": dataset["id"], "name": "Export DS"}
+    (item,) = manifest["items"]
+    assert item["candidate_id"] == first["id"] and item["action"] is None
+    assert item["search"] == {"id": search["id"], "title": "Waves", "prompt": PROMPT}
+    assert (item["final"]["start_seconds"], item["final"]["end_seconds"]) == corrected
+
+    (row,) = rows
+    assert list(row)[-1] == "prompt" and row["prompt"] == PROMPT
+    assert row["action_name"] == "Waves"
+    assert (float(row["start_seconds"]), float(row["end_seconds"])) == corrected
+
+    assert root["metadata"]["project"] == "Export DS"
+    action = root["actions"][str(first["id"])]
+    assert action["type"] == "Waves"
+    text = {e["name"]: e["val"] for e in action["action_data"]["text"]}
+    assert text["prompt"] == PROMPT
+    assert "dataset #" in readme
+
+    # include_unreviewed pulls in the rest of the dataset's candidates.
+    full = client.post(
+        f"/api/v1/datasets/{dataset['id']}/exports", json={"include_unreviewed": True}
+    )
+    assert worker.run_once() is True
+    assert client.get(f"/api/v1/exports/{full.json()['export']['id']}").json()["item_count"] == len(
+        candidates
+    )
+
+    assert client.delete(f"/api/v1/exports/{export_id}").status_code == 204
+    assert client.get(f"/api/v1/exports/{export_id}").status_code == 404
+
+
+def test_dataset_export_empty_and_unreviewed_errors(client, worker) -> None:
+    dataset = client.post("/api/v1/datasets", json={"name": "Empty", "description": ""}).json()
+    empty = client.post(f"/api/v1/datasets/{dataset['id']}/exports", json={})
+    assert empty.status_code == 409 and empty.json()["code"] == "EMPTY_DATASET"
+    assert client.post("/api/v1/datasets/9999/exports", json={}).status_code == 404
+
+    dataset, _, _ = _search_with_candidates(client, worker)
+    unreviewed = client.post(f"/api/v1/datasets/{dataset['id']}/exports", json={})
+    assert unreviewed.status_code == 409
+    assert unreviewed.json()["code"] == "NO_REVIEWED_CANDIDATES"
+
+
+def test_project_export_unchanged_and_isolated_from_dataset_listing(client, worker) -> None:
+    project = create_project(client, "Legacy")
+    action = create_action(client, project["id"])
+    video = upload_video(client, project["id"], "legacy.mp4")
+    client.post(f"/api/v1/videos/{video['id']}/jobs", json={"action_id": action["id"]})
+    worker.run_once()
+    created = client.post(
+        f"/api/v1/projects/{project['id']}/exports", json={"include_unreviewed": True}
+    )
+    assert created.status_code == 202
+    assert created.json()["export"]["dataset_id"] is None
+    assert worker.run_once() is True
+    download = client.get(f"/api/v1/exports/{created.json()['export']['id']}/download")
+    with zipfile.ZipFile(io.BytesIO(download.content)) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        header = archive.read("labels.csv").decode().splitlines()[0].split(",")
+    assert manifest["project"]["name"] == "Legacy" and "dataset" not in manifest
+    assert manifest["items"][0]["search"] is None
+    assert header[:5] == ["candidate_id", "verdict", "video_id", "video_filename", "action_name"]
+
+    dataset = client.post("/api/v1/datasets", json={"name": "Other", "description": ""}).json()
+    assert client.get(f"/api/v1/datasets/{dataset['id']}/exports").json() == []
+
+
+def test_dataset_export_access_control(auth_client) -> None:
+    client = auth_client
+    admin_token = bootstrap_admin(client)["access_token"]
+    dataset = create_dataset(client, admin_token, "Private")
+
+    def join(email: str, role: str, member: bool) -> dict:
+        user = accept_invitation(client, invite_user(client, admin_token, email, role)["token"])
+        if member:
+            added = client.post(
+                f"/api/v1/datasets/{dataset['id']}/members",
+                json={"user_id": user["user"]["id"]},
+                headers=auth_header(admin_token),
+            )
+            assert added.status_code == 201
+        return auth_header(user["access_token"])
+
+    annotator = join("ann@example.com", "annotator", member=True)
+    dadmin = join("da@example.com", "dataset_admin", member=True)
+    outsider = join("out@example.com", "dataset_admin", member=False)
+
+    # Seed one export row directly: a queued export is enough for the access checks.
+    with db.SessionLocal() as session:
+        export = DatasetExport(dataset_id=dataset["id"], include_unreviewed=True)
+        session.add(export)
+        session.commit()
+        export_id = export.id
+    url = f"/api/v1/datasets/{dataset['id']}/exports"
+    paths = [
+        ("get", f"/api/v1/exports/{export_id}"),
+        ("get", f"/api/v1/exports/{export_id}/download"),
+        ("delete", f"/api/v1/exports/{export_id}"),
+        ("get", url),
+        ("post", url),
+    ]
+
+    def call(method: str, path: str, headers: dict | None = None):
+        kwargs = {"json": {}} if method == "post" else {}
+        return getattr(client, method)(path, headers=headers, **kwargs)
+
+    for method, path in paths:  # anonymous
+        assert call(method, path).status_code == 401, (method, path)
+    for method, path in paths:  # annotator member
+        response = call(method, path, annotator)
+        assert response.status_code == 403, (method, path)
+        assert response.json()["code"] == "FORBIDDEN"
+    for method, path in paths:  # dataset_admin who is not a member
+        assert call(method, path, outsider).status_code == 404, (method, path)
+
+    # A member dataset_admin can use it all, including polling the export job.
+    created = client.post(url, json={"include_unreviewed": True}, headers=dadmin)
+    assert created.status_code == 409 and created.json()["code"] == "EMPTY_DATASET"
+    assert client.get(url, headers=dadmin).json()[0]["id"] == export_id
+    assert client.get(f"/api/v1/exports/{export_id}", headers=dadmin).status_code == 200
+    assert client.get(f"/api/v1/exports/{export_id}/download", headers=dadmin).status_code == 409
+
+    with db.SessionLocal() as session:
+        job = ProcessingJob(kind="dataset_export", export_id=export_id)
+        session.add(job)
+        session.commit()
+        job_id = job.id
+    assert client.get(f"/api/v1/jobs/{job_id}", headers=dadmin).status_code == 200
+    assert client.get(f"/api/v1/jobs/{job_id}", headers=outsider).status_code == 404
+    # Annotators cannot use the export, so they do not see its job either.
+    assert client.get(f"/api/v1/jobs/{job_id}", headers=annotator).status_code == 403
+    listed_jobs = client.get("/api/v1/jobs", headers=annotator).json()
+    assert job_id not in [j["id"] for j in listed_jobs]
+    assert job_id in [j["id"] for j in client.get("/api/v1/jobs", headers=dadmin).json()]
+
+    assert client.delete(f"/api/v1/exports/{export_id}", headers=dadmin).status_code == 204
+    with db.SessionLocal() as session:
+        assert session.scalar(select(DatasetExport).where(DatasetExport.id == export_id)) is None
+
+
+def test_repeated_create_joins_the_pending_export(client, worker) -> None:
+    dataset, _, _ = _search_with_candidates(client, worker)
+    url = f"/api/v1/datasets/{dataset['id']}/exports"
+    first = client.post(url, json={"include_unreviewed": True}).json()
+    again = client.post(url, json={"include_unreviewed": True}).json()
+    assert again["export"]["id"] == first["export"]["id"]
+    assert again["job"]["id"] == first["job"]["id"]
+    # A different snapshot kind is a different export.
+    other = client.post(url, json={"include_unreviewed": False})
+    assert other.status_code == 409  # nothing reviewed yet
+    assert worker.run_once() is True
+    after = client.post(url, json={"include_unreviewed": True}).json()
+    assert after["export"]["id"] != first["export"]["id"]

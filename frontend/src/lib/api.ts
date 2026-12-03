@@ -14,6 +14,8 @@ import type {
   Annotation,
   AnnotationInput,
   Candidate,
+  DatasetExport,
+  ExportCreated,
   Health,
   InvitationCreated,
   Job,
@@ -363,6 +365,16 @@ export const api = {
 
   getJob: (id: number, signal?: AbortSignal) => request<Job>(`/jobs/${id}`, { signal }),
 
+  listExports: (datasetId: number, signal?: AbortSignal) =>
+    request<DatasetExport[]>(`/datasets/${datasetId}/exports`, { signal }),
+
+  createExport: (datasetId: number, includeUnreviewed: boolean) =>
+    request<ExportCreated>(`/datasets/${datasetId}/exports`, {
+      method: "POST", body: { include_unreviewed: includeUnreviewed },
+    }),
+
+  deleteExport: (id: number) => request<void>(`/exports/${id}`, { method: "DELETE" }),
+
   // Annotations
   upsertAnnotation: (candidateId: number, input: AnnotationInput): Promise<Candidate> =>
     request<Candidate>(`/candidates/${candidateId}/annotation`, {
@@ -514,6 +526,20 @@ export async function fetchMedia(path: string, localSignal: AbortSignal): Promis
   signal?.throwIfAborted();
   assertWorkspaceToken(token);
   return blob;
+}
+
+/** Fetches an export archive with the bearer token and saves it through a temporary link. */
+export async function downloadExport(exportId: number, filename: string): Promise<void> {
+  const blob = await fetchMedia(`${API_BASE}/exports/${exportId}/download`, new AbortController().signal);
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.style.display = "none";
+  document.body.append(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 export function isApiError(value: unknown): value is ApiError {
