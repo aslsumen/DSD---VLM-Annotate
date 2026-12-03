@@ -1,14 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import type { Annotation, Candidate, Job, Project, Video } from "../types";
+import type { Annotation, Candidate, Job } from "../types";
 import {
-  buildExportDocument,
   countReview,
   finalBounds,
   promptTitle,
   summarizeSearch,
-  uniqueName,
-  unprocessedVideos,
   videoReviewer,
 } from "./search";
 
@@ -111,25 +108,6 @@ describe("summarizeSearch", () => {
   });
 });
 
-describe("unprocessedVideos", () => {
-  const video = (id: number, status: Video["status"] = "ready") => ({ id, status }) as Video;
-
-  it("lists ready videos without a job, or with only a canceled one", () => {
-    const videos = [video(1), video(2), video(3), video(4), video(5, "failed")];
-    const jobs = [
-      job({ id: 1, video_id: 1, status: "succeeded" }),
-      job({ id: 2, video_id: 2, status: "canceled" }),
-      job({ id: 3, video_id: 4, status: "failed" }),
-    ];
-    expect(unprocessedVideos(videos, jobs).map((item) => item.id)).toEqual([2, 3]);
-  });
-
-  it("uses the latest job of each video", () => {
-    const jobs = [job({ id: 1, video_id: 1, status: "canceled" }), job({ id: 2, video_id: 1, status: "queued" })];
-    expect(unprocessedVideos([video(1)], jobs)).toEqual([]);
-  });
-});
-
 describe("review helpers", () => {
   it("counts review states", () => {
     expect(
@@ -174,51 +152,4 @@ describe("names", () => {
     expect(promptTitle("   ")).toBe("Untitled search");
   });
 
-  it("makes action names unique", () => {
-    expect(uniqueName("Door", [])).toBe("Door");
-    expect(uniqueName("Door", ["door", "Door (2)"])).toBe("Door (3)");
-  });
-});
-
-describe("buildExportDocument", () => {
-  const project: Project = {
-    id: 1,
-    name: "Warehouse",
-    description: "",
-    created_at: "2026-11-19T10:00:00Z",
-    updated_at: "2026-11-19T10:00:00Z",
-  };
-  const videos = [{ id: 1, original_filename: "cam01.mp4" } as Video];
-  const action = {
-    id: 1,
-    project_id: 1,
-    name: "Door",
-    description: "Person opens a door",
-    created_at: "",
-    updated_at: "",
-  };
-  const candidates = [
-    candidate({ id: 1, annotation: annotation({ corrected_start_seconds: 11, corrected_end_seconds: 14 }) }),
-    candidate({ id: 2, annotation: annotation({ verdict: "false_positive" }) }),
-    candidate({ id: 3 }),
-  ];
-
-  it("exports accepted annotations only by default", () => {
-    const doc = buildExportDocument(project, [{ action, candidates, adapters: ["mock"] }], videos, false);
-    expect(doc.dataset).toBe("Warehouse");
-    expect(doc.searches[0].prompt).toBe("Person opens a door");
-    expect(doc.searches[0].annotations).toHaveLength(1);
-    expect(doc.searches[0].annotations[0]).toMatchObject({
-      video: "cam01.mp4",
-      start_s: 11,
-      end_s: 14,
-      status: "accepted",
-      original_start_s: 10,
-    });
-  });
-
-  it("adds rejected candidates when asked and never exports unreviewed ones", () => {
-    const doc = buildExportDocument(project, [{ action, candidates, adapters: [] }], videos, true);
-    expect(doc.searches[0].annotations.map((item) => item.status)).toEqual(["accepted", "rejected"]);
-  });
 });

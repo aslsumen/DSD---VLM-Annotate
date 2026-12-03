@@ -67,6 +67,10 @@ export interface Search {
   running_videos: number;
   done_videos: number;
   failed_videos: number;
+  candidates_total: number;
+  reviewed_total: number;
+  /** 0..1, mean per-video progress (running videos count their job progress). */
+  progress: number;
 }
 
 export interface SearchDetail extends Search {

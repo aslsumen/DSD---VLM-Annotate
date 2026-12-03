@@ -15,7 +15,6 @@ interface DatasetCardData {
   searches: number;
   reviewed: number;
   total: number;
-  capped: boolean;
 }
 
 async function loadCards(signal: AbortSignal): Promise<DatasetCardData[]> {
@@ -26,13 +25,12 @@ async function loadCards(signal: AbortSignal): Promise<DatasetCardData[]> {
       dataset, videos: videos.length, searches: searches.length,
       reviewed: searches.reduce((sum, item) => sum + item.reviewed, 0),
       total: searches.reduce((sum, item) => sum + item.total, 0),
-      capped: searches.some(item => item.capped),
     };
   }));
 }
 
 function DatasetCard({ data }: { data: DatasetCardData }) {
-  const { dataset, videos, searches, total, reviewed, capped } = data;
+  const { dataset, videos, searches, total, reviewed } = data;
   return (
     <a className="blueprint dataset-card" href={`#/workspace/datasets/${dataset.id}`}>
       <i className="corner tl" />
@@ -55,7 +53,7 @@ function DatasetCard({ data }: { data: DatasetCardData }) {
       </div>
       <div className="dataset-card__progress">
         <div className="row-between small">
-          <span className="muted">{capped ? "Review progress of loaded candidates" : "Review progress"}</span>
+          <span className="muted">Review progress</span>
           <span className="tabular">{total ? `${reviewed} / ${total} · ${percent(reviewed / total)}` : "No candidates yet"}</span>
         </div>
         <ProgressBar value={total ? reviewed / total : 0} label={`Review progress of ${dataset.name}`} />

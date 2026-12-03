@@ -18,6 +18,7 @@ import pytest
 from app import db
 from app.adapters import AdapterUnavailable
 from app.models import (
+    Annotation,
     Candidate,
     JobStatus,
     ProcessingJob,
@@ -25,6 +26,7 @@ from app.models import (
     SearchStatus,
     SearchVideo,
     SearchVideoStatus,
+    Verdict,
     Video,
     VideoStatus,
 )
@@ -353,6 +355,47 @@ def test_status_aggregation_transitions(client, worker) -> None:
     assert detail["status"] == "done"
     assert detail["done_videos"] == 3
     assert detail["finished_at"] is not None
+
+
+def test_search_counts_candidates_reviews_and_blended_progress(client, worker) -> None:
+    dataset = _create_dev_dataset(client)
+    for index in range(5):
+        _upload_dataset_video(client, dataset["id"], f"v{index}.mp4")
+    search = _launch_search(client, dataset["id"])
+    assert search["candidates_total"] == 0
+    assert search["progress"] == 0.0
+
+    assert worker.run_once() is True
+    assert worker.run_once() is True
+    with db.SessionLocal() as session:
+        pending = list(
+            session.scalars(
+                select(SearchVideo)
+                .where(SearchVideo.search_id == search["id"], SearchVideo.status == "queued")
+                .order_by(SearchVideo.id)
+            )
+        )
+        running, failed = pending[0], pending[1]  # the third stays queued
+        running.status = SearchVideoStatus.running
+        failed.status = SearchVideoStatus.failed
+        session.execute(
+            update(ProcessingJob).where(ProcessingJob.id == running.job_id).values(progress=0.5)
+        )
+        candidates = list(
+            session.scalars(select(Candidate).where(Candidate.search_id == search["id"]))
+        )
+        assert len(candidates) >= 2
+        session.add(Annotation(candidate_id=candidates[0].id, verdict=Verdict.true_positive))
+        session.commit()
+
+    for detail in (
+        _search_detail(client, search["id"]),
+        client.get(f"/api/v1/datasets/{dataset['id']}/searches").json()[0],
+    ):
+        assert detail["candidates_total"] == len(candidates)
+        assert detail["reviewed_total"] == 1
+        # done, done, running@0.5, failed, queued -> (1 + 1 + 0.5 + 1 + 0) / 5
+        assert detail["progress"] == pytest.approx(0.7)
 
 
 def test_partial_search_when_one_video_fails(client, worker, monkeypatch) -> None:
