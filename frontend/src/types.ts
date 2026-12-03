@@ -11,9 +11,6 @@ export type JobKind = "candidate_proposal" | "dataset_export";
 export type ClipStatus = "pending" | "ready" | "failed" | "skipped";
 export type Verdict = "true_positive" | "false_positive";
 export type ReviewState = "unreviewed" | "reviewed";
-export type ExportStatus = "queued" | "running" | "ready" | "failed";
-export type ExportFormat = "zip";
-
 /** `GET /api/v1/health` (public). */
 export interface Health {
   status: "ok";
@@ -46,22 +43,47 @@ export interface Project {
   updated_at: string;
 }
 
-export interface ProjectInput {
+export interface Dataset {
+  id: number;
   name: string;
-  description?: string;
+  description: string;
+  created_at: string;
+  updated_at: string;
+  created_by_id: number | null;
 }
 
-export interface ProjectStats {
-  videos_total: number;
-  videos_ready: number;
-  candidates_total: number;
-  reviewed_total: number;
-  true_positive_total: number;
-  false_positive_total: number;
-  unreviewed_total: number;
-  jobs_running: number;
-  jobs_failed: number;
-  exports_ready: number;
+export interface Search {
+  id: number;
+  dataset_id: number;
+  prompt: string;
+  title: string | null;
+  status: "queued" | "running" | "done" | "partial" | "failed";
+  created_by_id: number | null;
+  created_at: string;
+  finished_at: string | null;
+  error_message: string | null;
+  total_videos: number;
+  queued_videos: number;
+  running_videos: number;
+  done_videos: number;
+  failed_videos: number;
+}
+
+export interface SearchDetail extends Search {
+  videos: {
+    id: number;
+    search_id: number;
+    video_id: number;
+    job_id: number | null;
+    status: "queued" | "running" | "done" | "failed";
+    error_message: string | null;
+  }[];
+}
+
+export interface SearchInput {
+  prompt: string;
+  title?: string;
+  adapter_name?: string;
 }
 
 export interface ActionDefinition {
@@ -73,14 +95,10 @@ export interface ActionDefinition {
   updated_at: string;
 }
 
-export interface ActionInput {
-  name: string;
-  description: string;
-}
-
 export interface Video {
   id: number;
-  project_id: number;
+  dataset_id: number | null;
+  project_id: number | null;
   original_filename: string;
   content_type: string;
   size_bytes: number;
@@ -98,7 +116,7 @@ export interface Job {
   id: number;
   kind: JobKind;
   status: JobStatus;
-  project_id: number;
+  project_id: number | null;
   video_id: number | null;
   action_id: number | null;
   export_id: number | null;
@@ -113,12 +131,6 @@ export interface Job {
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
-}
-
-export interface JobInput {
-  action_id: number;
-  adapter?: string;
-  params?: Record<string, unknown>;
 }
 
 export interface Annotation {
@@ -140,6 +152,7 @@ export interface AnnotationInput {
 }
 
 export interface Candidate {
+  search_id: number | null;
   id: number;
   job_id: number;
   video_id: number;
@@ -155,37 +168,6 @@ export interface Candidate {
   clip_error: string | null;
   review_state: ReviewState;
   annotation: Annotation | null;
-}
-
-export interface CandidateFilters {
-  video_id?: number;
-  action_id?: number;
-  review_state?: ReviewState;
-  verdict?: Verdict;
-  limit?: number;
-}
-
-export interface DatasetExport {
-  id: number;
-  project_id: number;
-  format: ExportFormat;
-  status: ExportStatus;
-  include_unreviewed: boolean;
-  item_count: number;
-  size_bytes: number | null;
-  error_message: string | null;
-  created_at: string;
-  finished_at: string | null;
-  has_file: boolean;
-}
-
-export interface ExportCreated {
-  export: DatasetExport;
-  job: Job;
-}
-
-export interface ExportInput {
-  include_unreviewed?: boolean;
 }
 
 export interface ApiErrorBody {

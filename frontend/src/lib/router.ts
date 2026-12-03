@@ -4,15 +4,15 @@
  * Supported URLs (Design Description v1.2, 6.3, adapted to hash routing):
  *   #/                                           datasets list
  *   #/signin, #/forgot-password, #/invite/:token  account pages
- *   #/datasets/:id                               dataset page (videos, searches)
- *   #/datasets/:id/searches/new                  new search
- *   #/datasets/:id/searches/:searchId            search status
- *   #/datasets/:id/searches/:searchId/review     review screen
+ *   #/workspace/datasets/:id                               dataset page (videos, searches)
+ *   #/workspace/datasets/:id/searches/new                  new search
+ *   #/workspace/datasets/:id/searches/:searchId            search status
+ *   #/workspace/datasets/:id/searches/:searchId/review     review screen
  *   #/export?dataset=:id                         export view
  *   #/users                                      user management
  *
  * Old links (`#/projects/:id`, `#/projects/:id/review`) still resolve to the
- * dataset page, because a dataset is backed by a project in the current API.
+ * dataset list so a coincidentally equal ID cannot open an unrelated dataset.
  */
 import { useEffect, useState } from "react";
 
@@ -68,7 +68,8 @@ export function parseRoute(hash: string): Route {
   if (segments.length === 0) {
     return { name: "datasets" };
   }
-  const [head, ...rest] = segments;
+  const nativeDataset = segments[0] === "workspace" && segments[1] === "datasets";
+  const [head, ...rest] = nativeDataset ? segments.slice(1) : segments;
 
   if (rest.length === 0) {
     if (head === "signin") return { name: "signin" };
@@ -89,28 +90,26 @@ export function parseRoute(hash: string): Route {
     if (datasetId === null) {
       return notFound;
     }
-    if (rest.length === 1) {
-      return { name: "dataset", datasetId };
-    }
     if (head === "projects") {
-      // Legacy review links: the dataset page lists every search.
-      return rest.length === 2 && rest[1] === "review" ? { name: "dataset", datasetId } : notFound;
+      // Project and dataset IDs are independent sequences.
+      return rest.length === 1 || (rest.length === 2 && rest[1] === "review") ? { name: "datasets" } : notFound;
     }
+    if (rest.length === 1) return nativeDataset ? { name: "dataset", datasetId } : { name: "datasets" };
     if (rest[1] !== "searches") {
       return notFound;
     }
     if (rest.length === 3 && rest[2] === "new") {
-      return { name: "newSearch", datasetId };
+      return nativeDataset ? { name: "newSearch", datasetId } : { name: "datasets" };
     }
     const searchId = toPositiveInt(rest[2]);
     if (searchId === null) {
       return notFound;
     }
     if (rest.length === 3) {
-      return { name: "search", datasetId, searchId };
+      return nativeDataset ? { name: "search", datasetId, searchId } : { name: "datasets" };
     }
     if (rest.length === 4 && rest[3] === "review") {
-      return { name: "review", datasetId, searchId };
+      return nativeDataset ? { name: "review", datasetId, searchId } : { name: "datasets" };
     }
   }
   return notFound;

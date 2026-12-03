@@ -1,55 +1,51 @@
-/**
- * Datasets list (DS-2, USR-3; Design Description v1.2, 5.3).
- *
- * In the current API a dataset is backed by a project: projects hold the videos,
- * prompts (actions), jobs, candidates and exports.
- */
 import { useState } from "react";
 
 import { Dialog, EmptyState, ErrorNotice, Frame, Icon, PageHeader, ProgressBar } from "../components/ui";
 import { api, toApiError, type ApiError } from "../lib/api";
 import { formatDate, percent } from "../lib/format";
 import { useApiData } from "../lib/hooks";
+import { loadHistory } from "../lib/operations";
 import { navigate } from "../lib/router";
 import { useSession } from "../lib/session";
-import type { Project, ProjectStats } from "../types";
+import type { Dataset } from "../types";
 
 interface DatasetCardData {
-  project: Project;
-  stats: ProjectStats | null;
+  dataset: Dataset;
+  videos: number;
   searches: number;
+  reviewed: number;
+  total: number;
+  capped: boolean;
 }
 
 async function loadCards(signal: AbortSignal): Promise<DatasetCardData[]> {
-  const projects = await api.listProjects(signal);
-  return Promise.all(
-    projects.map(async (project) => {
-      const [stats, actions] = await Promise.all([
-        api.getProjectStats(project.id, signal).catch(() => null),
-        api.listActions(project.id, signal).catch(() => []),
-      ]);
-      return { project, stats, searches: actions.length };
-    }),
-  );
+  const datasets = await api.listDatasets(signal);
+  return Promise.all(datasets.map(async dataset => {
+    const [videos, searches] = await Promise.all([api.listVideos(dataset.id, signal), loadHistory(dataset.id, signal)]);
+    return {
+      dataset, videos: videos.length, searches: searches.length,
+      reviewed: searches.reduce((sum, item) => sum + item.reviewed, 0),
+      total: searches.reduce((sum, item) => sum + item.total, 0),
+      capped: searches.some(item => item.capped),
+    };
+  }));
 }
 
 function DatasetCard({ data }: { data: DatasetCardData }) {
-  const { project, stats, searches } = data;
-  const total = stats?.candidates_total ?? 0;
-  const reviewed = stats?.reviewed_total ?? 0;
+  const { dataset, videos, searches, total, reviewed, capped } = data;
   return (
-    <a className="blueprint dataset-card" href={`#/datasets/${project.id}`}>
+    <a className="blueprint dataset-card" href={`#/workspace/datasets/${dataset.id}`}>
       <i className="corner tl" />
       <i className="corner tr" />
       <i className="corner bl" />
       <i className="corner br" />
       <div className="dataset-card__head">
-        <span className="muted small">Created {formatDate(project.created_at)}</span>
-        <span className="dataset-card__name">{project.name}</span>
+        <span className="muted small">Created {formatDate(dataset.created_at)}</span>
+        <span className="dataset-card__name">{dataset.name}</span>
       </div>
       <div className="dataset-card__stats">
         <div>
-          <span className="figure">{stats?.videos_total ?? "—"}</span>
+          <span className="figure">{videos}</span>
           <span className="muted small">Videos</span>
         </div>
         <div>
@@ -59,12 +55,10 @@ function DatasetCard({ data }: { data: DatasetCardData }) {
       </div>
       <div className="dataset-card__progress">
         <div className="row-between small">
-          <span className="muted">Review progress</span>
-          <span className="tabular">
-            {total ? `${reviewed} / ${total} · ${percent(reviewed / total)}` : "No candidates yet"}
-          </span>
+          <span className="muted">{capped ? "Review progress of loaded candidates" : "Review progress"}</span>
+          <span className="tabular">{total ? `${reviewed} / ${total} · ${percent(reviewed / total)}` : "No candidates yet"}</span>
         </div>
-        <ProgressBar value={total ? reviewed / total : 0} label={`Review progress of ${project.name}`} />
+        <ProgressBar value={total ? reviewed / total : 0} label={`Review progress of ${dataset.name}`} />
       </div>
     </a>
   );
@@ -79,8 +73,8 @@ function NewDatasetDialog({ onClose }: { onClose: () => void }) {
     setBusy(true);
     setError(null);
     try {
-      const project = await api.createProject({ name: name.trim() });
-      navigate(`/datasets/${project.id}`);
+      const dataset = await api.createDataset(name.trim());
+      navigate(`/workspace/datasets/${dataset.id}`);
     } catch (failure) {
       setError(toApiError(failure));
       setBusy(false);
@@ -175,7 +169,7 @@ export function DatasetsPage() {
       {cards.data && cards.data.length > 0 ? (
         <div className="card-grid">
           {cards.data.map((data) => (
-            <DatasetCard key={data.project.id} data={data} />
+            <DatasetCard key={data.dataset.id} data={data} />
           ))}
         </div>
       ) : null}

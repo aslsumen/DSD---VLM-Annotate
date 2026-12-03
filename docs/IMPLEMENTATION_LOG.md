@@ -1023,3 +1023,90 @@ Merged #51 into the local #56 branch without conflicts and verified both fresh
 and populated SQLite upgrades. A failed server logout now leaves its warning
 visible on password recovery screens. The new browser regression reproduced
 the missing warning before the fix. See [integration results](TEST_PLAN.md#2026-11-28--pr-56-integrated-with-51).
+
+## 2026-12-02 — Native dataset and search workspace (local review)
+
+Based on `cefe275` on `feat/frontend-dataset-search`. The workspace reads membership-scoped datasets, uploads and deletes their videos, paginates search history, and submits one native search per launch. An uncertain launch can be replayed with the original idempotency key. Cancellation acts on active jobs, and retry replaces eligible failed jobs. SearchVideo rows identify each video's job. The server supplies aggregate state, while linked jobs provide fractional progress.
+
+Review loads candidates by search and keeps source-relative, millisecond-precision corrections and same-user draft recovery. Protected source and clip playback use a bearer-authenticated fetch and a revocable object URL. Both buffer the selected file. Dataset export depends on #69. Reusing project IDs for native data would address a different resource. Explicit project links open the dataset list. Historical data conversion was outside this change.
+
+Codex assisted with the implementation and test execution. All changes are local and uncommitted pending contributor review.
+
+### Team scope and evidence
+
+Issue #35 requires one owner per area, tests, documentation and evidence together. The working agreements specify feature/fix branches, imperative commits and review for contract, schema or security work. Issue #67 and the broader #63 were open without a named assignee. The earlier frontend issue #36 had two contributors listed. The fetched branches and open PRs showed no competing migration. PR #60 covers architecture documentation and PR #61 covers export. No separately approved Sprint 4 ownership roster or private team agreements were available. The course checklist records that official FER materials require a team member’s login. The November 30 requirements, design and QA report informed this assessment. The implemented API determines which controls are available.
+
+Use Node 22.12+ and the backend development environment described in the frontend README. From `frontend/`, run `npm test`, `npm run build`, `npm run test:browser`, then `ENGINE=webkit npm run test:browser`. From `backend/`, run `../.venv/bin/python -m pytest -q` and `../.venv/bin/ruff check .`. The browser tests use temporary SQLite databases and generated MP4s. The retry fixture marks one canceled job as a failed worker attempt in test storage, then exercises the production retry endpoint and worker. The OpenLABEL regression uses a separate legacy project fixture. No native export endpoint exists on the base.
+
+The clean baseline had 104 passing frontend unit tests. The migration has 106. Both backend runs returned 203 passed and one macOS storage-path failure. Full backend Ruff output was identical before and after (36 findings, including 35 in migration files). Application-only Ruff passed. The frontend has strict TypeScript checking in the production build and no separate lint command.
+
+During integration, WebKit intermittently rejected an in-memory two-file upload fixture with HTTP 415. Extending the assertion timeout alone did not resolve it. The picker now retains its selection through the upload and the browser suite uses disk-backed MP4s, verifying both stored checksums. These changes were tested together, so the failing condition could not be isolated to one of them.
+
+Both final serial browser suites passed, including reauthentication, SQLite persistence, independent legacy ZIP/OpenLABEL checks, dataset isolation, native mutations, two-source review, and full/clip playback. [Recorded test output](evidence/frontend-dataset-search-20261202.txt).
+
+### November 30 manual QA and Beta dependencies
+
+The priorities below are planning recommendations. The manual report used Safari at `958e119`. Current browser tests use Playwright Chromium and WebKit with the mock adapter.
+
+| Item | Status and severity | Priority | Responsible area and next check |
+| --- | --- | --- | --- |
+| QA-004, hidden selection | Open. A status filter can hide the selected row while its detail panel stays open. High review risk. The report's separate wrong time after an explicit click was unconfirmed. | P1 | Frontend/QA. Agree on selection or clearing when a filter hides the row. Assert the visible row, source, corrected time and verdict target together. |
+| QA-003, interval feedback | Open. Invalid intervals block saving, with feedback after a decision attempt. Medium usability impact. | P2 | Frontend. Test immediate inline feedback, both verdict buttons, no invalid PUT and recovery after correction. |
+| QA-001, upload guidance | Open. The UI accepts MP4 filenames. The native ingest route also supports other containers, and the five-minute/HD hint describes a narrower profile than the probe enforces. Medium. | P2 | Frontend/backend. Agree on copy and format enforcement. Test the stated short HD profile and a longer or lower-resolution file. |
+| QA-002, candidate thumbnails | Missing. Timestamp tiles remain. Representative frames are required for REV-1. Medium functional impact. | P2 | Backend/media then frontend. Verify an authorized still, outsider denial and a fallback for missing frames. |
+| QA-005, exported media | High training-data risk for legacy ZIPs. The report's corrected 14–17 s label fell outside the 6.170–12.393 s preview. This change verifies corrected metadata in legacy export. Reviewed-cut generation is pending. | P1 | Product/export backend. Agree on the media claim. Compare exported frames to the source interval, including corrections outside the proposal and source-end clamping. |
+| OBS-001, development dependencies | Reported high toolchain exposure. The November 30 audit recorded two critical and one moderate development findings, zero production findings. Lockfile unchanged. Current advisory counts unverified. | P1 triage | Frontend tooling/QA. Run a fresh full and production audit in a separate change, then rebuild and run both browser suites. |
+| OBS-002, note parity | Open product decision. The report found notes in manifest/CSV and omitted in standalone JSON/OpenLABEL. Low until the required field matrix is agreed. Native export awaits #69. | P3 | Product/export backend. Test empty and nonempty notes, escaping, optional negatives and schema validity for every promised format. |
+| OBS-003, detector readiness | Open. Registry availability does not establish a working GPU worker. Medium demo risk. | P2 | Frontend for wording, backend/ML for a worker readiness signal. Cover missing configuration, missing engine and a successful compatible worker. |
+| NFR-7, cross-video list | Current UI has one cross-video review list with status filters and sorting. There is no video selector to remove. Mandatory behavior covered by the two-video browser case. | Retain | Frontend/QA. Select a candidate in each source and verify the combined list. |
+| macOS storage test | Pre-existing backend suite failure for a Windows-style parent path on macOS. No escaped write was established in the source report. | P2 triage | Backend/QA. Define portable storage-key rules and test legitimate nested keys and rejected inputs on supported platforms. |
+
+Proposed frontend follow-up branches are `fix/frontend-review-selection`, `fix/frontend-interval-feedback`, `fix/frontend-upload-guidance`, `feat/frontend-candidate-thumbnails`, `fix/frontend-model-readiness` and, independently, `fix/frontend-dev-dependencies`. Each needs its own owner. NFR-7 needs regression coverage only.
+
+Backend ownership remains with the corresponding areas. #68 covers irreversible decisions and a single authenticated reviewer across searches and concurrent writes. #69 covers dataset-scoped OpenLABEL export and isolation. The dataset/search owner is needed for extending an existing search (DS-7), dataset/search deletion, membership revocation and candidate pagination beyond 1,000. The media owner can supply short-lived range-capable playback for large protected files. Full-file buffering currently limits playback startup and memory use. No real GPU inference or large protected-file performance measurement was part of the browser run.
+
+## 2026-12-03 — Beta verification and review checkpoint
+
+Recovered the isolated browser, backend, engine and audit results. Chrome 158, Chromium 151 and WebKit 26.5 passed the existing integration/session suites. Each reproduced the same four extended acceptance failures. Firefox 153 timed out launching from both cache locations. Edge was absent. The 20-video mock fixture finished 20/20 after restart with 94 candidates. All six object URLs were revoked. Unit tests passed 106/106. Backend returned 203 passed and one baseline storage-path failure. CPU engine returned 39 passed and ten skipped.
+
+### Code review before production corrections
+
+Reviewed the added and removed API types, loaders, route parsing, pages, hooks, tests and docs against HEAD cefe275 and the November 30 specifications. Two publication blockers require frontend changes.
+
+- **Blocking, QA-004.** ReviewPage.tsx lines 122–123 resolved the editor from every candidate while rendering filtered rows. The save at line 241 persisted a hidden candidate even with zero visible rows. Shortcut and automatic navigation also used the complete list. Restrict selection and decisions to visible rows before publication.
+- **Blocking, bookmark collision.** HEAD DatasetPage.tsx line 100 used project/action IDs in a datasets/searches hash. The migrated router.ts line 110 interpreted it as native IDs. An authenticated tester opened an unrelated accessible search. Give native links a distinct namespace and send old links to dataset selection.
+- **Non-blocking.** Dataset card and search history loaders fan out per search. A single child failure rejects the list (DatasetsPage.tsx line 20 and operations.ts line 9). Restore independent card errors in a follow-up. Immediate invalid-interval feedback and upload guidance remain incomplete. Whole-file Blob playback is expensive on HD recordings despite cancellation and cleanup. Baseline development dependency advisories need tooling triage.
+- **External backend dependency.** Two authorized concurrent verdicts returned 200 and the second overwrote the first. Candidates API enforces membership but upserts the verdict and trusts the reviewer field. Beta needs atomic final decisions and video-wide ownership (#68). Native export (#69), thumbnail media and candidate pagination remain missing. The native placeholder safely removes legacy export calls.
+- **Removed behavior.** Native search creation replaces action and per-video job fan-out. Native search cancel/retry replaces individual job controls. Dataset/search deletion, extending an existing search on upload (DS-7), browser JSON export, project ZIP history/download and detailed cascade counts were removed. Video deletion still warns and cascades. Search status now precedes review. Auth/session and draft lifecycle remain in place. The former list tolerated missing summary data. A native search only loads the first 1,000 candidates. No other publication-blocking migration regression identified.
+- **Nice to have.** Profile repeated full-file playback on a constrained desktop and restore detailed cascade counts where the API supplies them. The real browser and mock-worker checks complement unit tests but do not validate retail Firefox/Edge, GPU inference or deployment.
+- **Team workflow.** Feature branch, implementation log, course manual and local evidence align with the working agreements. The external contract and schema belong to their owners. No production backend changes proposed in this branch. Code review by the team and publication approval remain outstanding.
+
+Remaining at this checkpoint: implement the two authorized frontend corrections, rerun affected tests, persist final evidence/matrix and manual checklist. Codex assisted with review and local QA.
+
+### Final verification and approval checkpoint
+
+Native detail links now use `#/workspace/datasets/…`. Historic dataset/search and project links return to dataset selection. The review editor resolves the selected candidate against visible rows, including draft restoration, next-unreviewed and automatic advance. Regression tests cover the old bookmark with colliding IDs and a decision attempt with zero visible rows.
+
+After both corrections, all 106 frontend unit tests passed, TypeScript and the production build passed, and the real-API integration suite passed in installed Google Chrome, Playwright Chromium and WebKit. All three passed both corrected acceptance cases. QA-003 and concurrent finality still fail. The final Chromium scale trace recorded 7 object URLs created and 7 revoked. Results from before the interruption were retained for unaffected backend, engine, session and browser availability checks. The final diff review and whitespace check found no additional publication blocker.
+
+The repository-local author and committer identity and the authenticated GitHub account matched. All work remains local and unstaged. Team review publication is recommended after contributor approval. Beta sign-off remains outstanding.
+
+[Coverage matrix, browser results and manual checklist](QA_FRONTEND_DATASET_SEARCH_BETA.md) · [Final test output](evidence/frontend-dataset-search-beta-20261203.txt)
+
+### 2026-12-03 — Installed Firefox regression follow-up
+
+Firefox 161.0.1 passed search cancellation, selective failed-job retry, lost-response idempotency, cross-tab sign-out and account replacement, transient network recovery and media cancellation and cleanup. The geckodriver harness reused the disposable API, database and storage fixtures. Browser fault injection ran at the fetch boundary. The manual instance on port 18765 was outside the run. Codex assisted with the QA changes. [Comparison and reproduction commands](QA_FRONTEND_DATASET_SEARCH_BETA.md#installed-firefox-integration-and-regression-follow-up) · [Test output](evidence/firefox-regressions-20261203.txt)
+
+### 2026-12-03 — Manual Safari acceptance and publication checkpoint
+
+The contributor completed personal acceptance in native Safari. Four searches produced 117 candidates. The tester processed a 20-video dataset, including three five-minute HD uploads, and reviewed 69 candidates in one combined list. All three role workflows, dataset isolation, independent search progress and partial cancellation, QA-004, legacy bookmarks, review controls and saved corrections were manually verified. Invitation delivery and empty dataset name validation remain unconfirmed in this session. Native Safari WebDriver remained blocked before navigation. The automated record includes the latest installed Firefox regression passes.
+
+Kept QA-001–QA-005 aligned with the November reports. QA-005 now also records the in-app proposal preview after a timestamp correction. Recorded provisional QA-006 for retaining the private dataset route across explicit logout and login as another user. Access denial worked. A future navigation fix should preserve same-user expiry recovery. Recorded the timeline legend, cancellation summary, stale Users copy and USR-3 membership UI, and optional ordinary-refresh draft persistence separately.
+
+Fetched origin and compared the remote-tracking refs. None changed. The feature branch and origin/main both point to cefe275. Local main at 958e119 is seven commits behind origin/main. The fetch found no remote branch with the local feature branch name. Issues #67, #68 and #69 were open at verification.
+
+**READY for team review. NOT READY for Beta release.** Server-enforced finality and video-wide reviewer ownership (#68), dataset-scoped export (#69), membership management, real VLM validation and the remaining mandatory acceptance work stay open. The QA consolidation and PR draft used AI assistance. Publication awaits contributor approval. [Manual QA and coverage](QA_FRONTEND_DATASET_SEARCH_BETA.md#manual-safari-acceptance--3-december-2026)
+
+### Publication preview refinement
+
+Condensed the proposed PR body and kept browser versions, reproduction commands and detailed scenarios in the QA report. The findings table and continuous integration follow-up retain the open work. Clarified that the current backend overwrites final decisions in violation of REV-3. The explicit FIREFOX_BINARY override passed the installed Firefox manager smoke on disposable fixtures. [QA report](QA_FRONTEND_DATASET_SEARCH_BETA.md) · [Firefox smoke evidence](evidence/firefox-regressions-20261203.txt)

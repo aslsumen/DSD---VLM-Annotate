@@ -1,0 +1,15 @@
+firefox-manager-final.log
+BROWSER firefox 161.0.1
+PASS lost-response replay with identical key and one search, cancellation, selective failed-job retry and partial result
+
+firefox-parity--regressions.log
+BROWSER firefox 161.0.1
+PASS sign-in and assigned dataset
+PASS legacy bookmark, native review, protected playback and seek
+PASS media AbortSignal on source change and object URL revocation on exit
+PASS transient heartbeat network failure and same-user draft restoration
+PASS cross-tab sign-out and account replacement discard prior draft
+
+Explicit FIREFOX_BINARY override smoke (installed Firefox)
+BROWSER firefox 161.0.1
+PASS manager isolation, dataset creation, two-file upload, search launch, per-video rows, aggregate progress and review

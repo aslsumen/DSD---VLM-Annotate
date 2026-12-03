@@ -1,0 +1,66 @@
+Base commit
+cefe2752a6c156017315f98672b65dfaed8b4554
+
+Baseline frontend / npm test
+Test Files  7 passed (7)
+Tests  104 passed (104)
+
+Final frontend / npm test
+Test Files  7 passed (7)
+Tests  106 passed (106)
+
+Baseline backend / python -m pytest -q
+FAILED tests/test_storage.py::test_path_for_rejects_traversal[..\\escape.mp4]
+1 failed, 203 passed, 1 warning in 17.36s
+
+Final backend / python -m pytest -q
+FAILED tests/test_storage.py::test_path_for_rejects_traversal[..\\escape.mp4]
+1 failed, 203 passed, 1 warning in 41.84s
+
+Baseline backend / ruff check .
+Found 36 errors.
+
+Final backend / ruff check .
+Found 36 errors.
+
+Production / npm run build
+> tsc --noEmit && vite build
+vite v7.3.7 building client environment for production...
+✓ built in 878ms
+
+Baseline Chromium / npm run test:browser
+PASS reauthentication, pending save, SQLite and OpenLABEL
+PASS draft recovered after 503; cross-tab logout and account replacement discarded prior drafts
+PASS pending upload canceled on heartbeat 503
+PASS unedited Accept and Reject at video end
+PASS retry 151.0.7922.34
+PASS sign out 151.0.7922.34
+PASS fresh login 151.0.7922.34
+PASS logout during retry 151.0.7922.34
+
+Intermediate WebKit upload failure
+Error: Second upload did not appear. The action failedthe uploaded bytes do not look like a supported video containerUNRECOGNISED_CONTAINER
+
+Final WebKit / ENGINE=webkit npm run test:browser
+PASS reauthentication, pending save, SQLite and OpenLABEL
+PASS draft recovered after 503; cross-tab logout and account replacement discarded prior drafts
+PASS pending upload canceled on heartbeat 503
+PASS dataset administrator membership, two uploads, native search history, cancel/retry, protected source/clip and deletion
+PASS unedited Accept and Reject at video end
+PASS annotator can review assigned candidates and cannot manage or export
+PASS retry 26.5
+PASS sign out 26.5
+PASS fresh login 26.5
+PASS logout during retry 26.5
+
+Final Chromium / npm run test:browser
+PASS reauthentication, pending save, SQLite and OpenLABEL
+PASS draft recovered after 503; cross-tab logout and account replacement discarded prior drafts
+PASS pending upload canceled on heartbeat 503
+PASS dataset administrator membership, two uploads, native search history, cancel/retry, protected source/clip and deletion
+PASS unedited Accept and Reject at video end
+PASS annotator can review assigned candidates and cannot manage or export
+PASS retry 151.0.7922.34
+PASS sign out 151.0.7922.34
+PASS fresh login 151.0.7922.34
+PASS logout during retry 151.0.7922.34

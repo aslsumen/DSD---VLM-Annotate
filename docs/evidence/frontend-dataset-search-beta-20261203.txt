@@ -1,0 +1,158 @@
+
+vlm-fixed-build.log
+
+> vlm-annotate-frontend@0.1.0 build
+> tsc --noEmit && vite build
+
+vite v7.3.7 building client environment for production...
+transforming...
+✓ 49 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   1.22 kB │ gzip:  0.66 kB
+dist/assets/index-DfYCofu_.css   27.45 kB │ gzip:  5.94 kB
+dist/assets/index-Bhqf8vNB.js   307.51 kB │ gzip: 94.84 kB
+✓ built in 880ms
+
+vlm-fixed-chrome-beta.log
+BROWSER chrome 158.0.8127.89 darwin arm64
+QA-004 empty Accepted list, decision PUTs: 0 saved: []
+PASS QA-004 filter and decision target
+QA-003 before submission, inline error: false disabled decisions: [ false, false ]
+FAIL QA-003 feedback immediately after editing Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   false,
++   false,
++   false
+-   true,
+-   true,
+-   true
+  ]
+
+Concurrent decisions [ 200, 200 ] persisted false_positive
+FAIL REV-3 concurrent final decisions A final decision must have a single successful writer
+
+2 !== 1
+
+PASS Legacy review bookmark identity
+Error: 2 failed acceptance checks: QA-003 feedback immediately after editing, REV-3 concurrent final decisions
+    at runBeta (frontend/qa/beta.cjs:89:30)
+    at async frontend/qa/integration.cjs:461:9
+    at async withServer (frontend/qa/integration.cjs:73:9)
+    at async frontend/qa/integration.cjs:456:5
+
+vlm-fixed-chrome-int.log
+BROWSER chrome 158.0.8127.89 darwin arm64
+Legacy ZIP observation {"preview":{"start_seconds":0,"end_seconds":3.941},"final":{"start_seconds":0.137,"end_seconds":1.843},"manifest_note":true,"csv_note":true,"openlabel_contains_review_note":false,"archiveUsesProposalPreview":true}
+PASS reauthentication, pending save, SQLite and OpenLABEL
+PASS draft recovered after 503; cross-tab logout and account replacement discarded prior drafts
+PASS pending upload canceled on heartbeat 503
+PASS dataset administrator membership, two uploads, native search history, cancel/retry, protected source/clip and deletion
+PASS unedited Accept and Reject at video end
+PASS annotator can review assigned candidates and cannot manage or export
+
+vlm-fixed-chromium-beta.log
+BROWSER chromium 151.0.7922.34 darwin arm64
+QA-004 empty Accepted list, decision PUTs: 0 saved: []
+PASS QA-004 filter and decision target
+QA-003 before submission, inline error: false disabled decisions: [ false, false ]
+FAIL QA-003 feedback immediately after editing Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   false,
++   false,
++   false
+-   true,
+-   true,
+-   true
+  ]
+
+Concurrent decisions [ 200, 200 ] persisted false_positive
+FAIL REV-3 concurrent final decisions A final decision must have a single successful writer
+
+2 !== 1
+
+PASS Legacy review bookmark identity
+HD uploads [[1920,1080,300,482199664],[1280,720,300,238520686],[1280,720,300,238520686]] plus 17 sub-HD videos accepted
+Restart: after one worker exit and API restart counts stayed 1 done / 19 queued; fresh worker finished all 20
+Scale review 94 candidates / 20 videos; object URLs 7 created / 7 revoked; peak live blob bytes 482199664 end 0 browser-process RSS samples {"beforeReviewKiB":290000,"firstHDKiB":627616,"afterSwitchKiB":731760,"afterLeavingKiB":724896}
+PASS DS-4 / NFR-4 / NFR-7 scale, restart and media cleanup
+Error: 2 failed acceptance checks: QA-003 feedback immediately after editing, REV-3 concurrent final decisions
+    at runBeta (frontend/qa/beta.cjs:89:30)
+    at async frontend/qa/integration.cjs:461:9
+    at async withServer (frontend/qa/integration.cjs:73:9)
+    at async frontend/qa/integration.cjs:456:5
+
+vlm-fixed-chromium-int.log
+BROWSER chromium 151.0.7922.34 darwin arm64
+Legacy ZIP observation {"preview":{"start_seconds":0,"end_seconds":3.941},"final":{"start_seconds":0.137,"end_seconds":1.843},"manifest_note":true,"csv_note":true,"openlabel_contains_review_note":false,"archiveUsesProposalPreview":true}
+PASS reauthentication, pending save, SQLite and OpenLABEL
+PASS draft recovered after 503; cross-tab logout and account replacement discarded prior drafts
+PASS pending upload canceled on heartbeat 503
+PASS dataset administrator membership, two uploads, native search history, cancel/retry, protected source/clip and deletion
+PASS unedited Accept and Reject at video end
+PASS annotator can review assigned candidates and cannot manage or export
+
+vlm-fixed-unit.log
+
+> vlm-annotate-frontend@0.1.0 test
+> vitest run
+
+
+ RUN  v3.2.7 frontend
+
+ ✓ src/lib/format.test.ts (13 tests) 57ms
+ ✓ src/lib/polling.test.ts (5 tests) 14ms
+ ✓ src/lib/reviewBounds.test.ts (21 tests) 10ms
+ ✓ src/lib/search.test.ts (12 tests) 17ms
+ ✓ src/lib/operations.test.ts (5 tests) 24ms
+ ✓ src/lib/router.test.ts (10 tests) 14ms
+ ✓ src/lib/sessionLifecycle.test.ts (40 tests) 88ms
+
+ Test Files  7 passed (7)
+      Tests  106 passed (106)
+   Start at  10:30:53
+   Duration  835ms (transform 558ms, setup 0ms, collect 1.06s, tests 221ms, environment 2ms, prepare 1.91s)
+
+
+vlm-fixed-webkit-beta.log
+BROWSER webkit 26.5 darwin arm64
+QA-004 empty Accepted list, decision PUTs: 0 saved: []
+PASS QA-004 filter and decision target
+QA-003 before submission, inline error: false disabled decisions: [ false, false ]
+FAIL QA-003 feedback immediately after editing Expected values to be strictly deep-equal:
++ actual - expected
+
+  [
++   false,
++   false,
++   false
+-   true,
+-   true,
+-   true
+  ]
+
+Concurrent decisions [ 200, 200 ] persisted false_positive
+FAIL REV-3 concurrent final decisions A final decision must have a single successful writer
+
+2 !== 1
+
+PASS Legacy review bookmark identity
+Error: 2 failed acceptance checks: QA-003 feedback immediately after editing, REV-3 concurrent final decisions
+    at runBeta (frontend/qa/beta.cjs:89:30)
+    at async frontend/qa/integration.cjs:461:9
+    at async withServer (frontend/qa/integration.cjs:73:9)
+    at async frontend/qa/integration.cjs:456:5
+
+vlm-fixed-webkit-int.log
+BROWSER webkit 26.5 darwin arm64
+Legacy ZIP observation {"preview":{"start_seconds":0,"end_seconds":3.941},"final":{"start_seconds":0.137,"end_seconds":1.843},"manifest_note":true,"csv_note":true,"openlabel_contains_review_note":false,"archiveUsesProposalPreview":true}
+PASS reauthentication, pending save, SQLite and OpenLABEL
+PASS draft recovered after 503; cross-tab logout and account replacement discarded prior drafts
+PASS pending upload canceled on heartbeat 503
+PASS dataset administrator membership, two uploads, native search history, cancel/retry, protected source/clip and deletion
+PASS unedited Accept and Reject at video end
+PASS annotator can review assigned candidates and cannot manage or export

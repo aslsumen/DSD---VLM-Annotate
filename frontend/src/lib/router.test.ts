@@ -37,23 +37,26 @@ describe("parseRoute", () => {
   });
 
   it("routes datasets, searches and review", () => {
-    expect(parseRoute("#/datasets/7")).toEqual({ name: "dataset", datasetId: 7 });
-    expect(parseRoute("#/datasets/7/searches/new")).toEqual({ name: "newSearch", datasetId: 7 });
-    expect(parseRoute("#/datasets/7/searches/3")).toEqual({
+    expect(parseRoute("#/workspace/datasets/7")).toEqual({ name: "dataset", datasetId: 7 });
+    expect(parseRoute("#/workspace/datasets/7/searches/new")).toEqual({ name: "newSearch", datasetId: 7 });
+    expect(parseRoute("#/workspace/datasets/7/searches/3")).toEqual({
       name: "search",
       datasetId: 7,
       searchId: 3,
     });
-    expect(parseRoute("#/datasets/7/searches/3/review")).toEqual({
+    expect(parseRoute("#/workspace/datasets/7/searches/3/review")).toEqual({
       name: "review",
       datasetId: 7,
       searchId: 3,
     });
   });
 
-  it("keeps old project links working", () => {
-    expect(parseRoute("#/projects/7")).toEqual({ name: "dataset", datasetId: 7 });
-    expect(parseRoute("#/projects/7/review?job=3")).toEqual({ name: "dataset", datasetId: 7 });
+  it("opens the list for legacy project links even when a native dataset has the same ID", () => {
+    for (const suffix of ["", "/searches/new", "/searches/3", "/searches/3/review"]) {
+      expect(parseRoute("#/datasets/7" + suffix)).toEqual({ name: "datasets" });
+    }
+    expect(parseRoute("#/projects/7")).toEqual({ name: "datasets" });
+    expect(parseRoute("#/projects/7/review?job=3")).toEqual({ name: "datasets" });
   });
 
   it("routes export and users", () => {

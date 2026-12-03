@@ -1,51 +1,53 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-
-import type { ActionDefinition, Job } from "../types";
 import { api } from "./api";
-import { prepareSearch } from "./operations";
+import { loadSearch, prepareSearch } from "./operations";
 
-const input = { name: "Wave", description: "A person waves at the camera." };
-const action: ActionDefinition = {
-  id: 12,
-  project_id: 4,
-  ...input,
-  created_at: "2026-11-20T12:00:00Z",
-  updated_at: "2026-11-20T12:00:00Z",
-};
+const input = { prompt: "A person waves.", adapter_name: "mock" };
 
-describe("search launch", () => {
-  afterEach(() => vi.restoreAllMocks());
+describe("native searches", () => {
+  afterEach(() => vi.unstubAllGlobals());
 
-  it("retries a failed enqueue with the same saved action, payload and idempotency key", async () => {
-    const create = vi.spyOn(api, "createAction").mockResolvedValue(action);
-    const enqueue = vi.spyOn(api, "createActionJobs")
-      .mockRejectedValueOnce(new Error("Response lost"))
-      .mockResolvedValueOnce([{ id: 1 } as Job]);
-
-    const launch = await prepareSearch(action.project_id, input, "mock");
-    await expect(launch.enqueue()).rejects.toThrow("Response lost");
-    expect(launch.action).toBe(action);
-    await launch.enqueue();
-
-    expect(create).toHaveBeenCalledExactlyOnceWith(action.project_id, input);
-    expect(enqueue).toHaveBeenCalledTimes(2);
-    expect(enqueue).toHaveBeenNthCalledWith(1, action.project_id, action.id, { adapter: "mock" }, expect.any(String));
-    expect(enqueue.mock.calls[1]).toEqual(enqueue.mock.calls[0]);
+  it("replays an ambiguous launch with identical scope and key", async () => {
+    const fetch = vi.fn().mockRejectedValueOnce(new Error("Response lost"))
+      .mockResolvedValueOnce(Response.json({ id: 8, total_videos: 2 }, { status: 202 }));
+    vi.stubGlobal("fetch", fetch);
+    const launch = prepareSearch(4, input);
+    await expect(launch()).rejects.toMatchObject({ code: "NETWORK_ERROR" });
+    await expect(launch()).resolves.toMatchObject({ id: 8, total_videos: 2 });
+    for (const [url, options] of fetch.mock.calls) {
+      expect(url).toBe("/api/v1/datasets/4/searches");
+      expect(options.method).toBe("POST");
+      expect(JSON.parse(options.body)).toEqual(input);
+      expect(options.headers.get("Idempotency-Key")).toBeTruthy();
+    }
+    expect(fetch.mock.calls[0][1].headers.get("Idempotency-Key")).toBe(fetch.mock.calls[1][1].headers.get("Idempotency-Key"));
   });
 
-  it("does not report a successful launch when the server queued no jobs", async () => {
-    vi.spyOn(api, "createAction").mockResolvedValue(action);
-    vi.spyOn(api, "createActionJobs").mockResolvedValue([]);
-
-    const launch = await prepareSearch(action.project_id, input, "mock");
-    await expect(launch.enqueue()).rejects.toMatchObject({ code: "NO_READY_VIDEOS" });
+  it("keeps an empty run identifiable without reporting processed videos", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ id: 8, status: "done", total_videos: 0 })));
+    await expect(prepareSearch(4, input)()).resolves.toMatchObject({ id: 8, total_videos: 0 });
   });
 
-  it("does not enqueue anything when saving the action fails", async () => {
-    vi.spyOn(api, "createAction").mockRejectedValue(new Error("Save failed"));
-    const enqueue = vi.spyOn(api, "createActionJobs");
+  it("stops a denied launch after the single native request", async () => {
+    const fetch = vi.fn().mockResolvedValue(Response.json({}, { status: 403 }));
+    vi.stubGlobal("fetch", fetch);
+    await expect(prepareSearch(4, input)()).rejects.toMatchObject({ status: 403 });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
 
-    await expect(prepareSearch(action.project_id, input, "mock")).rejects.toThrow("Save failed");
-    expect(enqueue).not.toHaveBeenCalled();
+  it("rejects a mismatched dataset/search link before loading candidates or jobs", async () => {
+    const fetch = vi.fn().mockImplementation(async (url: string) =>
+      Response.json(url.endsWith("/searches/8") ? { id: 8, dataset_id: 2 } : []));
+    vi.stubGlobal("fetch", fetch);
+    await expect(loadSearch(1, 8, new AbortController().signal)).rejects.toMatchObject({ status: 404 });
+    expect(fetch.mock.calls.map(([url]) => url)).not.toContainEqual(expect.stringContaining("/candidates"));
+  });
+
+  it("reads the next history page when the first reaches the contract limit", async () => {
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json(Array(500).fill({ id: 8 })))
+      .mockResolvedValueOnce(Response.json([{ id: 1 }]));
+    vi.stubGlobal("fetch", fetch);
+    expect(await api.listSearches(4)).toHaveLength(501);
+    expect(fetch.mock.calls[1][0]).toBe("/api/v1/datasets/4/searches?limit=500&offset=500");
   });
 });

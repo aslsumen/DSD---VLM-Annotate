@@ -1,7 +1,6 @@
 # Evidence
 
-Machine-produced evidence for claims made in the documents and decks. Nothing here is hand-written output:
-each file is the result of a command or script that actually ran.
+Machine-produced logs support the automated results below. The manual Safari result is a separate tester-reported record. The Beta and retail browser transcripts use repository-relative paths in place of workstation paths.
 
 ## Files
 
@@ -12,6 +11,13 @@ each file is the result of a command or script that actually ran.
 | `smoke-e2e-20261119-190452.json` | `scripts/smoke_e2e.py` | The same 26 checks, re-run on the Sprint 3 tree (most recent smoke run on `main`) |
 | `openlabel-validation-20261128.txt` | `pytest backend/tests/test_export_openlabel.py` | `openlabel.json` from a real export validates against the official OpenLABEL 1.0.0 schema and `docs/export/export-schema.json`; the committed example validates against both |
 | `pr56-integration-browser.txt` | `node frontend/qa/integration.cjs` (Playwright, Chromium + WebKit) | Review intervals and clamping, authenticated session recovery (retry / offline / timeout / replaced session), StrictMode timers, double-submit idempotency, polling serialisation, worker completion and logout 401 handling. It also records the gaps it observed rather than hiding them |
+| [frontend-dataset-search-20261202.txt](frontend-dataset-search-20261202.txt) | Vitest, pytest, Ruff, production build and Playwright on macOS | Baseline and final results for native dataset/search integration, protected media and session recovery, including the observed WebKit upload failure and final browser runs |
+| [Beta verification](frontend-dataset-search-beta-20261203.txt) | Vitest, production build and Playwright | Final regression and acceptance output, including both outstanding failures and HD playback measurements |
+| [Retail browsers](retail-browsers-20261203.txt) | Edge Playwright channel, Firefox geckodriver and SafariDriver | Retail browser integration and initial WebDriver availability |
+| [Native WebDriver](native-webdriver-20261203.txt) | Firefox geckodriver and SafariDriver diagnostics | Firefox manager/reviewer workflows and Safari session-creation timeout before app navigation |
+| [Firefox regressions](firefox-regressions-20261203.txt) | Installed Firefox 161.0.1 via geckodriver | Search cancel/retry and idempotency, cross-tab recovery, transient failure and media cleanup |
+
+The 3 December 2026 [manual Safari result](../QA_FRONTEND_DATASET_SEARCH_BETA.md#manual-safari-acceptance--3-december-2026) covers 20 videos, four searches, 117 candidates overall and a combined list of 69 candidates. It records tester observations separately from SafariDriver diagnostics.
 
 Each run creates a new timestamped file; keep them all (they are cheap) and reference the one used in the
 weekly report.
@@ -35,7 +41,7 @@ job with the real worker, labels a candidate, exports a ZIP and verifies it, the
 ## What this evidence does **not** prove
 
 - Any model accuracy: candidate intervals come from the **mock adapter** (no pixels analysed).
-- Behaviour on 10–30 minute real footage (only a 2-minute synthetic clip is used).
+- Behaviour on 10–30 minute real footage. The standalone smoke used a 2-minute synthetic clip and the migration scale run included three five-minute HD fixtures.
 - Real VideoJev inference: the engine was exercised on CPU only in these runs.
 - Multi-user or concurrent-worker behaviour beyond the cases listed in `pr56-integration-browser.txt`.
 - Anything in continuous integration: this repository has **no CI workflow**, so every file here is a local run.

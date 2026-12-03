@@ -1,9 +1,3 @@
-/**
- * New search (DS-3, PR-1, PR-3, DET-3; Design Description v1.2, 5.3).
- *
- * One prompt runs on every ready video of the dataset: the client creates the
- * prompt (ActionDefinition) and queues one job per video with the batch endpoint.
- */
 import { useRef, useState } from "react";
 
 import { ErrorNotice, Frame, Loading, Notice, PageHeader } from "../components/ui";
@@ -11,7 +5,7 @@ import { api, toApiError, type ApiError } from "../lib/api";
 import { useApiData, useStatusPolling } from "../lib/hooks";
 import { prepareSearch } from "../lib/operations";
 import { navigate } from "../lib/router";
-import { promptTitle, uniqueName } from "../lib/search";
+import { promptTitle } from "../lib/search";
 
 /** Example prompts from the customer (Requirements Definition v1.2, PR-1; CE). */
 const EXAMPLES = [
@@ -21,14 +15,13 @@ const EXAMPLES = [
   "A person washes their hands at the sink.",
 ];
 
-async function load(projectId: number, signal: AbortSignal) {
-  const [project, videos, actions, adapters] = await Promise.all([
-    api.getProject(projectId, signal),
-    api.listVideos(projectId, signal),
-    api.listActions(projectId, signal),
+async function load(datasetId: number, signal: AbortSignal) {
+  const [dataset, videos, adapters] = await Promise.all([
+    api.getDataset(datasetId, signal),
+    api.listVideos(datasetId, signal),
     api.listAdapters(signal),
   ]);
-  return { project, videos, actions, adapters };
+  return { dataset, videos, adapters };
 }
 
 export function NewSearchPage({ datasetId }: { datasetId: number }) {
@@ -38,7 +31,7 @@ export function NewSearchPage({ datasetId }: { datasetId: number }) {
   const [adapter, setAdapter] = useState("");
   const [busy, setBusy] = useState(false);
   const submitting = useRef(false);
-  const [pending, setPending] = useState<Awaited<ReturnType<typeof prepareSearch>> | null>(null);
+  const [pending, setPending] = useState<ReturnType<typeof prepareSearch> | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
 
   // An upload still in flight has no Video row yet (the backend creates it as `ready` when the POST ends), so
@@ -65,7 +58,7 @@ export function NewSearchPage({ datasetId }: { datasetId: number }) {
     );
   }
 
-  const { project, videos, actions, adapters } = data.data;
+  const { dataset, videos, adapters } = data.data;
   const ready = videos.filter((video) => video.status === "ready");
   const chosenAdapter = adapter || adapters.default;
   const adapterInfo = adapters.adapters.find((item) => item.name === chosenAdapter) ?? null;
@@ -80,15 +73,16 @@ export function NewSearchPage({ datasetId }: { datasetId: number }) {
     setBusy(true);
     setError(null);
     try {
-      const launch = pending ?? (await prepareSearch(datasetId, {
-        name: uniqueName(name.trim() || autoTitle, actions.map((item) => item.name)),
-        description: trimmed,
-      }, chosenAdapter));
-      setPending(launch);
-      await launch.enqueue();
-      navigate(`/datasets/${datasetId}/searches/${launch.action.id}`);
+      const launch = pending ?? prepareSearch(datasetId, {
+        prompt: trimmed, title: name.trim() || undefined, adapter_name: chosenAdapter,
+      });
+      setPending(() => launch);
+      const search = await launch();
+      navigate(`/workspace/datasets/${datasetId}/searches/${search.id}`);
     } catch (failure) {
-      setError(toApiError(failure));
+      const error = toApiError(failure);
+      if (error.status >= 400 && error.status < 500) setPending(null);
+      setError(error);
       setBusy(false);
       submitting.current = false;
     }
@@ -97,9 +91,9 @@ export function NewSearchPage({ datasetId }: { datasetId: number }) {
   return (
     <div className="page page--narrow">
       <PageHeader
-        back={{ href: `#/datasets/${datasetId}`, label: project.name }}
+        back={{ href: `#/workspace/datasets/${datasetId}`, label: dataset.name }}
         title="New search"
-        subtitle={`Runs on all ${ready.length} ready ${ready.length === 1 ? "video" : "videos"} of ${project.name}.`}
+        subtitle={`Runs on all ${ready.length} ready ${ready.length === 1 ? "video" : "videos"} of ${dataset.name}.`}
       />
       {ready.length === 0 ? (
         <Notice tone="warning" title="No video to search">
@@ -191,11 +185,8 @@ export function NewSearchPage({ datasetId }: { datasetId: number }) {
           {error ? (
             <ErrorNotice
               error={error}
-              title={pending ? "Search saved, but queueing could not be confirmed" : "The search could not be started"}
+              title="Search launch could not be confirmed"
             />
-          ) : null}
-          {pending && error ? (
-            <a href={`#/datasets/${datasetId}/searches/${pending.action.id}`}>Open the saved search</a>
           ) : null}
           <div className="form-actions">
             <button
@@ -205,7 +196,7 @@ export function NewSearchPage({ datasetId }: { datasetId: number }) {
             >
               {busy ? "Starting…" : pending ? "Retry starting search" : "Run search"}
             </button>
-            <a className="btn btn-ghost" href={`#/datasets/${datasetId}`}>
+            <a className="btn btn-ghost" href={`#/workspace/datasets/${datasetId}`}>
               Cancel
             </a>
             <span className="muted small push-right">Processing can take hours. You can leave and come back.</span>
