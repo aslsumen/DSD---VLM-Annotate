@@ -83,7 +83,6 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   const [, refreshDraft] = useReducer((version: number) => version + 1, 0);
   const [savingId, setSavingId] = useState<number | null>(null);
   const [saveError, setSaveError] = useState<{ id: number; error: ApiError } | null>(null);
-  const [inputError, setInputError] = useState("");
   const [live, setLive] = useState("");
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [view, setView] = useState<"full" | "clip">("full");
@@ -181,6 +180,8 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   const bounds = selected ? finalBounds(selected) : { start: 0, end: 0 };
   const startText = draft?.startText ?? String(bounds.start);
   const endText = draft?.endText ?? String(bounds.end);
+  const interval = reviewInterval(startText, endText, duration);
+  const inputError = "error" in interval ? interval.error : "";
   const note = draft?.note ?? selected?.annotation?.note ?? "";
   const startValue = reviewSeconds(startText) ?? bounds.start;
   const endValue = reviewSeconds(endText) ?? bounds.end;
@@ -189,7 +190,6 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   function editDraft(changes: Partial<ReviewDraft>) {
     if (!selected || editingDisabled) return;
     drafts.set(draftKey(selected.id), { startText, endText, note, ...changes });
-    setInputError("");
     refreshDraft();
   }
 
@@ -215,7 +215,6 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   useEffect(() => {
     if (!selected) return;
     setSaveError(null);
-    setInputError("");
     if (draft) setLive("Unsaved review edits restored.");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected?.id]);
@@ -257,12 +256,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   }
 
   async function decide(verdict: "true_positive" | "false_positive") {
-    if (!selected || readOnly || savingId !== null) return;
-    const interval = reviewInterval(startText, endText, duration);
-    if ("error" in interval) {
-      setInputError(interval.error);
-      return;
-    }
+    if (!selected || readOnly || savingId !== null || "error" in interval) return;
     const adjusted = interval.start !== selected.start_seconds || interval.end !== selected.end_seconds;
     setSavingId(selected.id);
     setSaveError(null);
@@ -737,6 +731,8 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                         <button
                           type="button"
                           className="btn btn-secondary btn-icon"
+                          aria-invalid={Boolean(inputError)}
+                          aria-describedby={inputError ? "review-interval-error" : undefined}
                           disabled={editingDisabled}
                           aria-label={`${which} plus half a second`}
                           onClick={() =>
@@ -749,10 +745,10 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                     </div>
                   ))}
                   <div className="bounds__len muted small tabular">
-                    {formatClock(startValue)}–{formatClock(endValue)} · length {Math.max(endValue - startValue, 0).toFixed(1)} s
+                    {!inputError && <>{decided ? "Saved annotation" : "Annotation bounds"} · {formatTimestamp(startValue)}–{formatTimestamp(endValue)} · length {(endValue - startValue).toFixed(1)} s</>}
                   </div>
                 </div>
-                {inputError ? <div role="alert" className="field-error">{inputError}</div> : null}
+                {inputError ? <div id="review-interval-error" role="alert" className="field-error">{inputError}</div> : null}
               </div>
 
               {lockedByOther && !decided ? (
@@ -773,7 +769,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                   <button
                     type="button"
                     className="decide__btn decide__btn--reject blueprint"
-                    disabled={savingId !== null}
+                    disabled={savingId !== null || Boolean(inputError)}
                     onClick={() => void decide("false_positive")}
                     aria-label="Reject candidate (R)"
                   >
@@ -784,7 +780,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                   <button
                     type="button"
                     className="decide__btn decide__btn--accept blueprint"
-                    disabled={savingId !== null}
+                    disabled={savingId !== null || Boolean(inputError)}
                     onClick={() => void decide("true_positive")}
                     aria-label="Accept candidate (A)"
                   >
