@@ -428,6 +428,10 @@ class SearchOut(BaseModel):
     running_videos: int = 0
     done_videos: int = 0
     failed_videos: int = 0
+    candidates_total: int = 0
+    reviewed_total: int = 0
+    # Mean per-video progress (done/failed = 1, queued = 0, running = job progress).
+    progress: float = 0.0
 
 
 class SearchDetailOut(SearchOut):

@@ -7,7 +7,7 @@ import logging
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, Query, status
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -86,22 +86,29 @@ def _auto_title(prompt: str) -> str:
     return head.rstrip(" ,;:") or head
 
 
-def _aggregate_many(session: Session, search_ids: list[int]) -> dict[int, dict[str, int]]:
-    """Per-search counts of SearchVideo statuses, in one query (no N+1)."""
-    counts: dict[int, dict[str, int]] = {
+def _aggregate_many(
+    session: Session, search_ids: list[int]
+) -> dict[int, dict[str, int | float]]:
+    """Per-search video-status, candidate and progress counts, in a constant number of queries."""
+    counts: dict[int, dict[str, int | float]] = {
         search_id: {
             "total_videos": 0,
             "queued_videos": 0,
             "running_videos": 0,
             "done_videos": 0,
             "failed_videos": 0,
+            "candidates_total": 0,
+            "reviewed_total": 0,
+            "progress": 0.0,
         }
         for search_id in search_ids
     }
     if not search_ids:
         return counts
-    rows = session.scalars(
-        select(SearchVideo).where(SearchVideo.search_id.in_(search_ids))
+    rows = session.execute(
+        select(SearchVideo, ProcessingJob.progress)
+        .outerjoin(ProcessingJob, ProcessingJob.id == SearchVideo.job_id)
+        .where(SearchVideo.search_id.in_(search_ids))
     )
     field_by_status = {
         SearchVideoStatus.queued: "queued_videos",
@@ -109,16 +116,37 @@ def _aggregate_many(session: Session, search_ids: list[int]) -> dict[int, dict[s
         SearchVideoStatus.done: "done_videos",
         SearchVideoStatus.failed: "failed_videos",
     }
-    for row in rows:
+    progress_sum: dict[int, float] = dict.fromkeys(search_ids, 0.0)
+    for row, job_progress in rows:
         bucket = counts.get(row.search_id)
         if bucket is None:  # pragma: no cover - guarded by the filter above
             continue
         bucket["total_videos"] += 1
         bucket[field_by_status[row.status]] += 1
+        if row.status in (SearchVideoStatus.done, SearchVideoStatus.failed):
+            progress_sum[row.search_id] += 1.0
+        elif row.status is SearchVideoStatus.running:
+            progress_sum[row.search_id] += min(max(job_progress or 0.0, 0.0), 1.0)
+    for search_id, bucket in counts.items():
+        if bucket["total_videos"]:
+            bucket["progress"] = progress_sum[search_id] / bucket["total_videos"]
+    for search_id, total in session.execute(
+        select(Candidate.search_id, func.count())
+        .where(Candidate.search_id.in_(search_ids))
+        .group_by(Candidate.search_id)
+    ):
+        counts[search_id]["candidates_total"] = total
+    for search_id, reviewed in session.execute(
+        select(Candidate.search_id, func.count())
+        .join(Annotation, Annotation.candidate_id == Candidate.id)
+        .where(Candidate.search_id.in_(search_ids))
+        .group_by(Candidate.search_id)
+    ):
+        counts[search_id]["reviewed_total"] = reviewed
     return counts
 
 
-def _with_counts(search: Search, counts: dict[str, int]) -> SearchOut:
+def _with_counts(search: Search, counts: dict[str, int | float]) -> SearchOut:
     out = SearchOut.model_validate(search)
     for key, value in counts.items():
         setattr(out, key, value)
