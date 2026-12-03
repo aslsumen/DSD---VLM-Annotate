@@ -103,6 +103,15 @@ describe("summarizeSearch", () => {
     expect(summary.progress).toBeCloseTo(0.75);
   });
 
+  it("counts failures separately from cancellations", () => {
+    const canceled = job({ status: "canceled" });
+    expect(summarizeSearch([canceled])).toMatchObject({ status: "canceled", videosFailed: 0 });
+    expect(summarizeSearch([canceled, job({ video_id: 2, status: "failed" })]))
+      .toMatchObject({ status: "incomplete", videosFailed: 1 });
+    expect(summarizeSearch([canceled, job({ video_id: 2, status: "succeeded" })]))
+      .toMatchObject({ status: "partial", videosDone: 1, videosFailed: 0 });
+  });
+
   it("ignores export jobs", () => {
     expect(summarizeSearch([job({ kind: "dataset_export", video_id: null })]).status).toBe("empty");
   });
