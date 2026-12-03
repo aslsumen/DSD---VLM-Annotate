@@ -78,9 +78,9 @@ At start-up the app verifies the session or anonymously checks access to `GET /a
   A 403, timeout, server or transport error from the session check closes the workspace and keeps
   the token for retry. The app retries a stored session at the next check or when **Try again** is
   selected. A resource-level 403 denies that request and leaves the session in place.
-- **Review after reauthentication.** Protected URLs stay in the address bar. Unsaved time and note
-  edits remain in memory and can be recovered on the same page by the same user. Changing accounts,
-  explicitly signing out in that tab or reloading the document clears those drafts.
+- **Review after reauthentication.** The same user can recover the review route and in-memory edits
+  after expiry or a temporary outage. A verified account change or explicit logout resets a private
+  route to Datasets and clears drafts across tabs. Reloading the document also clears unsaved edits.
 - **Sign out** is available in the workspace sidebar. It closes the workspace locally, aborts pending
   client work and attempts revocation with the outgoing bearer token. A failed logout reports that
   server revocation could not be confirmed. A confirmed logout in the initiating tab returns to
@@ -120,7 +120,9 @@ Legacy project links and pre-cutover dataset/search bookmarks open the dataset l
   (All, Unreviewed, Accepted, Rejected) with counts, the number of videos, and a
   sort by confidence or time. There is no filter by video (NFR-7).
 - The **full video** plays from the selected candidate's start; the reviewer can
-  move before and after it (REV-1). A **Clip** view plays the extracted clip.
+  move before and after it (REV-1). **Proposal preview** plays the stored interval shown above the
+  player. The bounds editor identifies the original model interval and the annotation to save.
+  An invalid interval shows an immediate error and disables both verdicts and their shortcuts.
 - A full-video strip shows every candidate of that video; a zoomed track with
   draggable start/end handles, ±0.5 s steppers and numeric fields adjusts the
   bounds (REV-2). The model times stay stored (NFR-5).
@@ -172,8 +174,8 @@ frontend/src/
 ## Contract limits
 
 - The API has no dataset export, dataset/search delete, or route to add videos to an existing search (DS-7). Create a new search to process the current set of ready videos.
-- The candidate endpoint returns at most 1,000 rows with no offset. Counts are labeled when a response reaches this limit. Dataset cards read each search to calculate review progress because there is no native stats endpoint.
-- Signed-in playback fetches source or clip bytes with the workspace bearer token and plays a temporary object URL. Selection changes and workspace closure release it. Large protected files must buffer before playback. Signed, range-capable playback URLs would remove this limitation.
+- The candidate endpoint returns at most 1,000 rows with no offset. Counts are labeled when a response reaches this limit. Dataset cards and history use the candidate and reviewed totals returned by the search list. History also uses its blended progress value.
+- Signed-in playback fetches source or clip bytes with the workspace bearer token and plays a temporary object URL. Review caches the two most recent media URLs. Switching away aborts an unfinished fetch. Eviction or leaving the review workspace releases cached URLs. Large protected files must buffer before playback. Signed, range-capable playback URLs would remove this limitation.
 - The backend accepts edits to saved annotations and does not lock a video to a reviewer across searches. The UI locks saved decisions and recognizes another reviewer in the loaded candidates. Concurrent decisions require server enforcement.
 - Membership grants are available through the dataset API. Membership removal, session refresh and password reset are pending on this base.
 

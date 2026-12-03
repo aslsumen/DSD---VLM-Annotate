@@ -182,8 +182,11 @@ async function checkTimestamp(s,p,project) {
   for (const [start,end] of [['','1.2'],['1',''],['junk','1.2'],['-0.001','1.3'],['0','12.001'],['1.222','1.221'],['1','1'],['0','1.2345']]) {
     await field(p,'start').fill(start);
     await field(p,'end').fill(end);
-    await accept(p).evaluate(button => button.click());
     await p.locator('.field-error[role=alert]').waitFor();
+    assert.ok(await accept(p).isDisabled());
+    assert.ok(await p.getByRole('button',{name:'Reject candidate (R)',exact:true}).isDisabled());
+    await field(p,'end').blur();
+    for (const key of ['a','r','j','f']) await p.keyboard.press(key);
     await turns(p);
     assert.equal(await field(p,'start').inputValue(),start);
     assert.equal(await field(p,'end').inputValue(),end);
@@ -192,6 +195,8 @@ async function checkTimestamp(s,p,project) {
   await note(p).fill('Final note from the focus recovery check');
   await field(p,'start').fill('0,137');
   await field(p,'end').fill('1.843');
+  assert.ok(await accept(p).isEnabled());
+  assert.equal(await p.locator('.field-error[role=alert]').count(),0);
   assert.equal(await p.evaluate(() => document.activeElement.id),'bound-end');
   await expire(s, token);
   await advance(p);
@@ -282,6 +287,75 @@ async function checkTimestamp(s,p,project) {
   console.log('Legacy ZIP observation', JSON.stringify({...fields, archiveUsesProposalPreview:previewHash===archived_clip_sha256}));
 
 }
+// Exercise the two-entry cache against real protected media and disposable accounts.
+async function reviewCache(s, ctx, p, project) {
+  await p.addInitScript(() => {
+    const live = window.liveReviewUrls = new Set();
+    const create = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
+    URL.createObjectURL = blob => { const url = create(blob); live.add(url); return url; };
+    URL.revokeObjectURL = url => { live.delete(url); revoke(url); };
+  });
+  const streams = [];
+  p.on('request', req => { if (req.url().endsWith('/stream')) streams.push(req); });
+  await clock(p);
+  const admin = await login(s);
+  await review(s,p,project,admin);
+  const ready = () => p.waitForFunction(() => document.querySelector('video')?.readyState >= 1);
+  const source = p.getByRole('button',{name:'Full video',exact:true});
+  const clip = p.getByRole('button',{name:'Proposal preview',exact:true});
+  await ready();
+  const firstUrl = await p.locator('video').getAttribute('src');
+  await clip.click();
+  await ready();
+  await source.click();
+  await ready();
+  assert.equal(await p.locator('video').getAttribute('src'),firstUrl);
+  assert.equal(streams.length,1);
+  await reviewRows(p).nth(1).click();
+  await p.evaluate(() => {
+    const send = window.fetch;
+    window.fetch = (input, options) => {
+      if (!String(input).endsWith('/clip')) return send(input, options);
+      window.fetch = send;
+      window.heldClipSignal = options.signal;
+      return new Promise((_, reject) => options.signal.addEventListener('abort',
+        () => reject(options.signal.reason), { once:true }));
+    };
+  });
+  await clip.click();
+  await p.waitForFunction(() => Boolean(window.heldClipSignal));
+  await source.click();
+  await p.waitForFunction(() => window.heldClipSignal.aborted);
+  await clip.click();
+  await ready();
+  assert.equal(await p.evaluate(() => liveReviewUrls.size),2);
+  await note(p).fill('Cache expiry draft');
+  await expire(s,admin);
+  await advance(p);
+  await signIn(p).waitFor();
+  assert.equal(await p.evaluate(() => liveReviewUrls.size),0);
+  await uiLogin(p);
+  await waitNote(p,'Cache expiry draft');
+  await ready();
+  assert.notEqual(await p.locator('video').getAttribute('src'),firstUrl);
+  await p.getByRole('tab',{name:/^Unreviewed/}).click();
+  await reviewRows(p).nth(1).click();
+  const successor = await reviewRows(p).nth(2).innerText();
+  await p.getByRole('checkbox',{name:'Go to the next unreviewed after a decision'}).uncheck();
+  await accept(p).click();
+  await p.waitForFunction(expected => document.querySelector('.cand.is-current')?.innerText === expected,successor);
+  const other = await ctx.newPage();
+  await open(s,other,'#/');
+  const replacement = await login(s,emailB);
+  await storage(other,replacement);
+  await head(p,'Datasets').waitFor();
+  assert.equal(await p.evaluate(() => liveReviewUrls.size),0);
+  await p.goto(s.base+'/'+project.review);
+  await ready();
+  assert.equal(streams.at(-1).headers().authorization,'Bearer '+replacement);
+  console.log('PASS cache reuse, canceled fetch, eviction, expiry, draft recovery, filtered successor and fresh account media');
+}
+
 async function tabDrafts(s,ctx,p,project) {
   await clock(p);
   await review(s,p,project,await login(s));
@@ -295,19 +369,37 @@ async function tabDrafts(s,ctx,p,project) {
   const other=await ctx.newPage();
   await open(s,other,'#/users');
   await head(other,'Users').waitFor();
+  await p.getByLabel('Video timeline legend').waitFor();
+  await other.getByText(/Dataset membership is managed through the dataset API/).waitFor();
+  const replacementToken = await login(s);
+  const verified = p.waitForResponse(r => r.url() === url && r.request().headers().authorization === 'Bearer ' + replacementToken);
+  await storage(other,replacementToken);
+  await verified;
+  await waitNote(p,'Same-user unsent tab draft');
+  assert.equal(new URL(p.url()).hash, project.review);
+  // The writer tab receives no storage event for its own synthetic token change.
+  await other.reload();
+  await head(other,'Users').waitFor();
   const logout=p.waitForFunction(key=>localStorage.getItem(key)===null,'vlm-annotate.api-token');
   await signOut(other).click();
   await logout;
   await signIn(other).waitFor();
   await uiLogin(other);
+  await head(p,'Datasets').waitFor();
+  assert.equal(new URL(p.url()).hash,'#/');
+  await p.goto(s.base + '/' + project.review);
   await waitNote(p,'');
   assert.equal(await note(p).inputValue(),'');
   await note(p).fill('Private to first identity');
   await storage(other,await login(s,emailB));
   await p.getByText('Synthetic Annotator',{exact:true}).waitFor();
+  await head(p,'Datasets').waitFor();
+  await p.goto(s.base + '/' + project.review);
   await waitNote(p,'');
   await storage(other,await login(s));
   await p.getByText('Synthetic Administrator',{exact:true}).waitFor();
+  await head(p,'Datasets').waitFor();
+  await p.goto(s.base + '/' + project.review);
   await waitNote(p,'');
   console.log('PASS draft recovered after 503; cross-tab logout and account replacement discarded prior drafts');
 }
@@ -346,6 +438,7 @@ async function pendingUpload(s, p, project) {
   try {
     await p.locator('input[type=file]').setInputFiles(project.mp4);
     await within(paused.started);
+    assert.ok(await p.getByRole('button',{name:'New search'}).isDisabled());
     await p.route('**/auth/me',r=>r.fulfill({status:503,json:{}}),{times:1});
     await advance(p);
     await unavailable(p).waitFor();
@@ -366,6 +459,7 @@ async function datasetLifecycle(s, p, fixture) {
   await p.getByLabel('Name', {exact:true}).fill(title);
   await p.getByRole('button', {name:'Create dataset'}).click();
   await head(p,title).waitFor();
+  await p.getByText(/MP4 files only.*Tested profile/).waitFor();
   const datasetId = Number(p.url().split('/').pop());
   const base = '/datasets/' + datasetId;
   await s.call('get', base, 404, {headers:auth(await login(s,emailB))});
@@ -411,10 +505,25 @@ async function datasetLifecycle(s, p, fixture) {
   assert.equal(await p.locator('tbody tr').count(),2);
   await p.getByRole('button',{name:'Cancel search'}).click();
   await p.getByText('Canceled',{exact:true}).first().waitFor();
+  await p.getByText('Search canceled',{exact:true}).waitFor();
+  await p.getByText('2 canceled',{exact:true}).waitFor();
+  assert.equal(await p.getByRole('button',{name:'Retry failed videos'}).count(),0);
+  await p.goto(s.base + '/#/workspace' + base);
+  await p.getByText('2 did not complete',{exact:true}).waitFor();
+  await p.route(s.base+s.api('/searches/'+result.id),async route => {
+    const response = await route.fetch();
+    const detail = await response.json();
+    detail.videos.forEach(row => { row.job_id = null; });
+    detail.videos[1].error_message = null;
+    await route.fulfill({ json: detail });
+  },{times:1});
+  await p.goto(s.base + '/#/workspace' + base + '/searches/' + result.id);
+  await p.getByText('1 canceled · 1 did not complete',{exact:true}).waitFor();
   // Deterministic failed worker attempt beside a canceled row. Native retry only replaces failed jobs.
   const failed = result.videos[0].job_id;
   await dbEdit(s, "UPDATE processing_jobs SET status='failed', error_message='Synthetic worker failure' WHERE id=? AND status='canceled'",String(failed));
   await p.reload();
+  await p.getByText('1 canceled · 1 failed · Synthetic worker failure',{exact:true}).waitFor();
   const retried = p.waitForResponse(r => r.url().endsWith('/retry'));
   await p.getByRole('button',{name:'Retry failed videos'}).click();
   const updated = await (await retried).json();
@@ -423,14 +532,45 @@ async function datasetLifecycle(s, p, fixture) {
   assert.equal(updated.videos[1].job_id,result.videos[1].job_id);
   await s.worker();
   await p.getByText('Partial results',{exact:true}).waitFor();
+  await p.getByText(/1 canceled\. Results from completed videos/).waitFor();
   await p.getByRole('link',{name:'Review candidates'}).click();
   await showReview(p);
   await p.waitForFunction(() => document.querySelector('video')?.readyState >= 1);
   assert.match(await p.locator('video').getAttribute('src'), /^blob:/);
   await p.waitForFunction(() => Math.abs(document.querySelector('video').currentTime - Number(document.querySelector('#bound-start').value)) < 0.1);
-  await p.getByRole('button',{name:'Clip',exact:true}).click();
+  const legend = p.getByRole('list',{name:'Video timeline legend'});
+  const themeToggle = p.getByRole('button',{name:/Switch to .* theme/});
+  for (let theme = 0; theme < 2; theme++) {
+    for (const label of ['Selected','Accepted','Rejected','Unreviewed','Playback position']) {
+      assert.ok(await legend.getByText(label,{exact:true}).isVisible());
+    }
+    assert.ok(await p.getByLabel('Bounds legend').getByText(/Model proposal/).isVisible());
+    await themeToggle.click();
+  }
+  const previewButton = p.getByRole('button',{name:'Proposal preview',exact:true});
+  await previewButton.click();
   await p.waitForFunction(() => document.querySelector('video')?.readyState >= 1);
   assert.match(await p.locator('video').getAttribute('src'), /^blob:/);
+  const preview = await p.getByText(/ · Stored preview /).innerText();
+  const currentStart = Number(await field(p,'start').inputValue());
+  const candidates = await s.json('get','/searches/'+result.id+'/candidates',200,{headers:admin});
+  const selected = candidates.find(row => row.start_seconds === currentStart);
+  await p.waitForFunction(offset => {
+    const clock = document.querySelector('.player__meta .tabular').textContent.split(':').map(Number);
+    const seconds = clock.reduce((s, part) => s * 60 + part, 0);
+    return Math.abs(seconds - (offset + document.querySelector('video').currentTime)) < .05;
+  },selected.preview_start_seconds);
+  const start = selected.preview_start_seconds >= 1 ? 0 : 11;
+  assert.ok(start + 1 <= selected.preview_start_seconds || start >= selected.preview_end_seconds);
+  await p.getByRole('checkbox',{name:'Go to the next unreviewed after a decision'}).uncheck();
+  await field(p,'start').fill(String(start));
+  await field(p,'end').fill(String(start + 1));
+  await accept(p).click();
+  await p.getByText(/Saved annotation · /).waitFor();
+  assert.equal(await p.getByText(/ · Stored preview /).innerText(),preview);
+  await p.getByRole('button',{name:'Full video',exact:true}).click();
+  await p.waitForFunction(t => Math.abs(document.querySelector('video').currentTime - t) < .1 &&
+    document.querySelector('video').readyState >= 1,start);
   const all = await s.json('post',base+'/searches',202,{headers:admin,data:{prompt:'Both sources',adapter_name:'mock'}});
   await s.worker();
   await p.goto(s.base + '/#/workspace' + base + '/searches/' + all.id + '/review');
@@ -447,6 +587,17 @@ async function datasetLifecycle(s, p, fixture) {
   await p.goto(s.base + '/#/workspace/datasets/' + fixture.id);
   await p.getByRole('alert').waitFor();
   assert.equal(await p.locator('input[type=file]').count(),0);
+  await p.goto(s.base + '/#/workspace' + base);
+  await head(p,title).waitFor();
+  await signOut(p).click();
+  await signIn(p).waitFor();
+  const privateReads = [];
+  p.on('request',req => { if (new URL(req.url()).pathname === s.api(base)) privateReads.push(req.url()); });
+  await uiLogin(p,emailB);
+  await head(p,'Datasets').waitFor();
+  await p.getByRole('link',{name:new RegExp(fixture.name)}).first().waitFor();
+  assert.equal(new URL(p.url()).hash,'#/');
+  assert.deepEqual(privateReads,[]);
   console.log('PASS dataset administrator membership, two uploads, native search history, cancel/retry, protected source/clip and deletion');
 }
 
@@ -481,6 +632,17 @@ async function annotatorAccess(s,p,fixture) {
           await s.call('post','/auth/accept-invitation',201,{data:{token:invite.token,password:secret,full_name:'Native Manager'}});
         }
         return require('./webdriver.cjs')(s, project, email, secret, token => expire(s, token), management, {adminEmail:emailA, failJob:id => dbEdit(s, "UPDATE processing_jobs SET status='failed', error_message='Synthetic worker failure' WHERE id=? AND status='canceled'", String(id))});
+      }
+      if (process.argv.includes('--review-ux')) {
+        const exportFixture = await makeFixtures(s);
+        await context(s, (_,p)=>checkTimestamp(s,p,exportFixture));
+        console.log('PASS authenticated dataset export ZIP and timestamp recovery');
+        await context(s, (ctx,p)=>reviewCache(s,ctx,p,project));
+        await context(s, (ctx,p)=>tabDrafts(s,ctx,p,project));
+        await context(s, (_,p)=>pendingUpload(s,p,project));
+        console.log('PASS new search blocked during upload and pending upload canceled on session interruption');
+        await context(s, (_,p)=>datasetLifecycle(s,p,project));
+        return;
       }
       if (process.argv.includes('--beta')) {
         const { runBeta } = require('./beta.cjs');
