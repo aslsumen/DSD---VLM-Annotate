@@ -8,15 +8,7 @@ export function prepareSearch(datasetId: number, input: SearchInput) {
 
 export async function loadHistory(datasetId: number, signal: AbortSignal) {
   const searches = await api.listSearches(datasetId, signal);
-  return Promise.all(searches.map(async search => {
-    const candidates = await api.searchCandidates(search.id, signal);
-    return {
-      search,
-      total: candidates.length,
-      reviewed: candidates.filter(candidate => candidate.annotation !== null).length,
-      capped: candidates.length === 1000,
-    };
-  }));
+  return searches.map(search => ({ search, total: search.candidates_total, reviewed: search.reviewed_total }));
 }
 
 export async function loadSearch(datasetId: number, searchId: number, signal: AbortSignal) {

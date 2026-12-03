@@ -42,17 +42,16 @@ interface UploadState {
   fraction: number;
 }
 
-function SearchRow({ search, total, reviewed, capped }: Awaited<ReturnType<typeof loadHistory>>[number]) {
-  const progress = search.total_videos ? search.done_videos / search.total_videos : 0;
+function SearchRow({ search, total, reviewed }: Awaited<ReturnType<typeof loadHistory>>[number]) {
   return (
     <div className="search-row">
       <a className="search-row__main" href={`#/workspace/datasets/${search.dataset_id}/searches/${search.id}`}>
         <span className="search-row__title">{search.title || search.prompt}</span>
         <span className="search-row__prompt">“{search.prompt}”</span>
       </a>
-      <div className="search-row__status"><SearchChip status={search.status} progress={progress} /></div>
+      <div className="search-row__status"><SearchChip status={search.status} progress={search.progress} /></div>
       <div className="search-row__meta tabular">
-        {total > 0 && <span>{reviewed} / {total} {capped ? "loaded candidates reviewed" : "reviewed"}</span>}
+        {total > 0 && <span>{reviewed} / {total} reviewed</span>}
         {search.done_videos} of {search.total_videos} videos processed
         {search.failed_videos > 0 && <span>{search.failed_videos} failed</span>}
       </div>
@@ -164,8 +163,14 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={readyVideos.length === 0}
-                title={readyVideos.length === 0 ? "Upload at least one video first" : undefined}
+                disabled={readyVideos.length === 0 || upload !== null}
+                title={
+                  readyVideos.length === 0
+                    ? "Upload at least one video first"
+                    : upload !== null
+                      ? "Wait for the upload to finish"
+                      : undefined
+                }
                 onClick={() => navigate(`/workspace/datasets/${datasetId}/searches/new`)}
               >
                 <Icon name="search" />

@@ -101,6 +101,9 @@ export function NewSearchPage({ datasetId }: { datasetId: number }) {
           updates by itself when the video is ready.
         </Notice>
       ) : null}
+      {ready.length > 0 && ready.length < videos.length ? (
+        <Notice>Videos that are not ready yet are not included in this search.</Notice>
+      ) : null}
       <Frame className="form-frame">
         <form
           className="stack"

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api";
-import { loadSearch, prepareSearch } from "./operations";
+import { loadHistory, loadSearch, prepareSearch } from "./operations";
 
 const input = { prompt: "A person waves.", adapter_name: "mock" };
 
@@ -41,6 +41,15 @@ describe("native searches", () => {
     vi.stubGlobal("fetch", fetch);
     await expect(loadSearch(1, 8, new AbortController().signal)).rejects.toMatchObject({ status: 404 });
     expect(fetch.mock.calls.map(([url]) => url)).not.toContainEqual(expect.stringContaining("/candidates"));
+  });
+
+  it("derives history counts from the search list without fetching candidates", async () => {
+    const fetch = vi.fn().mockResolvedValue(Response.json([{ id: 8, candidates_total: 2000, reviewed_total: 3 }]));
+    vi.stubGlobal("fetch", fetch);
+    const [row] = await loadHistory(4, new AbortController().signal);
+    expect(row).toMatchObject({ total: 2000, reviewed: 3 });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0][0]).toBe("/api/v1/datasets/4/searches?limit=500&offset=0");
   });
 
   it("reads the next history page when the first reaches the contract limit", async () => {
