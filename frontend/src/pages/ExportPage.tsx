@@ -18,8 +18,6 @@ const EXPORT_LABEL: Record<DatasetExport["status"], string> = {
   failed: "Failed",
 };
 
-const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms));
-
 export function ExportPage({ initialDatasetId }: { initialDatasetId: number | null }) {
   const datasets = useApiData((signal) => api.listDatasets(signal), []);
   const [datasetId, setDatasetId] = useState<number | null>(initialDatasetId);
@@ -51,14 +49,8 @@ export function ExportPage({ initialDatasetId }: { initialDatasetId: number | nu
     setBusy(true);
     setError(null);
     try {
-      const created = await api.createExport(datasetId, includeUnreviewed);
-      reload();
-      // Follow the worker job until it settles, then refresh the list with the final state.
-      let job = created.job;
-      while (mounted.current && (job.status === "queued" || job.status === "running")) {
-        await sleep(1500);
-        job = await api.getJob(job.id);
-      }
+      // The list polls while an export is queued or running, so no job loop is needed here.
+      await api.createExport(datasetId, includeUnreviewed);
     } catch (failure) {
       setError(toApiError(failure));
     } finally {
@@ -112,7 +104,10 @@ export function ExportPage({ initialDatasetId }: { initialDatasetId: number | nu
                       role="radio"
                       aria-checked={datasetId === dataset.id}
                       className={datasetId === dataset.id ? "radio-item is-on" : "radio-item"}
-                      onClick={() => setDatasetId(dataset.id)}
+                      onClick={() => {
+                        setDatasetId(dataset.id);
+                        setError(null);
+                      }}
                     >
                       <span className="radio-item__dot" />
                       <span className="radio-item__label">{dataset.name}</span>
@@ -132,11 +127,11 @@ export function ExportPage({ initialDatasetId }: { initialDatasetId: number | nu
                 <button
                   type="button"
                   className="btn btn-primary btn-lg"
-                  disabled={busy || !datasetId}
+                  disabled={busy || building || !datasetId}
                   onClick={() => void create()}
                 >
                   <Icon name="export" />
-                  {busy ? "Building…" : "Create export"}
+                  {busy || building ? "Building…" : "Create export"}
                 </button>
               </div>
             </div>

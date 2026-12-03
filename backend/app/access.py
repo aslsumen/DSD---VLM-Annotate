@@ -45,6 +45,7 @@ from .models import (
     Dataset,
     DatasetExport,
     DatasetMembership,
+    JobKind,
     ProcessingJob,
     Search,
     SearchVideo,
@@ -235,6 +236,8 @@ def enforce_job_access(
         if principal.role == UserRole.administrator:
             return
         raise ApiError(404, "JOB_NOT_FOUND", f"job {job.id} does not exist")
+    if job.kind == JobKind.dataset_export:
+        allowed_roles = DATASET_WRITE_ROLES  # same roles as the export itself
     _require_membership_then_roles(
         session,
         principal,
@@ -310,6 +313,8 @@ def filter_visible_jobs(
         if dataset is None:
             if job.project_id is not None:
                 visible.append(job)
+            continue
+        if job.kind == JobKind.dataset_export and principal.role not in DATASET_WRITE_ROLES:
             continue
         if is_dataset_member(session, dataset.id, user_id):
             visible.append(job)

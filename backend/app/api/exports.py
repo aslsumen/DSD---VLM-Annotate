@@ -20,7 +20,7 @@ from ..deps import (
     storage_dep,
 )
 from ..errors import ApiError
-from ..models import DatasetExport, JobStatus, ProcessingJob, UserRole
+from ..models import DatasetExport, ExportStatus, JobStatus, ProcessingJob, UserRole
 from ..schemas import ExportCreate, ExportCreated, ExportOut, JobOut
 from ..services.pipeline import enqueue_export_job
 from ..services.storage import LocalStorage
@@ -94,6 +94,21 @@ def create_dataset_export(
 ) -> ExportCreated:
     dataset = _get_dataset_or_404(session, dataset_id)
     _require_access(session, principal, dataset)
+    # A repeated click or a second tab joins the export already being built.
+    pending = session.scalar(
+        select(DatasetExport).where(
+            DatasetExport.dataset_id == dataset_id,
+            DatasetExport.include_unreviewed == payload.include_unreviewed,
+            DatasetExport.status.in_((ExportStatus.queued, ExportStatus.running)),
+        )
+    )
+    pending_job = pending and session.scalar(
+        select(ProcessingJob).where(ProcessingJob.export_id == pending.id)
+    )
+    if pending_job is not None:
+        return ExportCreated(
+            export=_export_out(pending, storage), job=JobOut.model_validate(pending_job)
+        )
     export, job = enqueue_export_job(
         session,
         dataset=dataset,

@@ -208,7 +208,27 @@ def test_dataset_export_access_control(auth_client) -> None:
         job_id = job.id
     assert client.get(f"/api/v1/jobs/{job_id}", headers=dadmin).status_code == 200
     assert client.get(f"/api/v1/jobs/{job_id}", headers=outsider).status_code == 404
+    # Annotators cannot use the export, so they do not see its job either.
+    assert client.get(f"/api/v1/jobs/{job_id}", headers=annotator).status_code == 403
+    listed_jobs = client.get("/api/v1/jobs", headers=annotator).json()
+    assert job_id not in [j["id"] for j in listed_jobs]
+    assert job_id in [j["id"] for j in client.get("/api/v1/jobs", headers=dadmin).json()]
 
     assert client.delete(f"/api/v1/exports/{export_id}", headers=dadmin).status_code == 204
     with db.SessionLocal() as session:
         assert session.scalar(select(DatasetExport).where(DatasetExport.id == export_id)) is None
+
+
+def test_repeated_create_joins_the_pending_export(client, worker) -> None:
+    dataset, _, _ = _search_with_candidates(client, worker)
+    url = f"/api/v1/datasets/{dataset['id']}/exports"
+    first = client.post(url, json={"include_unreviewed": True}).json()
+    again = client.post(url, json={"include_unreviewed": True}).json()
+    assert again["export"]["id"] == first["export"]["id"]
+    assert again["job"]["id"] == first["job"]["id"]
+    # A different snapshot kind is a different export.
+    other = client.post(url, json={"include_unreviewed": False})
+    assert other.status_code == 409  # nothing reviewed yet
+    assert worker.run_once() is True
+    after = client.post(url, json={"include_unreviewed": True}).json()
+    assert after["export"]["id"] != first["export"]["id"]
