@@ -555,12 +555,14 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
               <div className="player">
                 <div className="player__bar">
                   <span className="small">
-                    {selectedVideo.original_filename} · {view === "full" ? "full video" : "clip"}
+                    {selectedVideo.original_filename} · {view === "full" ? "Full video" :
+                      `Stored preview ${formatTimestamp(selected.preview_start_seconds)}–${formatTimestamp(selected.preview_end_seconds)}`}
                   </span>
                   <div className="seg-mini" role="group" aria-label="Player view">
                     <button
                       type="button"
                       className={view === "full" ? "is-on" : ""}
+                      aria-pressed={view === "full"}
                       onClick={() => setView("full")}
                     >
                       Full video
@@ -568,11 +570,12 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                     <button
                       type="button"
                       className={view === "clip" ? "is-on" : ""}
+                      aria-pressed={view === "clip"}
                       disabled={selected.clip_status !== "ready"}
-                      title={selected.clip_status !== "ready" ? `Clip ${selected.clip_status}` : undefined}
+                      title={selected.clip_status !== "ready" ? `Preview ${selected.clip_status}` : undefined}
                       onClick={() => setView("clip")}
                     >
-                      Clip
+                      Proposal preview
                     </button>
                   </div>
                 </div>
@@ -586,6 +589,10 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                   controls
                   preload="metadata"
                   loop={view === "clip"}
+                  onLoadedMetadata={(event) => {
+                    setCurrentTime(event.currentTarget.currentTime);
+                    setPaused(event.currentTarget.paused);
+                  }}
                   onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
                   onSeeked={(event) => setCurrentTime(event.currentTarget.currentTime)}
                   onPlay={() => setPaused(false)}
@@ -628,24 +635,30 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                   ) : null}
                 </div>
 
+                <ul className="timeline-legend small" role="list" aria-label="Video timeline legend">
+                  <li><i className="tl-block is-current" />Selected</li>
+                  <li><i className="tl-block" />Unreviewed</li>
+                  <li><i className="tl-block tl-block--accepted" />Accepted</li>
+                  <li><i className="tl-block tl-block--rejected" />Rejected</li>
+                  {view === "full" && <li><i className="tl-head" />Playback position</li>}
+                </ul>
                 <div className="row-between small muted">
                   <span>{readOnly ? "Start and end" : "Adjust start and end — drag the handles"}</span>
-                  {adjusted ? (
-                    <span className="row">
-                      Adjusted from {formatClock(selected.start_seconds)}–{formatClock(selected.end_seconds)}
-                      {!readOnly ? (
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          disabled={editingDisabled}
-                          onClick={() => editDraft({ startText: String(selected.start_seconds), endText: String(selected.end_seconds) })}
-                        >
-                          Reset
-                        </button>
-                      ) : null}
-                    </span>
-                  ) : null}
+                  {adjusted && !readOnly && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      disabled={editingDisabled}
+                      onClick={() => editDraft({ startText: String(selected.start_seconds), endText: String(selected.end_seconds) })}
+                    >
+                      Reset
+                    </button>
+                  )}
                 </div>
+                <ul className="timeline-legend small" role="list" aria-label="Bounds legend">
+                  <li><i className="track__orig" />Model proposal · {formatTimestamp(selected.start_seconds)}–{formatTimestamp(selected.end_seconds)}</li>
+                  <li><i className="track__sel" />{adjusted ? "Edited annotation bounds" : "Annotation bounds"}</li>
+                </ul>
                 <div
                   ref={trackRef}
                   className={readOnly ? "track is-readonly" : "track"}
@@ -718,6 +731,8 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                           id={`bound-${which}`}
                           className="input tabular"
                           inputMode="decimal"
+                          aria-invalid={Boolean(inputError)}
+                          aria-describedby={inputError ? "review-interval-error" : undefined}
                           disabled={editingDisabled}
                           value={which === "start" ? startText : endText}
                           onChange={(event) => {
@@ -731,8 +746,6 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                         <button
                           type="button"
                           className="btn btn-secondary btn-icon"
-                          aria-invalid={Boolean(inputError)}
-                          aria-describedby={inputError ? "review-interval-error" : undefined}
                           disabled={editingDisabled}
                           aria-label={`${which} plus half a second`}
                           onClick={() =>
