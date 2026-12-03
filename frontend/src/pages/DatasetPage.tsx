@@ -204,7 +204,7 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
               <Icon name="upload" size={22} className="accent" />
               <div className="dropzone__text">
                 <div className="strong">Drop video files here</div>
-                <div className="muted small">MP4 only · up to 5 minutes per video · HD 720p or 1080p</div>
+                <div className="muted small">MP4 files only. Tested profile: up to 5 minutes at 720p or 1080p.</div>
               </div>
               <button
                 type="button"
