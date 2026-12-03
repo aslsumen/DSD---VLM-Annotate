@@ -67,9 +67,25 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
   const videoName = new Map(videos.map((video) => [video.id, video.original_filename]));
   const counts = countReview(candidates);
   const summary = summarizeSearch(jobs);
-  const status = search.status;
-  const finished = status === "done" || status === "partial";
   const jobsById = new Map(jobs.map(job => [job.id, job]));
+  const rows = search.videos.map(row => {
+    const job = row.job_id === null ? undefined : jobsById.get(row.job_id);
+    // A canceled job is mirrored as a failed SearchVideo with this explicit reason.
+    const outcome = job?.status ?? (row.status !== "failed" ? row.status :
+      row.error_message === "Job canceled" ? "canceled" : "incomplete");
+    return { row, job, outcome } as const;
+  });
+  const canceled = rows.filter(({ outcome }) => outcome === "canceled").length;
+  const failed = rows.filter(({ outcome }) => outcome === "failed").length;
+  const unknown = rows.filter(({ outcome }) => outcome === "incomplete").length;
+  const failureMessage = jobs.find(job => job.status === "failed" && job.error_message)?.error_message;
+  const outcomeText = [
+    canceled && `${canceled} canceled`, failed && `${failed} failed`, unknown && `${unknown} did not complete`,
+  ].filter(Boolean).join(" · ");
+  const status = search.status !== "failed" ? search.status :
+    canceled > 0 && canceled === rows.length ? "canceled" : failed > 0 && failed === rows.length ? "failed" : "incomplete";
+  const finished = status === "done" || status === "partial";
+  const terminal = !active;
   const retryable = search.videos.some(row => row.status === "failed" &&
     (row.job_id === null || jobsById.get(row.job_id)?.status === "failed"));
 
@@ -81,9 +97,10 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
       state: status === "queued" ? "todo" : status === "running" ? "current" : "done",
     },
     {
-      label: finished ? "Done" : status === "failed" ? "Failed" : "Done",
-      sub: finished || status === "failed" ? `${counts.all} candidates` : "—",
-      state: finished ? "done" : status === "failed" ? "failed" : "todo",
+      label: status === "partial" ? "Partial results ready" : status === "canceled" ? "Canceled" :
+        status === "incomplete" ? "Did not complete" : status === "failed" ? "Failed" : "Done",
+      sub: terminal ? `${counts.all} candidates` : "—",
+      state: finished ? "done" : status === "failed" ? "failed" : terminal ? "stopped" : "todo",
     },
   ];
 
@@ -107,7 +124,7 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
       <div className="steps">
         {steps.map((step, index) => (
           <div key={step.label + index} className={`step step--${step.state}`}>
-            <span className="step__mark">{step.state === "done" ? "✓" : step.state === "failed" ? "!" : index + 1}</span>
+            <span className="step__mark">{step.state === "done" ? "✓" : step.state === "failed" ? "!" : step.state === "stopped" ? "–" : index + 1}</span>
             <span className="step__text">
               <span className="strong">{step.label}</span>
               <span className="muted small">{step.sub}</span>
@@ -144,8 +161,7 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
               {search.done_videos} of {search.total_videos} videos processed
             </div>
             <p className="muted small">
-              You can leave this page. Processing continues in the background and the search will show as Done in
-              the dataset.
+              You can leave this page. Processing continues in the background.
             </p>
           </>
         ) : null}
@@ -160,8 +176,7 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
             </p>
             {status === "partial" ? (
               <Notice tone="warning" title="Partial results">
-                {search.failed_videos} {search.failed_videos === 1 ? "video" : "videos"} could not be processed. Results
-                for the other videos are ready.
+                {outcomeText && `${outcomeText}. `}Results from completed videos are ready.
               </Notice>
             ) : null}
             <div className="row">
@@ -178,7 +193,7 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
           <>
             <h3>No candidates found</h3>
             <p className="muted">
-              The processed videos returned no candidates. {search.failed_videos > 0 && `${search.failed_videos} video(s) failed to finish.`}
+              The processed videos returned no candidates. {outcomeText}
             </p>
             {session.canManage ? (
               <a className="btn btn-secondary align-start" href={`#/workspace/datasets/${datasetId}/searches/new`}>
@@ -187,13 +202,14 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
             ) : null}
           </>
         ) : null}
-        {status === "failed" ? (
-          <>
-            <Notice tone="danger" title="The search failed">
-              {search.error_message ?? search.videos.find(row => row.error_message)?.error_message ?? "Every video job failed."}
-            </Notice>
-          </>
-        ) : null}
+        {(status === "failed" || status === "canceled" || status === "incomplete") && (
+          <Notice tone={status === "failed" ? "danger" : "warning"} title={
+            status === "failed" ? "The search failed" : status === "canceled" ? "Search canceled" : "Search did not complete"
+          }>
+            {outcomeText || "See individual video statuses below."}
+            {failureMessage && ` · ${failureMessage}`}
+          </Notice>
+        )}
       </Frame>
 
       {summary.adapters.includes("mock") ? (
@@ -216,14 +232,13 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
               </tr>
             </thead>
             <tbody>
-              {search.videos.map(row => {
-                const job = row.job_id === null ? undefined : jobsById.get(row.job_id);
-                const label = job ? JOB_LABEL[job.status] : row.status;
+              {rows.map(({ row, job, outcome }) => {
+                const label = outcome === "done" ? "Done" : outcome === "incomplete" ? "Did not complete" : JOB_LABEL[outcome];
                 return (
                   <tr key={row.id}>
                     <td className="truncate">{videoName.get(row.video_id) ?? `Video ${row.video_id}`}</td>
                     <td>
-                      <span className={`chip chip--job-${job?.status ?? row.status}`} title={row.error_message ?? undefined}>{label}</span>
+                      <span className={`chip chip--job-${outcome}`} title={job ? job.error_message ?? undefined : row.error_message ?? undefined}>{label}</span>
                       {job?.error_code && <div className="muted small">{job.error_code}</div>}
                     </td>
                     <td className="tabular">

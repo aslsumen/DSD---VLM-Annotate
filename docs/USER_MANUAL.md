@@ -3,10 +3,10 @@
 ## Dataset and search workspace (Sprint 4)
 
 1. Sign in. Administrators can open all datasets. Other users see assigned datasets.
-2. As an Administrator or Dataset Administrator, choose **New dataset**, enter its name, then use **Choose files** to upload MP4 videos. Open **New search** when at least one video is ready.
+2. As an Administrator or Dataset Administrator, choose **New dataset**, enter its name, then use **Choose files** to upload MP4 videos. The tested profile covers videos up to five minutes at 720p or 1080p. Open **New search** when at least one video is ready.
 3. Enter a prompt, select the model and choose **Run search**. A single search covers every ready video. Open a search from the dataset history to check its progress. Managers can cancel active work or retry failed videos. Canceled jobs cannot be retried on this server.
-4. Choose **Review candidates**. Select a row to open the source video at the proposed start. Adjust the timestamps and optionally enter a note, then accept or reject. Signed-in playback buffers the protected file first. The review page shows at most 1,000 candidates per search.
-5. The workspace keeps a saved decision read-only. Server-enforced finality and cross-search reviewer ownership are pending. Dataset export is also pending. Managers can delete individual videos, including their reviews.
+4. Choose **Review candidates**. Select a row to seek the full source to the annotation start. **Proposal preview** plays the stored preview interval. The timeline legend identifies candidate states and the model and annotation bounds. Edit the bounds and optionally enter a note. Both verdicts and their keyboard shortcuts become available when the interval is valid and the candidate is editable. Signed-in playback buffers the protected file first. Review shows up to 1,000 candidates per search.
+5. The workspace keeps a saved decision read-only. Server-enforced finality and cross-search reviewer ownership are pending. Administrators and dataset administrators can create and download dataset exports from Export. Managers can delete individual videos, including their reviews.
 
 Account recovery, keyboard shortcuts and the current route table are in the [frontend guide](../frontend/README.md).
 

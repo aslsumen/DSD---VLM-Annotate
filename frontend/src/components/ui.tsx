@@ -222,6 +222,8 @@ const SEARCH_LABEL: Record<SearchStatus, string> = {
   done: "Done",
   partial: "Partial",
   failed: "Failed",
+  canceled: "Canceled",
+  incomplete: "Did not complete",
   empty: "No videos",
 };
 

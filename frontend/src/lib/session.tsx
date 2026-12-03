@@ -7,6 +7,7 @@ import {
   toApiError, watchSessionUnauthorized, type ApiError,
 } from "./api";
 import { canManage } from "./search";
+import { resetWorkspaceRoute } from "./router";
 import { endSession, monitorSession, resolveSession, SESSION_ENDED, type SessionSnapshot } from "./sessionLifecycle";
 
 export interface ReviewDraft {
@@ -58,6 +59,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     if (generation.current !== current) {
       generation.current = current;
       reviewDrafts.current.clear();
+      draftOwner.current = null;
+      resetWorkspaceRoute();
     }
   }, []);
 
@@ -73,6 +76,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     }
     syncDrafts();
     if (allowed && draftOwner.current !== (allowed.user?.id ?? null)) {
+      if (draftOwner.current !== null) resetWorkspaceRoute();
       reviewDrafts.current.clear();
       draftOwner.current = allowed.user?.id ?? null;
     }
@@ -184,6 +188,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const revocation = logoutLifetime.current;
     const signal = begin();
     reviewDrafts.current.clear();
+    draftOwner.current = null;
+    resetWorkspaceRoute();
     const stored = getStoredToken();
     if (token && stored === token) {
       try {

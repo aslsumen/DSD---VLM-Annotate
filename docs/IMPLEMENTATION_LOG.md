@@ -1110,3 +1110,34 @@ Fetched origin and compared the remote-tracking refs. None changed. The feature 
 ### Publication preview refinement
 
 Condensed the proposed PR body and kept browser versions, reproduction commands and detailed scenarios in the QA report. The findings table and continuous integration follow-up retain the open work. Clarified that the current backend overwrites final decisions in violation of REV-3. The explicit FIREFOX_BINARY override passed the installed Firefox manager smoke on disposable fixtures. [QA report](QA_FRONTEND_DATASET_SEARCH_BETA.md) · [Firefox smoke evidence](evidence/firefox-regressions-20261203.txt)
+
+## 2026-12-03 · Local review workflow follow-up for the customer meeting
+
+The original UX build used the published PR #73 head (`fc8dc95`). The account switch clears the outgoing private route and drafts. Same-user recovery retains both. The review editor validates the input strings as they change. It labels the stored preview separately from the model and annotation bounds, and the timeline has a text legend in both themes. Search detail reports canceled and failed jobs separately where evidence exists. History uses neutral wording. Upload, Users and password-recovery guidance now describes the available workflow.
+
+The bearer destination correction belongs to the separate local PR #73 checkout. A temporary copy combined the two sets of edits for validation without a checkpoint commit. Backend source, membership APIs and export contracts have no changes in this follow-up. [QA coverage and outstanding dependencies](QA_FRONTEND_DATASET_SEARCH_BETA.md#local-frontend-follow-up-for-the-december-4-demo) · [Verification record](evidence/frontend-review-ux-20261203.txt)
+
+### Manual Safari publication checkpoint
+
+The tester passed all ten combined-build acceptance areas, including recovery of the selected candidate and draft, both protected playback modes, and six accessible candidates after partial cancellation. No new functional regressions were reported. Automated evidence comes from the earlier unit and Chromium runs. OBS-001, server review finality (#68), native export and reviewed clips (#69), membership lifecycle, account delivery/recovery, thumbnails, pagination and real-worker readiness remain open. [Manual Safari results](QA_FRONTEND_DATASET_SEARCH_BETA.md#manual-safari-acceptance-combined-build)
+
+### Local reconciliation after PR #74
+
+Both worktrees now use main at `eda4681`. Dataset history retains API counts
+and blended progress, neutral wording for ambiguous outcomes, and the upload
+guard. Review retains the two-entry media cache and visible successor selection.
+The shared search helpers keep the cancellation distinction alongside #74's
+removal of obsolete helpers. The independent security change still validates
+media destinations before fetching. All three builds passed frontend unit,
+TypeScript and production checks. The combined build passed focused Chromium
+checks. The earlier Safari acceptance remains evidence for its original build.
+[Commands, counts and coverage](evidence/frontend-review-ux-20261203.txt)
+
+### Local reconciliation after PR #75
+
+Both branches were realigned to `6cc1521`. PR #75 introduced native dataset
+export. The security branch allows its exact authenticated download route,
+and the UX harness keeps dataset ZIP coverage alongside the review regression
+suite. Corrected clip recutting and broader export acceptance remain open.
+The four manual Safari passes and non-blocking filter reset apply to
+`eda4681`. [Verification evidence](evidence/frontend-review-ux-20261203.txt)

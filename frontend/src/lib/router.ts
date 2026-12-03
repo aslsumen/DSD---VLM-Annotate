@@ -14,7 +14,7 @@
  * Old links (`#/projects/:id`, `#/projects/:id/review`) still resolve to the
  * dataset list so a coincidentally equal ID cannot open an unrelated dataset.
  */
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 
 export interface ParsedPath {
   pathname: string;
@@ -115,24 +115,23 @@ export function parseRoute(hash: string): Route {
   return notFound;
 }
 
-function currentRoute(): Route {
-  if (typeof window === "undefined") {
-    return { name: "datasets" };
-  }
-  return parseRoute(window.location.hash);
+function subscribeToHash(listener: () => void) {
+  window.addEventListener("hashchange", listener);
+  return () => window.removeEventListener("hashchange", listener);
 }
 
 /** Subscribes to hash changes and returns the parsed route. */
 export function useRoute(): Route {
-  const [route, setRoute] = useState<Route>(currentRoute);
+  const hash = useSyncExternalStore(subscribeToHash, () => window.location.hash, () => "");
+  return parseRoute(hash);
+}
 
-  useEffect(() => {
-    const onHashChange = () => setRoute(currentRoute());
-    window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
-  }, []);
-
-  return route;
+/** Reset the current history entry before mounting another user's workspace. */
+export function resetWorkspaceRoute() {
+  const route = parseRoute(window.location.hash);
+  if (["signin", "invite", "forgot", "datasets"].includes(route.name)) return;
+  window.history.replaceState(window.history.state, "", "#/");
+  window.dispatchEvent(new Event("hashchange"));
 }
 
 /** Navigates to an in-app path such as `/datasets/1/searches/2/review`. */

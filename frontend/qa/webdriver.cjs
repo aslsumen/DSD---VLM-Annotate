@@ -148,7 +148,7 @@ module.exports = async function smoke(server, fixture, email, password, expire, 
             reject(options.signal.reason);
           }, {once:true}));
         };`);
-      await clickText('Clip');
+      await clickText('Proposal preview');
       await waitFor('media.started');
       await clickText('Full');
       await waitFor("media.aborted && media.urls.length > 0 && document.querySelector('video')?.readyState >= 2");
@@ -190,7 +190,7 @@ module.exports = async function smoke(server, fixture, email, password, expire, 
       console.log('PASS cross-tab sign-out and account replacement discard prior draft');
       return;
     }
-    await clickText('Clip');
+    await clickText('Proposal preview');
     await waitFor("document.querySelector('video')?.loop && document.querySelector('video')?.readyState >= 2");
     await clickText('Accepted','[role=tab]');
     await waitFor("document.querySelectorAll('.cand-list button').length===0 && !document.querySelector('#review-note')");
