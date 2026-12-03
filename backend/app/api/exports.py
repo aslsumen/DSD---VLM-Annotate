@@ -8,17 +8,29 @@ from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..access import enforce_export_access
 from ..config import Settings
-from ..deps import get_db, get_project_or_404, settings_dep, storage_dep
+from ..deps import (
+    Principal,
+    get_db,
+    get_optional_principal,
+    get_project_or_404,
+    require_roles,
+    settings_dep,
+    storage_dep,
+)
 from ..errors import ApiError
-from ..models import DatasetExport, JobStatus, ProcessingJob
+from ..models import DatasetExport, JobStatus, ProcessingJob, UserRole
 from ..schemas import ExportCreate, ExportCreated, ExportOut, JobOut
 from ..services.pipeline import enqueue_export_job
 from ..services.storage import LocalStorage
 from ..services.storage_gc import flush_pending_deletions, record_deletions
+from .datasets import _get_dataset_or_404, _require_access
 from .files import range_file_response
 
 router = APIRouter(tags=["exports"])
+
+_dataset_exporter = require_roles(UserRole.administrator, UserRole.dataset_admin)
 
 
 def _export_out(export: DatasetExport, storage: LocalStorage) -> ExportOut:
@@ -67,27 +79,75 @@ def list_exports(
     return [_export_out(export, storage) for export in exports]
 
 
+@router.post(
+    "/datasets/{dataset_id}/exports",
+    response_model=ExportCreated,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+def create_dataset_export(
+    dataset_id: int,
+    payload: ExportCreate,
+    principal: Principal = Depends(_dataset_exporter),
+    session: Session = Depends(get_db),
+    storage: LocalStorage = Depends(storage_dep),
+    settings: Settings = Depends(settings_dep),
+) -> ExportCreated:
+    dataset = _get_dataset_or_404(session, dataset_id)
+    _require_access(session, principal, dataset)
+    export, job = enqueue_export_job(
+        session,
+        dataset=dataset,
+        include_unreviewed=payload.include_unreviewed,
+        max_attempts=settings.worker_max_attempts,
+    )
+    session.commit()
+    session.refresh(export)
+    session.refresh(job)
+    return ExportCreated(export=_export_out(export, storage), job=JobOut.model_validate(job))
+
+
+@router.get("/datasets/{dataset_id}/exports", response_model=list[ExportOut])
+def list_dataset_exports(
+    dataset_id: int,
+    principal: Principal = Depends(_dataset_exporter),
+    session: Session = Depends(get_db),
+    storage: LocalStorage = Depends(storage_dep),
+) -> list[ExportOut]:
+    dataset = _get_dataset_or_404(session, dataset_id)
+    _require_access(session, principal, dataset)
+    exports = session.scalars(
+        select(DatasetExport)
+        .where(DatasetExport.dataset_id == dataset_id)
+        .order_by(DatasetExport.id.desc())
+    )
+    return [_export_out(export, storage) for export in exports]
+
+
 @router.get("/exports/{export_id}", response_model=ExportOut)
 def get_export(
     export_id: int,
+    principal: Principal = Depends(get_optional_principal),
     session: Session = Depends(get_db),
     storage: LocalStorage = Depends(storage_dep),
 ) -> ExportOut:
     export = session.get(DatasetExport, export_id)
     if export is None:
         raise ApiError(404, "EXPORT_NOT_FOUND", f"export {export_id} does not exist")
+    enforce_export_access(session, principal, export)
     return _export_out(export, storage)
 
 
 @router.delete("/exports/{export_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_export(
     export_id: int,
+    principal: Principal = Depends(get_optional_principal),
     session: Session = Depends(get_db),
     storage: LocalStorage = Depends(storage_dep),
 ) -> Response:
     export = session.get(DatasetExport, export_id)
     if export is None:
         raise ApiError(404, "EXPORT_NOT_FOUND", f"export {export_id} does not exist")
+    enforce_export_access(session, principal, export)
     if export.status == "running":
         raise ApiError(409, "EXPORT_RUNNING", "a running export cannot be deleted")
     key = export.storage_key
@@ -107,12 +167,14 @@ def delete_export(
 def download_export(
     export_id: int,
     request: Request,
+    principal: Principal = Depends(get_optional_principal),
     session: Session = Depends(get_db),
     storage: LocalStorage = Depends(storage_dep),
 ) -> Response:
     export = session.get(DatasetExport, export_id)
     if export is None:
         raise ApiError(404, "EXPORT_NOT_FOUND", f"export {export_id} does not exist")
+    enforce_export_access(session, principal, export)
     if export.status != "ready" or not export.storage_key:
         raise ApiError(
             409,
@@ -125,7 +187,11 @@ def download_export(
         storage.path_for(export.storage_key),
         request,
         media_type="application/zip",
-        filename=f"vlm-annotate-project-{export.project_id}-{stamp}.zip",
+        filename=(
+            f"vlm-annotate-dataset-{export.dataset_id}-{stamp}.zip"
+            if export.dataset_id is not None
+            else f"vlm-annotate-project-{export.project_id}-{stamp}.zip"
+        ),
         attachment=True,
     )
 

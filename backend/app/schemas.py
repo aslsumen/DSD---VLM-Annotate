@@ -234,7 +234,8 @@ class ExportOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    project_id: int
+    project_id: int | None
+    dataset_id: int | None
     format: ExportFormat
     status: ExportStatus
     include_unreviewed: bool

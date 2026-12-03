@@ -373,10 +373,20 @@ class Annotation(Base):
 
 class DatasetExport(Base):
     __tablename__ = "dataset_exports"
+    __table_args__ = (
+        CheckConstraint(
+            "(project_id IS NULL) != (dataset_id IS NULL)",
+            name="ck_export_exactly_one_scope",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    project_id: Mapped[int] = mapped_column(
-        ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    # Exactly one scope is set: a legacy project or a dataset (all its searches).
+    project_id: Mapped[int | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    dataset_id: Mapped[int | None] = mapped_column(
+        ForeignKey("datasets.id", ondelete="CASCADE"), nullable=True, index=True
     )
     format: Mapped[ExportFormat] = mapped_column(
         _enum(ExportFormat, "export_format"), nullable=False, default=ExportFormat.zip

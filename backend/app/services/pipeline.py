@@ -33,6 +33,7 @@ from ..models import (
     Annotation,
     Candidate,
     ClipStatus,
+    Dataset,
     DatasetExport,
     ExportStatus,
     JobKind,
@@ -117,27 +118,33 @@ def enqueue_candidate_job(
 def enqueue_export_job(
     session: Session,
     *,
-    project: Project,
+    project: Project | None = None,
+    dataset: Dataset | None = None,
     include_unreviewed: bool,
     max_attempts: int,
 ) -> tuple[DatasetExport, ProcessingJob]:
+    """Queue an export of exactly one scope: a legacy ``project`` or a ``dataset``."""
+    if (project is None) == (dataset is None):
+        raise ValueError("pass exactly one of project or dataset")
+    scope = Video.dataset_id == dataset.id if dataset else Video.project_id == project.id
+    noun = "dataset" if dataset else "project"
     candidate_count = (
         session.scalar(
             select(func.count(Candidate.id))
             .join(Video, Candidate.video_id == Video.id)
-            .where(Video.project_id == project.id)
+            .where(scope)
         )
         or 0
     )
     if candidate_count == 0:
-        raise ApiError(409, "EMPTY_PROJECT", "this project has no candidates to export")
+        raise ApiError(409, f"EMPTY_{noun.upper()}", f"this {noun} has no candidates to export")
 
     reviewed_count = (
         session.scalar(
             select(func.count(Annotation.id))
             .join(Candidate, Annotation.candidate_id == Candidate.id)
             .join(Video, Candidate.video_id == Video.id)
-            .where(Video.project_id == project.id)
+            .where(scope)
         )
         or 0
     )
@@ -150,7 +157,8 @@ def enqueue_export_job(
         )
 
     export = DatasetExport(
-        project_id=project.id,
+        project_id=project.id if project else None,
+        dataset_id=dataset.id if dataset else None,
         include_unreviewed=include_unreviewed,
         status=ExportStatus.queued,
     )
@@ -159,7 +167,7 @@ def enqueue_export_job(
     job = ProcessingJob(
         kind=JobKind.dataset_export,
         status=JobStatus.queued,
-        project_id=project.id,
+        project_id=project.id if project else None,
         export_id=export.id,
         max_attempts=max_attempts,
         available_at=_now(),
@@ -671,26 +679,33 @@ def _run_export_job(
     export = session.get(DatasetExport, job.export_id) if job.export_id else None
     if export is None:
         raise ApiError(409, "JOB_PRECONDITION_FAILED", "export record no longer exists")
-    project = session.get(Project, export.project_id)
-    if project is None:
-        raise ApiError(409, "JOB_PRECONDITION_FAILED", "project no longer exists")
+    scope: Project | Dataset | None
+    if export.dataset_id is not None:
+        scope = session.get(Dataset, export.dataset_id)
+        scope_filter = Video.dataset_id == export.dataset_id
+    else:
+        scope = session.get(Project, export.project_id)
+        scope_filter = Video.project_id == export.project_id
+    if scope is None:
+        raise ApiError(409, "JOB_PRECONDITION_FAILED", "export scope no longer exists")
 
     export.status = ExportStatus.running
     _set_progress(session, job, 0.1)
 
     rows = session.execute(
-        select(Candidate, Annotation, Video, ActionDefinition, ProcessingJob)
+        select(Candidate, Annotation, Video, ActionDefinition, ProcessingJob, Search)
         .join(Video, Candidate.video_id == Video.id)
         .join(ProcessingJob, Candidate.job_id == ProcessingJob.id)
         .outerjoin(ActionDefinition, Candidate.action_id == ActionDefinition.id)
+        .outerjoin(Search, Candidate.search_id == Search.id)
         .outerjoin(Annotation, Annotation.candidate_id == Candidate.id)
-        .where(Video.project_id == project.id)
+        .where(scope_filter)
         .order_by(Video.id, Candidate.start_seconds, Candidate.rank)
     ).all()
 
     clip_keys = {candidate.id: candidate.clip_storage_key for candidate, *_ in rows}
     items: list[dict[str, Any]] = []
-    for candidate, annotation, video, action, source_job in rows:
+    for candidate, annotation, video, action, source_job, search in rows:
         if annotation is None and not export.include_unreviewed:
             continue
         corrected = None
@@ -726,6 +741,11 @@ def _run_export_job(
                         "description": action.description,
                     }
                     if action
+                    else None
+                ),
+                "search": (
+                    {"id": search.id, "title": search.title, "prompt": search.prompt}
+                    if search and export.dataset_id is not None
                     else None
                 ),
                 "job": {
@@ -764,7 +784,11 @@ def _run_export_job(
     manifest = {
         "schema_version": EXPORT_SCHEMA_VERSION,
         "exported_at": exported_at,
-        "project": {"id": project.id, "name": project.name},
+        **(
+            {"dataset": {"id": scope.id, "name": scope.name}}
+            if export.dataset_id is not None
+            else {"project": {"id": scope.id, "name": scope.name}}
+        ),
         "units": "seconds, source-video-relative, half-open [start, end)",
         "include_unreviewed": export.include_unreviewed,
         "item_count": len(items),
@@ -780,10 +804,10 @@ def _run_export_job(
             archive.writestr(
                 "openlabel.json",
                 json.dumps(
-                    _openlabel_document(project, items, exported_at), indent=2, ensure_ascii=False
+                    _openlabel_document(scope, items, exported_at), indent=2, ensure_ascii=False
                 ),
             )
-            archive.writestr("README.txt", _export_readme(project, items))
+            archive.writestr("README.txt", _export_readme(scope, items))
             for item in items:
                 clip = item["clip"]["file"]
                 if not clip:
@@ -824,16 +848,18 @@ def _labels_csv(items: list[dict[str, Any]]) -> str:
             "reviewer",
             "reviewed_at",
             "note",
+            "prompt",
         ]
     )
     for item in items:
+        action, search = item["action"] or {}, item.get("search") or {}
         writer.writerow(
             [
                 item["candidate_id"],
                 item["verdict"],
                 item["video"]["id"],
                 item["video"]["original_filename"],
-                (item["action"] or {}).get("name", ""),
+                action.get("name") or search.get("title") or search.get("prompt") or "",
                 item["final"]["start_seconds"],
                 item["final"]["end_seconds"],
                 item["proposal"]["start_seconds"],
@@ -843,6 +869,7 @@ def _labels_csv(items: list[dict[str, Any]]) -> str:
                 item["reviewer"] or "",
                 item["reviewed_at"] or "",
                 item["note"],
+                action.get("description") or search.get("prompt") or "",
             ]
         )
     return buffer.getvalue()
@@ -853,13 +880,15 @@ def _slug(text: str) -> str:
 
 
 def _openlabel_document(
-    project: Project, items: list[dict[str, Any]], exported_at: str
+    project: Project | Dataset, items: list[dict[str, Any]], exported_at: str
 ) -> dict[str, Any]:
     """OpenLABEL 1.0.0 view of the export items: one action per candidate, one stream per video."""
     streams: dict[str, Any] = {}
     actions: dict[str, Any] = {}
     for item in items:
         video, action, final = item["video"], item["action"], item["final"]
+        search = item.get("search") or {}
+        prompt = (action or {}).get("description") or search.get("prompt") or ""
         stream_key = f"video_{video['id']}"
         if stream_key not in streams:
             props: dict[str, Any] = {"video_id": video["id"]}
@@ -887,7 +916,7 @@ def _openlabel_document(
         ]
         text = [
             {"name": "stream", "val": stream_key},
-            {"name": "prompt", "val": action["description"] if action else ""},
+            {"name": "prompt", "val": prompt},
             {"name": "review_status", "val": item["verdict"]},
         ]
         if item["reviewed_at"]:  # only reviewed candidates carry an annotation
@@ -909,7 +938,7 @@ def _openlabel_document(
             {"name": "mock", "val": prov["mock"]},
         ]
         candidate_id = item["candidate_id"]
-        name = action["name"] if action else ""
+        name = (action or {}).get("name") or search.get("title") or prompt
         actions[str(candidate_id)] = {
             "name": f"{_slug(name) or 'action'}_{candidate_id}",
             "type": name,
@@ -932,10 +961,10 @@ def _openlabel_document(
     }
 
 
-def _export_readme(project: Project, items: list[dict[str, Any]]) -> str:
+def _export_readme(project: Project | Dataset, items: list[dict[str, Any]]) -> str:
     mock_items = sum(1 for item in items if item["provenance"]["mock"])
     return (
-        f"VLM Annotate dataset export — project #{project.id} {project.name}\n"
+        f"VLM Annotate dataset export — {type(project).__name__.lower()} #{project.id} {project.name}\n"
         f"schema_version={EXPORT_SCHEMA_VERSION}\n\n"
         "UNITS: all times are seconds relative to the SOURCE video, half-open [start, end).\n"
         "final.start_seconds/final.end_seconds use the human correction when present,\n"
