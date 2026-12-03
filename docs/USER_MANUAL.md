@@ -1,14 +1,18 @@
 # User Manual
 
-**Applies to:** Sprint 2 vertical slice (2026-11-05) · **UI:** desktop and mobile browser
-**API status:** updated 2026-11-26 — the dataset/search API and accounts exist behind this UI (see the vocabulary
-note below).
+## Dataset and search workspace (Sprint 4)
 
-> **Vocabulary note (2026-11-26).** Datasets and searches — a *search* being one prompt run over every video of a
-> dataset — are implemented in the API (`/api/v1/datasets…`, `/api/v1/searches/…`) with global roles and dataset
-> membership enforced. **The UI in this build still drives projects and action definitions**, so the walkthrough
-> below says "project" and "action". After the frontend cutover, read "project" as "dataset" and "action" as
-> "search prompt".
+1. Sign in. Administrators can open all datasets. Other users see assigned datasets.
+2. As an Administrator or Dataset Administrator, choose **New dataset**, enter its name, then use **Choose files** to upload MP4 videos. Open **New search** when at least one video is ready.
+3. Enter a prompt, select the model and choose **Run search**. A single search covers every ready video. Open a search from the dataset history to check its progress. Managers can cancel active work or retry failed videos. Canceled jobs cannot be retried on this server.
+4. Choose **Review candidates**. Select a row to open the source video at the proposed start. Adjust the timestamps and optionally enter a note, then accept or reject. Signed-in playback buffers the protected file first. The review page shows at most 1,000 candidates per search.
+5. The workspace keeps a saved decision read-only. Server-enforced finality and cross-search reviewer ownership are pending. Dataset export is also pending. Managers can delete individual videos, including their reviews.
+
+Account recovery, keyboard shortcuts and the current route table are in the [frontend guide](../frontend/README.md).
+
+## Archived Sprint 2 walkthrough
+
+The sections below describe the earlier project-based interface and export format. Use the instructions above for the native workspace.
 
 > **Current limitation — read before demoing.** By default, candidate intervals are produced by the **mock
 > adapter**: a deterministic generator that does *not* look at the video pixels. The UI shows a MOCK banner on
@@ -33,10 +37,6 @@ note below).
 
 If the deployment sets `VLM_API_TOKEN`, the UI asks for an API token once and remembers it in the browser's
 local storage. Without a token, the API returns `401 UNAUTHENTICATED`.
-
-> **Known limitation:** a browser cannot attach the token to `<video>` playback requests, so a
-> token-protected deployment cannot show source videos or clips (they return 401). Use a deployment without
-> `VLM_API_TOKEN` until media authentication is implemented.
 
 ## 3. Create a project
 

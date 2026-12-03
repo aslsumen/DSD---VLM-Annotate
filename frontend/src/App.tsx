@@ -98,7 +98,7 @@ function Routed() {
         page = <ReviewPage key={routeKey} datasetId={route.datasetId} searchId={route.searchId} />;
         break;
       case "export":
-        page = <ExportPage key={routeKey} initialDatasetId={route.datasetId} />;
+        page = <ExportPage key={routeKey} />;
         break;
       case "users":
         page = <UsersPage />;

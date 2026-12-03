@@ -55,7 +55,9 @@ export function useApiData<T>(
         if (controller.signal.aborted) {
           return;
         }
-        setError(toApiError(failure));
+        const error = toApiError(failure);
+        if ([401, 403, 404].includes(error.status)) setData(null);
+        setError(error);
         setLoading(false);
       },
     );

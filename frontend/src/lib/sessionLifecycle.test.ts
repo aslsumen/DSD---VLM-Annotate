@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { api, downloadExportFile, setWorkspaceSession, getStoredToken, storeToken, watchSessionUnauthorized } from "./api";
+import { api, fetchMedia, setWorkspaceSession, getStoredToken, storeToken, watchSessionUnauthorized } from "./api";
 import { endSession, monitorSession, resolveSession, SESSION_ENDED } from "./sessionLifecycle";
 
 const user = {
@@ -192,11 +192,11 @@ describe("session termination", () => {
         .mockResolvedValueOnce(reply(403, {}))
         .mockResolvedValueOnce(reply(401, { code: "INVALID_CREDENTIALS", message: "Invalid credentials" }))
         .mockResolvedValueOnce(reply(401, {}));
-      await expect(api.listProjects()).rejects.toMatchObject({ status: 403 });
+      await expect(api.listDatasets()).rejects.toMatchObject({ status: 403 });
       await expect(api.login("person@example.test", "incorrect")).rejects.toMatchObject({ code: "INVALID_CREDENTIALS" });
       expect(authorization(1)).toBeNull();
       expect(expire).not.toHaveBeenCalled();
-      await expect(api.listProjects()).rejects.toMatchObject({ status: 401 });
+      await expect(api.listDatasets()).rejects.toMatchObject({ status: 401 });
       expect(expire).toHaveBeenCalledExactlyOnceWith("current");
     } finally {
       unsubscribe();
@@ -210,7 +210,7 @@ describe("session termination", () => {
     const unsubscribe = watchSessionUnauthorized(expire);
     try {
       storeToken("previous");
-      const pending = api.listProjects();
+      const pending = api.listDatasets();
       storeToken("current");
       finish(reply(401, {}));
       await expect(pending).rejects.toMatchObject({ status: 401 });
@@ -236,7 +236,7 @@ describe("session termination", () => {
     const unsubscribe = watchSessionUnauthorized(expire);
     try {
       fetchMock.mockResolvedValueOnce(reply(401, {}));
-      await expect(downloadExportFile(1, "test.zip")).rejects.toMatchObject({ status: 401 });
+      await expect(fetchMedia("/api/v1/videos/1/stream", new AbortController().signal)).rejects.toMatchObject({ status: 401 });
       await expect(api.uploadVideo(1, new File([], "test.mp4"))).rejects.toMatchObject({ status: 401 });
       expect(expire.mock.calls).toEqual([["current"], ["current"]]);
     } finally {
@@ -309,13 +309,13 @@ describe("protected workspace requests", () => {
     setWorkspaceSession("old");
     let finish!: (response: Response) => void;
     fetchMock.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
-    const pending = api.deleteProject(1);
+    const pending = api.deleteVideo(1);
     const requestSignal = fetchMock.mock.calls[0]?.[1]?.signal;
     setWorkspaceSession(null);
     expect(requestSignal?.aborted).toBe(true);
     finish(new Response(null, { status: 204 }));
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
-    await expect(api.listProjects()).rejects.toMatchObject({ name: "AbortError" });
+    await expect(api.listDatasets()).rejects.toMatchObject({ name: "AbortError" });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -323,7 +323,7 @@ describe("protected workspace requests", () => {
     storeToken("old");
     setWorkspaceSession("old");
     storeToken("new");
-    await expect(api.listProjects()).rejects.toMatchObject({ name: "AbortError" });
+    await expect(api.listDatasets()).rejects.toMatchObject({ name: "AbortError" });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

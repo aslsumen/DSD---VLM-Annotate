@@ -25,7 +25,8 @@ import {
   Notice,
   ReviewChip,
 } from "../components/ui";
-import { api, candidateClipUrl, toApiError, videoStreamUrl, withAnnotation, type ApiError } from "../lib/api";
+import { loadSearch } from "../lib/operations";
+import { api, fetchMedia, getStoredToken, candidateClipUrl, toApiError, videoStreamUrl, withAnnotation, type ApiError } from "../lib/api";
 import { formatClock, formatScore, formatTimestamp, percent } from "../lib/format";
 import { useApiData, useStoredBoolean, useStoredString } from "../lib/hooks";
 import {
@@ -61,23 +62,6 @@ const SHORTCUTS = [
 
 const STEP = 0.5;
 
-async function load(projectId: number, actionId: number, signal: AbortSignal) {
-  const [project, actions, videos, candidates, jobs] = await Promise.all([
-    api.getProject(projectId, signal),
-    api.listActions(projectId, signal),
-    api.listVideos(projectId, signal),
-    api.projectCandidates(projectId, { actionId }, signal),
-    api.listJobs({ projectId, actionId, limit: 200 }, signal),
-  ]);
-  return {
-    project,
-    action: actions.find((item) => item.id === actionId) ?? null,
-    videos,
-    candidates,
-    adapters: summarizeSearch(jobs).adapters,
-  };
-}
-
 function isTyping(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   return (
@@ -90,7 +74,7 @@ function isTyping(target: EventTarget | null): boolean {
 
 export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchId: number }) {
   const session = useSession();
-  const data = useApiData((signal) => load(datasetId, searchId, signal), [datasetId, searchId]);
+  const data = useApiData((signal) => loadSearch(datasetId, searchId, signal), [datasetId, searchId]);
 
   const [saved, setSaved] = useState<Record<number, Candidate>>({});
   const [filter, setFilter] = useState<Filter>("all");
@@ -135,10 +119,35 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
     }
     return list;
   }, [candidates, sort]);
-  const visible = ordered.filter((candidate) => filter === "all" || reviewStatus(candidate) === filter);
-  const selected = candidates.find((candidate) => candidate.id === selectedId) ?? null;
+  const visible = useMemo(() => ordered.filter((candidate) => filter === "all" || reviewStatus(candidate) === filter), [ordered, filter]);
+  const selected = visible.find((candidate) => candidate.id === selectedId) ?? null;
   const selectedVideo = selected ? videoById.get(selected.video_id) ?? null : null;
   const duration = selectedVideo?.duration_seconds ?? (selected ? selected.preview_end_seconds : 0);
+
+  const mediaPath = selected ? (view === "full" ? videoStreamUrl(selected.video_id) : candidateClipUrl(selected.id)) : null;
+  const protectedMedia = Boolean(getStoredToken());
+  const [media, setMedia] = useState<{ path: string; url: string } | null>(null);
+  const [mediaError, setMediaError] = useState<ApiError | null>(null);
+  const [mediaAttempt, retryMedia] = useReducer((attempt: number) => attempt + 1, 0);
+  useEffect(() => {
+    setMediaError(null);
+    setMedia(null);
+    if (!mediaPath || !protectedMedia) return;
+    const controller = new AbortController();
+    let url: string | undefined;
+    fetchMedia(mediaPath, controller.signal).then(blob => {
+      if (controller.signal.aborted) return;
+      url = URL.createObjectURL(blob);
+      setMedia({ path: mediaPath, url });
+    }).catch(error => {
+      if (!controller.signal.aborted) setMediaError(toApiError(error));
+    });
+    return () => {
+      controller.abort();
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [mediaPath, protectedMedia, mediaAttempt]);
+  const mediaSrc = protectedMedia ? (media?.path === mediaPath ? media?.url : undefined) : mediaPath ?? undefined;
 
   const owner = selected ? videoReviewer(candidates, selected.video_id) : null;
   const lockedByOther = Boolean(owner && owner !== reviewer && session.user);
@@ -166,12 +175,12 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
 
   // Return to an unsubmitted edit when the same user resumes this search.
   useEffect(() => {
-    if (selectedId !== null || ordered.length === 0) return;
-    const first = ordered.find((candidate) => !candidate.annotation
+    if (selected || visible.length === 0) return;
+    const first = visible.find((candidate) => !candidate.annotation
       && drafts.has(`${datasetId}/${searchId}/${candidate.id}`))
-      ?? ordered.find((candidate) => !candidate.annotation) ?? ordered[0];
+      ?? visible.find((candidate) => !candidate.annotation) ?? visible[0];
     setSelectedId(first.id);
-  }, [ordered, selectedId, drafts, datasetId, searchId]);
+  }, [visible, selected, drafts, datasetId, searchId]);
 
   // Reset the editor when the selection changes.
   useEffect(() => {
@@ -194,7 +203,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
     else element.addEventListener("loadedmetadata", seek, { once: true });
     return () => element.removeEventListener("loadedmetadata", seek);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected?.id, selected?.video_id, view]);
+  }, [selected?.id, selected?.video_id, view, mediaSrc]);
 
   const select = useCallback((candidate: Candidate | undefined) => {
     if (candidate) setSelectedId(candidate.id);
@@ -207,8 +216,8 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   }
 
   function nextUnreviewed(fromId = selected?.id) {
-    const index = ordered.findIndex((candidate) => candidate.id === fromId);
-    const after = [...ordered.slice(index + 1), ...ordered.slice(0, Math.max(0, index))];
+    const index = visible.findIndex((candidate) => candidate.id === fromId);
+    const after = [...visible.slice(index + 1), ...visible.slice(0, Math.max(0, index))];
     const next = after.find((candidate) => !candidate.annotation && !saved[candidate.id]?.annotation);
     if (next) select(next);
   }
@@ -240,8 +249,8 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
       setSaved((current) => ({ ...current, [selected.id]: merged }));
       setLive(`Candidate ${verdict === "true_positive" ? "accepted" : "rejected"}.`);
       if (autoAdvance) {
-        const index = ordered.findIndex((candidate) => candidate.id === selected.id);
-        const after = [...ordered.slice(index + 1), ...ordered.slice(0, index)];
+        const index = visible.findIndex((candidate) => candidate.id === selected.id);
+        const after = [...visible.slice(index + 1), ...visible.slice(0, index)];
         const next = after.find((candidate) => candidate.id !== selected.id && !(saved[candidate.id] ?? candidate).annotation);
         if (next) setSelectedId((current) => current === selected.id ? next.id : current);
       }
@@ -343,7 +352,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
       </div>
     );
   }
-  if (!data.data || !data.data.action) {
+  if (!data.data) {
     return (
       <div className="page">
         {data.error ? (
@@ -355,7 +364,8 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
     );
   }
 
-  const { project, action, adapters } = data.data;
+  const { dataset, search, jobs } = data.data;
+  const adapters = summarizeSearch(jobs).adapters;
   const reviewed = counts.accepted + counts.rejected;
   const sameVideo = selected ? candidates.filter((candidate) => candidate.video_id === selected.video_id) : [];
   const adjusted =
@@ -369,12 +379,12 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
       <header className="review__header">
         <div className="review__title">
           <div className="crumbs small">
-            <a href={`#/datasets/${datasetId}`}>{project.name}</a>
+            <a href={`#/workspace/datasets/${datasetId}`}>{dataset.name}</a>
             <span>/</span>
-            <a href={`#/datasets/${datasetId}/searches/${searchId}`}>{action.name}</a>
+            <a href={`#/workspace/datasets/${datasetId}/searches/${searchId}`}>{search.title || search.prompt}</a>
           </div>
           <div className="review__prompt">
-            <span className="muted">Is this: </span>“{action.description}”
+            <span className="muted">Is this: </span>“{search.prompt}”
           </div>
         </div>
         <div className="review__progress">
@@ -402,6 +412,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
         </button>
       </header>
 
+      {candidates.length === 1000 && <Notice>Showing the first 1,000 candidates returned by the server.</Notice>}
       {adapters.includes("mock") ? (
         <div className="banner-mock" role="status">
           <strong>Mock candidates.</strong> This search used the mock model: no video pixels were analysed, so
@@ -542,11 +553,12 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                     </button>
                   </div>
                 </div>
+                {mediaError && <ErrorNotice error={mediaError} title="Could not load media" onRetry={retryMedia} />}
                 <video
                   key={view === "full" ? `v-${selected.video_id}` : `c-${selected.id}`}
                   ref={videoRef}
                   className="player__video"
-                  src={view === "full" ? videoStreamUrl(selected.video_id) : candidateClipUrl(selected.id)}
+                  src={mediaSrc}
                   controls
                   preload="metadata"
                   loop={view === "clip"}

@@ -1,12 +1,4 @@
-/**
- * Pure helpers that map the current backend onto the v1.2 concepts.
- *
- * The backend has no Search entity yet: a "search" in the interface is one
- * ActionDefinition (the prompt) plus one candidate job per video of the dataset
- * (`POST /projects/{id}/actions/{action_id}/jobs`). These helpers aggregate the
- * jobs into the four search states of the Design Description (4.4) and build the
- * client-side JSON export (Design 4.3 proposal, EXP-1).
- */
+/** Shared review and progress calculations, including the legacy project export formatter. */
 import type { ActionDefinition, Candidate, Job, Project, UserRole, Video } from "../types";
 
 export type SearchStatus = "queued" | "running" | "done" | "partial" | "failed" | "empty";

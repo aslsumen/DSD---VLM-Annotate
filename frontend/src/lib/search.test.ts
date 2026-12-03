@@ -53,6 +53,7 @@ function candidate(overrides: Partial<Candidate>): Candidate {
   return {
     id: 1,
     job_id: 1,
+    search_id: null,
     video_id: 1,
     action_id: 1,
     start_seconds: 10,

@@ -6,23 +6,17 @@
  * raised as `ApiError` carrying the server's `code`, `message` and `details`.
  */
 import type {
-  ActionDefinition,
-  ActionInput,
+  Dataset,
+  Search,
+  SearchDetail,
+  SearchInput,
   AdaptersResponse,
   Annotation,
   AnnotationInput,
   Candidate,
-  DatasetExport,
-  ExportCreated,
-  ExportInput,
   Health,
   InvitationCreated,
   Job,
-  JobInput,
-  JobStatus,
-  Project,
-  ProjectInput,
-  ProjectStats,
   User,
   UserRole,
   LoginResponse,
@@ -294,17 +288,6 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   }
 }
 
-function toQuery(params: Record<string, string | number | undefined>): string {
-  const search = new URLSearchParams();
-  for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined && value !== "") {
-      search.set(key, String(value));
-    }
-  }
-  const serialised = search.toString();
-  return serialised ? `?${serialised}` : "";
-}
-
 // --------------------------------------------------------------------------- //
 // Media URLs used directly by <video> / <a> elements
 // --------------------------------------------------------------------------- //
@@ -315,10 +298,6 @@ export function videoStreamUrl(videoId: number): string {
 
 export function candidateClipUrl(candidateId: number): string {
   return `${API_BASE}/candidates/${candidateId}/clip`;
-}
-
-export function exportDownloadUrl(exportId: number): string {
-  return `${API_BASE}/exports/${exportId}/download`;
 }
 
 // --------------------------------------------------------------------------- //
@@ -333,41 +312,41 @@ export const api = {
   listAdapters: (signal?: AbortSignal): Promise<AdaptersResponse> =>
     request<AdaptersResponse>("/adapters", { signal }),
 
-  // Projects
-  listProjects: (signal?: AbortSignal): Promise<Project[]> =>
-    request<Project[]>("/projects", { signal }),
+  listDatasets: (signal?: AbortSignal) => request<Dataset[]>("/datasets", { signal }),
 
-  getProject: (projectId: number, signal?: AbortSignal): Promise<Project> =>
-    request<Project>(`/projects/${projectId}`, { signal }),
+  getDataset: (id: number, signal?: AbortSignal) => request<Dataset>(`/datasets/${id}`, { signal }),
 
-  createProject: (input: ProjectInput): Promise<Project> =>
-    request<Project>("/projects", { method: "POST", body: input }),
+  createDataset: (name: string) => request<Dataset>("/datasets", { method: "POST", body: { name } }),
 
-  updateProject: (projectId: number, input: ProjectInput): Promise<Project> =>
-    request<Project>(`/projects/${projectId}`, { method: "PATCH", body: input }),
+  async listSearches(datasetId: number, signal?: AbortSignal): Promise<Search[]> {
+    const searches: Search[] = [];
+    const limit = 500;
+    for (let offset = 0; ; offset += limit) {
+      const page = await request<Search[]>(`/datasets/${datasetId}/searches?limit=${limit}&offset=${offset}`, { signal });
+      searches.push(...page);
+      if (page.length < limit) return searches;
+    }
+  },
 
-  deleteProject: (projectId: number): Promise<void> =>
-    request<void>(`/projects/${projectId}`, { method: "DELETE" }),
+  getSearch: async (datasetId: number, id: number, signal?: AbortSignal) => {
+    const search = await request<SearchDetail>(`/searches/${id}`, { signal });
+    if (search.dataset_id !== datasetId) throw new ApiError(404, "SEARCH_NOT_FOUND", "Search not found in this dataset.");
+    return search;
+  },
 
-  getProjectStats: (projectId: number, signal?: AbortSignal): Promise<ProjectStats> =>
-    request<ProjectStats>(`/projects/${projectId}/stats`, { signal }),
-
-  // Action definitions
-  listActions: (projectId: number, signal?: AbortSignal): Promise<ActionDefinition[]> =>
-    request<ActionDefinition[]>(`/projects/${projectId}/actions`, { signal }),
-
-  createAction: (projectId: number, input: ActionInput): Promise<ActionDefinition> =>
-    request<ActionDefinition>(`/projects/${projectId}/actions`, {
-      method: "POST",
-      body: input,
+  createSearch: (datasetId: number, input: SearchInput, key: string) =>
+    request<SearchDetail>(`/datasets/${datasetId}/searches`, {
+      method: "POST", body: input, headers: { "Idempotency-Key": key },
     }),
 
-  deleteAction: (actionId: number): Promise<void> =>
-    request<void>(`/actions/${actionId}`, { method: "DELETE" }),
+  changeSearch: (datasetId: number, id: number, operation: "cancel" | "retry") =>
+    request<SearchDetail>(`/datasets/${datasetId}/searches/${id}/${operation}`, { method: "POST" }),
 
-  // Videos
-  listVideos: (projectId: number, signal?: AbortSignal): Promise<Video[]> =>
-    request<Video[]>(`/projects/${projectId}/videos`, { signal }),
+  searchCandidates: (id: number, signal?: AbortSignal) =>
+    request<Candidate[]>(`/searches/${id}/candidates?limit=1000`, { signal }),
+
+  listVideos: (datasetId: number, signal?: AbortSignal) =>
+    request<Video[]>(`/datasets/${datasetId}/videos`, { signal }),
 
   getVideo: (videoId: number, signal?: AbortSignal): Promise<Video> =>
     request<Video>(`/videos/${videoId}`, { signal }),
@@ -377,78 +356,12 @@ export const api = {
     request<void>(`/videos/${videoId}`, { method: "DELETE" }),
 
   uploadVideo: (
-    projectId: number,
+    datasetId: number,
     file: File,
     onProgress?: (fraction: number) => void,
-  ): Promise<Video> => uploadWithProgress(projectId, file, onProgress),
+  ): Promise<Video> => uploadWithProgress(datasetId, file, onProgress),
 
-  // Jobs
-  listJobs: (
-    params: {
-      projectId?: number;
-      videoId?: number;
-      actionId?: number;
-      status?: JobStatus;
-      limit?: number;
-    },
-    signal?: AbortSignal,
-  ): Promise<Job[]> =>
-    request<Job[]>(
-      `/jobs${toQuery({
-        project_id: params.projectId,
-        video_id: params.videoId,
-        action_id: params.actionId,
-        status: params.status,
-        limit: params.limit,
-      })}`,
-      { signal },
-    ),
-
-  /** One candidate job per video for an action (a "search"): all ready videos or the listed ones. */
-  createActionJobs: (
-    projectId: number,
-    actionId: number,
-    input: { video_ids?: number[]; adapter?: string },
-    idempotencyKey: string,
-  ): Promise<Job[]> =>
-    request<Job[]>(`/projects/${projectId}/actions/${actionId}/jobs`, {
-      method: "POST",
-      body: input,
-      headers: { "Idempotency-Key": idempotencyKey },
-    }),
-
-  getJob: (jobId: number, signal?: AbortSignal): Promise<Job> =>
-    request<Job>(`/jobs/${jobId}`, { signal }),
-
-  createJob: (videoId: number, input: JobInput, idempotencyKey: string): Promise<Job> =>
-    request<Job>(`/videos/${videoId}/jobs`, {
-      method: "POST",
-      body: input,
-      headers: { "Idempotency-Key": idempotencyKey },
-    }),
-
-  retryJob: (jobId: number): Promise<Job> =>
-    request<Job>(`/jobs/${jobId}/retry`, { method: "POST" }),
-
-  cancelJob: (jobId: number): Promise<Job> =>
-    request<Job>(`/jobs/${jobId}/cancel`, { method: "POST" }),
-
-  jobCandidates: (jobId: number, signal?: AbortSignal): Promise<Candidate[]> =>
-    request<Candidate[]>(`/jobs/${jobId}/candidates`, { signal }),
-
-  projectCandidates: (
-    projectId: number,
-    params: { actionId?: number; videoId?: number; limit?: number },
-    signal?: AbortSignal,
-  ): Promise<Candidate[]> =>
-    request<Candidate[]>(
-      `/projects/${projectId}/candidates${toQuery({
-        action_id: params.actionId,
-        video_id: params.videoId,
-        limit: params.limit ?? 1000,
-      })}`,
-      { signal },
-    ),
+  getJob: (id: number, signal?: AbortSignal) => request<Job>(`/jobs/${id}`, { signal }),
 
   // Annotations
   upsertAnnotation: (candidateId: number, input: AnnotationInput): Promise<Candidate> =>
@@ -459,13 +372,6 @@ export const api = {
 
   deleteAnnotation: (candidateId: number): Promise<void> =>
     request<void>(`/candidates/${candidateId}/annotation`, { method: "DELETE" }),
-
-  // Exports
-  listExports: (projectId: number, signal?: AbortSignal): Promise<DatasetExport[]> =>
-    request<DatasetExport[]>(`/projects/${projectId}/exports`, { signal }),
-
-  createExport: (projectId: number, input: ExportInput): Promise<ExportCreated> =>
-    request<ExportCreated>(`/projects/${projectId}/exports`, { method: "POST", body: input }),
 
   // Accounts (USR-1, USR-5, NFR-12)
   login: async (email: string, password: string, signal?: AbortSignal): Promise<LoginResponse> =>
@@ -515,14 +421,14 @@ export const api = {
  * The multipart field name is `file`, as required by the backend.
  */
 function uploadWithProgress(
-  projectId: number,
+  datasetId: number,
   file: File,
   onProgress?: (fraction: number) => void,
 ): Promise<Video> {
   const { token, signal } = workspaceRequest();
   return new Promise<Video>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", `${API_BASE}/projects/${projectId}/videos`);
+    xhr.open("POST", `${API_BASE}/datasets/${datasetId}/videos`);
     xhr.setRequestHeader("Accept", "application/json");
     if (token) {
       xhr.setRequestHeader("Authorization", `Bearer ${token}`);
@@ -594,25 +500,11 @@ export function newIdempotencyKey(): string {
   return `job-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-/**
- * Downloads an export through `fetch` so the bearer token (when configured) is
- * included. The archive is buffered by the browser before the save dialog opens.
- */
-export async function downloadExportFile(exportId: number, filename: string): Promise<void> {
-  const headers = new Headers();
-  const { token, signal } = workspaceRequest();
-  if (token) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
-
-  let response: Response;
-  try {
-    response = await fetch(exportDownloadUrl(exportId), { headers, signal });
-  } catch (error) {
-    signal?.throwIfAborted();
-    if (error instanceof DOMException && error.name === "AbortError") throw error;
-    throw networkError();
-  }
+/** Native media elements cannot send a bearer header. Keep the bytes in the workspace lifetime. */
+export async function fetchMedia(path: string, localSignal: AbortSignal): Promise<Blob> {
+  const { token, signal } = workspaceRequest(localSignal);
+  const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
+  const response = await fetch(path, { headers, signal, cache: "no-store", redirect: "error" });
   signal?.throwIfAborted();
   if (!response.ok) {
     reportUnauthorized(response.status, token);
@@ -621,15 +513,7 @@ export async function downloadExportFile(exportId: number, filename: string): Pr
   const blob = await response.blob();
   signal?.throwIfAborted();
   assertWorkspaceToken(token);
-  const objectUrl = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = objectUrl;
-  anchor.download = filename;
-  anchor.style.display = "none";
-  document.body.append(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
+  return blob;
 }
 
 export function isApiError(value: unknown): value is ApiError {

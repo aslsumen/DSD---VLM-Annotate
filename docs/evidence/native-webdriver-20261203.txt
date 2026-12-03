@@ -1,0 +1,16 @@
+vlm-native-firefox-final.log
+BROWSER firefox 161.0.1
+PASS sign-in and assigned dataset
+PASS legacy bookmark, native review, protected playback and seek
+PASS clip playback, empty filter shortcut, session expiry and draft recovery
+PASS annotation and annotator export restriction
+
+vlm-native-firefox-manager.log
+BROWSER firefox 161.0.1
+PASS manager isolation, dataset creation, two-file upload, search launch, per-video rows, aggregate progress and review
+
+safaridriver.4383.uthybs.txt
+2026/12/03 11:19:03:222  HTTPServer: POST http://127.0.0.1:18687/session
+2026/12/03 11:19:03:223  HTTPServer: {"capabilities":{"alwaysMatch":{"browserName":"safari"}}}
+2026/12/03 11:19:33:244  HTTPServer: --> HTTP 500
+2026/12/03 11:19:33:245  HTTPServer: --> {"value":{"error":"session not created","message":"Could not create a session: The session timed out while connecting to a Safari instance. The following asynchronous operation timed out: Request creation of a new automation session","stacktrace":""}}

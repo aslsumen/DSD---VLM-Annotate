@@ -1,11 +1,9 @@
 // Build the frontend first. Set PLAYWRIGHT_MODULE to a local Playwright installation.
 import assert from "node:assert/strict";
-import { createRequire } from "node:module";
+import launchBrowser from "./browser.cjs";
 import { fileURLToPath } from "node:url";
 import { preview } from "vite";
 
-const require = createRequire(import.meta.url);
-const { chromium, webkit } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
 const server = await preview({
   configFile: false,
   root: fileURLToPath(new URL("../", import.meta.url)),
@@ -17,8 +15,7 @@ const user = { id: 1, role: "administrator", full_name: "QA One", email: "one@ex
   is_active: true, created_at: "2026-01-01T00:00:00Z" };
 let browser;
 try {
-  browser = process.env.ENGINE === "webkit" ? await webkit.launch()
-    : await chromium.launch({ channel: process.env.CHROME_CHANNEL });
+  browser = await launchBrowser();
   for (const action of ["retry", "sign out", "fresh login", "logout during retry"]) {
     const page = await browser.newPage();
     try {

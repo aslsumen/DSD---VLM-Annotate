@@ -5,7 +5,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const { promisify } = require('node:util');
-const { chromium, request } = require('playwright');
+const { request } = require('playwright');
+const launchBrowser = require('./browser.cjs');
 let browser, scratch, ffmpeg;
 
 const run = promisify(execFile);
@@ -34,12 +35,26 @@ async function start(label) {
     VLM_AUTH_REQUIRED: 'true', VLM_API_TOKEN: '', VLM_AUTO_CREATE_SCHEMA: 'false',
     VLM_VLM_ADAPTER: 'mock', VLM_BOOTSTRAP_TOKEN: secret, PYTHONDONTWRITEBYTECODE: '1' };
   await run(python, ['-m', 'alembic', 'upgrade', 'head'], { cwd: backend, env });
-  const child = spawn(python, ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', '0', '--no-access-log'], { cwd: backend, env });
-  let stderr = '';
-  child.stderr.on('data', chunk => { stderr += String(chunk); });
-  for (let tries = 0; tries < 100 && !stderr.includes('Uvicorn running') && child.exitCode === null; tries++) await sleep(60);
-  const base = stderr.match(/Uvicorn running on (http:\/\/127\.0\.0\.1:\d+)/)?.[1];
-  assert(base, stderr);
+  let child;
+  async function boot(port) {
+    child = spawn(python, ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', String(port), '--no-access-log'], { cwd: backend, env });
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr += String(chunk); });
+    for (let tries = 0; tries < 200 && !stderr.includes('Uvicorn running') && child.exitCode === null; tries++) await sleep(60);
+    const address = stderr.match(/Uvicorn running on (http:\/\/127\.0\.0\.1:\d+)/)?.[1];
+    if (!address) {
+      await stop();
+      throw Error('Test server failed to start: ' + stderr);
+    }
+    return address;
+  }
+  async function stop() {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = new Promise(resolve => child.once('exit',resolve));
+    child.kill('SIGTERM');
+    await exited;
+  }
+  const base = await boot(0);
   const http = await request.newContext({ baseURL: base });
   const api = id => '/api/v1' + id;
   async function call(method, id, expected, opts = {}) {
@@ -49,8 +64,9 @@ async function start(label) {
   }
   async function json(...args) { return (await call(...args)).json(); }
   return { db, base, runtime, api, call, json,
-    worker: () => run(python, ['-m', 'app.worker', '--drain'], { cwd: backend, env, timeout: 75_000 }),
-    close: async () => { await http.dispose();  child.kill('SIGTERM'); } };
+    restart: async () => { await stop(); assert.equal(await boot(new URL(base).port), base); },
+    worker: (mode = '--drain') => run(python, ['-m', 'app.worker', mode], { cwd: backend, env, timeout: 240_000 }),
+    close: async () => { await http.dispose(); await stop(); } };
 }
 async function withServer(label, use) {
   const app = await start(label);
@@ -79,6 +95,9 @@ async function context(s, use, viewport) {
   const ctx = await browser.newContext({viewport, acceptDownloads: true, serviceWorkers: 'block' });
   await ctx.route(url => url.origin !== s.base, route => route.abort());
   const errors = [];
+  ctx.on('request', req => {
+    if (/\/api\/v1\/(projects|actions)(\/|$)/.test(new URL(req.url()).pathname)) errors.push('Legacy API request in native workspace');
+  });
   ctx.on('page', p => { p.setDefaultTimeout(6_500); p.on('pageerror', err => errors.push(err.message)); });
   try { await use(ctx, await ctx.newPage()); assert.deepEqual(errors, []); } finally { await ctx.close(); }
 }
@@ -118,16 +137,19 @@ async function makeFixtures(s) {
   const input = await fs.readFile(mp4);
   const name = 'QA dataset';
   const headers = auth(await login(s));
-  const p = await s.json('post','/projects',201,{headers,data:{name,description:''}});
-  const file = 'synthetic-a.mp4';
-  await s.call('post','/projects/'+p.id+'/videos',201,{
-    headers, multipart:{file:{name:file,mimeType:'video/mp4',buffer:input}},
+  const dataset = await s.json('post', '/datasets', 201, {headers, data: {name}});
+  const base = '/datasets/' + dataset.id;
+  await s.call('post', base + '/members', 201, {headers, data: {email: emailB}});
+  await s.call('post', base + '/videos', 201, {
+    headers, multipart: {file: {name: 'synthetic-a.mp4', mimeType:'video/mp4', buffer:input}},
   });
-  const action = await s.json('post','/projects/'+p.id+'/actions',201,{headers,data:{name:name+' search',description:'A person stretches.'}});
-  await s.call('post','/projects/'+p.id+'/actions/'+action.id+'/jobs',202,{headers,data:{adapter:'mock'}});
+  const result = await s.json('post', base + '/searches', 202, {
+    headers, data: {prompt:'A person stretches.', adapter_name:'mock'},
+  });
   await s.worker();
-  const search = '#/datasets/'+p.id+'/searches/'+action.id;
-  return { id:p.id, hash:'#/datasets/'+p.id, search, name, actionId:action.id, review:search+'/review', mp4 };
+  const search = '#/workspace' + base + '/searches/' + result.id;
+  return { id:dataset.id, hash:'#/workspace' + base, search, name, searchId:result.id, review:search+'/review', mp4 };
+
 }
 async function clock(p) { await p.clock.install(); }
 async function advance(p, ms = 30_150) { await p.clock.fastForward(ms); }
@@ -215,17 +237,34 @@ async function checkTimestamp(s,p,project) {
   const {stdout:row} = await run(python,['-c',
     'import sqlite3,json,sys; print(json.dumps(sqlite3.connect(sys.argv[1]).execute("select corrected_start_seconds,corrected_end_seconds,note from annotations where candidate_id=?",(sys.argv[2],)).fetchone()))',s.db,String(candidate.id)]);
   assert.deepEqual(JSON.parse(row),[0.137,1.843,body.note]);
-  const exportJob = await s.json('post','/projects/'+project.id+'/exports',202,{data:{include_unreviewed:false}});
+  await p.goto(s.base + '/#/export?dataset=' + project.id);
+  await p.getByText('Dataset export is unavailable', {exact:true}).waitFor();
+  // Retain the OpenLABEL regression for the supported legacy contract using its own IDs.
+  const credentials = {headers: auth(await login(s))};
+  const legacy = await s.json('post','/projects',201,{...credentials,data:{name:'Legacy export fixture'}});
+  const base = '/projects/' + legacy.id;
+  await s.call('post',base+'/videos',201,{...credentials,multipart:{file:{name:'legacy.mp4',mimeType:'video/mp4',buffer:await fs.readFile(project.mp4)}}});
+  const action = await s.json('post',base+'/actions',201,{...credentials,data:{name:'Wave',description:'A person waves.'}});
+  await s.call('post',base+'/actions/'+action.id+'/jobs',202,{...credentials,data:{adapter:'mock'}});
   await s.worker();
-  const zip = await s.call('get','/exports/'+exportJob.export.id+'/download',200);
+  const [legacyCandidate] = await s.json('get',base+'/candidates',200,credentials);
+  await s.call('put','/candidates/'+legacyCandidate.id+'/annotation',200,{...credentials,data:body});
+  const exportJob = await s.json('post',base+'/exports',202,{...credentials,data:{include_unreviewed:false}});
+  await s.worker();
+  const zip = await s.call('get','/exports/'+exportJob.export.id+'/download',200,credentials);
   const zipPath = path.join(s.runtime,'review.zip');
   await fs.writeFile(zipPath,await zip.body());
   const {stdout:json} = await run(python,['-c',
     'import sys,zipfile; print(zipfile.ZipFile(sys.argv[1]).read("manifest.json").decode())',zipPath]);
-  const item = JSON.parse(json).items.find(x=>x.candidate_id === candidate.id);
+  const item = JSON.parse(json).items.find(x=>x.candidate_id === legacyCandidate.id);
   assert.deepEqual(item.final,{start_seconds:0.137,end_seconds:1.843});
   assert.equal(item.note,body.note);
-  await run(python, [path.join(__dirname, 'verify-openlabel.py'), zipPath, String(candidate.id)]);
+  const verified = await run(python, [path.join(__dirname, 'verify-openlabel.py'), zipPath, String(legacyCandidate.id)]);
+  const {archived_clip_sha256, ...fields} = JSON.parse(verified.stdout);
+  const clip = await s.call('get','/candidates/'+legacyCandidate.id+'/clip',200,credentials);
+  const previewHash = createHash('sha256').update(await clip.body()).digest('hex');
+  console.log('Legacy ZIP observation', JSON.stringify({...fields, archiveUsesProposalPreview:previewHash===archived_clip_sha256}));
+
 }
 async function tabDrafts(s,ctx,p,project) {
   await clock(p);
@@ -261,8 +300,9 @@ async function tabDrafts(s,ctx,p,project) {
 async function boundary(s, p, project) {
   // Fix the mock detector output at the boundary. The file, upload, duration
   // probe, review requests and database writes all use the production paths.
-  const [video] = await s.json('get', '/projects/'+project.id+'/videos', 200);
-  const candidates = await s.json('get', '/projects/'+project.id+'/candidates', 200);
+  const headers = auth(await login(s));
+  const [video] = await s.json('get', '/datasets/'+project.id+'/videos', 200, {headers});
+  const candidates = await s.json('get', '/searches/'+project.searchId+'/candidates', 200, {headers});
   for (const c of candidates) {
     await dbEdit(s, 'UPDATE candidates SET end_seconds=? WHERE id=?', video.duration_seconds, c.id);
   }
@@ -285,7 +325,7 @@ async function pendingUpload(s, p, project) {
   await clock(p);
   await open(s,p,project.hash,await login(s));
   await head(p,'Videos').waitFor();
-  const paused = hold(p,s.base+s.api('/projects/'+project.id+'/videos'),'POST',false);
+  const paused = hold(p,s.base+s.api('/datasets/'+project.id+'/videos'),'POST',false);
   await paused.ready;
   try {
     await p.locator('input[type=file]').setInputFiles(project.mp4);
@@ -298,22 +338,151 @@ async function pendingUpload(s, p, project) {
   } finally { paused.release(); await paused.done; }
 }
 
+async function datasetLifecycle(s, p, fixture) {
+  const email = 'dataset-manager@example.test';
+  const admin = auth(await login(s));
+  const invite = await s.json('post', '/auth/invitations', 201, {headers: admin, data: {email, role:'dataset_admin'}});
+  const manager = await s.json('post', '/auth/accept-invitation', 201, {data:{token:invite.token, full_name:'Dataset Manager', password:secret}});
+  await open(s, p, '#/', manager.access_token);
+  const title = 'Manager dataset';
+  await p.getByRole('button', {name:'New dataset'}).click();
+  assert.equal(await p.getByText(fixture.name, {exact:true}).count(), 0);
+  await p.getByLabel('Name', {exact:true}).fill(title);
+  await p.getByRole('button', {name:'Create dataset'}).click();
+  await head(p,title).waitFor();
+  const datasetId = Number(p.url().split('/').pop());
+  const base = '/datasets/' + datasetId;
+  await s.call('get', base, 404, {headers:auth(await login(s,emailB))});
+  const empty = await s.json('post',base+'/searches',202,{headers:admin,data:{prompt:'Before upload',adapter_name:'mock'}});
+  await p.goto(s.base + '/#/workspace' + base + '/searches/' + empty.id);
+  await p.getByText('No videos were queued',{exact:true}).waitFor();
+  await p.goto(s.base + '/#/workspace' + base);
+  await head(p,title).waitFor();
+  const paths = ['first.mp4', 'second.mp4'].map(name => path.join(s.runtime,name));
+  for (const destination of paths) await fs.copyFile(fixture.mp4,destination);
+  await p.locator('input[type=file]').setInputFiles(paths);
+  // Both multipart uploads include a real media probe before the list refresh.
+  await p.getByText('second.mp4', {exact:true}).waitFor({timeout:30_000}).catch(async failure => {
+    const alerts = await p.getByRole('alert').allTextContents();
+    throw new Error('Second upload did not appear. ' + alerts.join(' '), {cause:failure});
+  });
+  const checksum = createHash('sha256').update(await fs.readFile(fixture.mp4)).digest('hex');
+  const stored = await s.json('get',base+'/videos',200,{headers:admin});
+  assert.deepEqual(stored.map(video => video.checksum_sha256),[checksum, checksum]);
+  await p.getByRole('button',{name:'New search'}).click();
+  await p.getByLabel('Describe the action').fill('A person waves.');
+  await p.getByLabel('Short name').fill('Two videos');
+  const keys = [];
+  await p.route('**'+base+'/searches', async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    keys.push(route.request().headers()['idempotency-key']);
+    const response = await route.fetch();
+    assert.equal(response.status(),202);
+    await route.abort('failed');
+  }, {times:1});
+  await p.getByRole('button',{name:'Run search'}).click();
+  await p.getByText('Search launch could not be confirmed',{exact:true}).waitFor();
+  const created = p.waitForResponse(r => r.url().endsWith(base+'/searches') && r.request().method()==='POST');
+  await p.getByRole('button',{name:'Retry starting search'}).click();
+  const replay = await created;
+  assert.ok(keys[0]);
+  assert.equal(replay.request().headers()['idempotency-key'],keys[0]);
+  const history = await s.json('get',base+'/searches',200,{headers:admin});
+  assert.equal(history.filter(search => search.title === 'Two videos').length,1);
+  const result = await replay.json();
+  assert.equal(result.total_videos,2);
+  await head(p,'Waiting in the queue').waitFor();
+  assert.equal(await p.locator('tbody tr').count(),2);
+  await p.getByRole('button',{name:'Cancel search'}).click();
+  await p.getByText('Canceled',{exact:true}).first().waitFor();
+  // Deterministic failed worker attempt beside a canceled row. Native retry only replaces failed jobs.
+  const failed = result.videos[0].job_id;
+  await dbEdit(s, "UPDATE processing_jobs SET status='failed', error_message='Synthetic worker failure' WHERE id=? AND status='canceled'",String(failed));
+  await p.reload();
+  const retried = p.waitForResponse(r => r.url().endsWith('/retry'));
+  await p.getByRole('button',{name:'Retry failed videos'}).click();
+  const updated = await (await retried).json();
+  assert.equal(updated.queued_videos,1);
+  assert.notEqual(updated.videos[0].job_id,failed);
+  assert.equal(updated.videos[1].job_id,result.videos[1].job_id);
+  await s.worker();
+  await p.getByText('Partial results',{exact:true}).waitFor();
+  await p.getByRole('link',{name:'Review candidates'}).click();
+  await showReview(p);
+  await p.waitForFunction(() => document.querySelector('video')?.readyState >= 1);
+  assert.match(await p.locator('video').getAttribute('src'), /^blob:/);
+  await p.waitForFunction(() => Math.abs(document.querySelector('video').currentTime - Number(document.querySelector('#bound-start').value)) < 0.1);
+  await p.getByRole('button',{name:'Clip',exact:true}).click();
+  await p.waitForFunction(() => document.querySelector('video')?.readyState >= 1);
+  assert.match(await p.locator('video').getAttribute('src'), /^blob:/);
+  const all = await s.json('post',base+'/searches',202,{headers:admin,data:{prompt:'Both sources',adapter_name:'mock'}});
+  await s.worker();
+  await p.goto(s.base + '/#/workspace' + base + '/searches/' + all.id + '/review');
+  await p.locator('.cand-list').getByText('first.mp4',{exact:true}).first().waitFor();
+  await p.locator('.cand-list').getByText('second.mp4',{exact:true}).first().click();
+  await p.waitForFunction(() => document.querySelector('video')?.readyState >= 1);
+  assert.equal(await p.getByRole('combobox').count(),0);
+  await p.goto(s.base + '/#/workspace' + base);
+  await p.getByRole('link',{name:/Two videos/}).waitFor();
+  await p.getByRole('button',{name:'Delete second.mp4'}).click();
+  await p.getByRole('button',{name:'Delete video',exact:true}).click();
+  await p.getByText('second.mp4',{exact:true}).waitFor({state:'detached'});
+  assert.equal((await s.json('get',base+'/videos',200,{headers:admin})).length,1);
+  await p.goto(s.base + '/#/workspace/datasets/' + fixture.id);
+  await p.getByRole('alert').waitFor();
+  assert.equal(await p.locator('input[type=file]').count(),0);
+  console.log('PASS dataset administrator membership, two uploads, native search history, cancel/retry, protected source/clip and deletion');
+}
+
+async function annotatorAccess(s,p,fixture) {
+  await open(s,p,fixture.hash,await login(s,emailB));
+  await head(p,fixture.name).waitFor();
+  assert.equal(await p.locator('input[type=file]').count(),0);
+  assert.equal(await p.getByRole('button',{name:'New search'}).count(),0);
+  await p.goto(s.base+'/'+fixture.review);
+  await showReview(p);
+  await p.getByRole('button',{name:'Reject candidate (R)',exact:true}).click();
+  await p.getByText('Candidate rejected.',{exact:true}).waitFor({state:'attached'});
+  await p.goto(s.base+'/#/export');
+  await head(p,'You don’t have access to this page').waitFor();
+  console.log('PASS annotator can review assigned candidates and cannot manage or export');
+}
+
 (async () => {
   scratch = await fs.mkdtemp(path.join(os.tmpdir(),'vlm-review-'));
   try {
     ffmpeg = (await run(python,['-c','import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())'])).stdout.trim();
-    browser = await chromium.launch({channel:process.env.CHROME_CHANNEL});
+    const native = process.argv.includes("--webdriver");
+    if (!native) browser = await launchBrowser();
     await withServer('auth', async s => {
       await accounts(s);
       const project = await makeFixtures(s);
+      if (native) {
+        const management = process.argv.includes('--management');
+        const email = management ? 'native-manager@example.test' : emailB;
+        if (management) {
+          const invite = await s.json('post','/auth/invitations',201,{headers:auth(await login(s)),data:{email,role:'dataset_admin'}});
+          await s.call('post','/auth/accept-invitation',201,{data:{token:invite.token,password:secret,full_name:'Native Manager'}});
+        }
+        return require('./webdriver.cjs')(s, project, email, secret, token => expire(s, token), management, {adminEmail:emailA, failJob:id => dbEdit(s, "UPDATE processing_jobs SET status='failed', error_message='Synthetic worker failure' WHERE id=? AND status='canceled'", String(id))});
+      }
+      if (process.argv.includes('--beta')) {
+        const { runBeta } = require('./beta.cjs');
+        await runBeta({server:s, fixture:project, admin:await login(s), annotator:await login(s,emailB),
+          context:use => context(s,use), freshFixture:() => makeFixtures(s), open, ffmpeg, run, hold});
+        return;
+      }
       await context(s, (_,p)=>checkTimestamp(s,p,project));
       console.log('PASS reauthentication, pending save, SQLite and OpenLABEL');
       await context(s, (ctx,p)=>tabDrafts(s,ctx,p,project));
       await context(s, (_,p)=>pendingUpload(s,p,project));
       console.log('PASS pending upload canceled on heartbeat 503');
+      await context(s, (_,p)=>datasetLifecycle(s,p,project));
       const fresh = await makeFixtures(s);
       await context(s, (_,p)=>boundary(s,p,fresh));
       console.log('PASS unedited Accept and Reject at video end');
+      const assigned = await makeFixtures(s);
+      await context(s, (_,p)=>annotatorAccess(s,p,assigned));
     });
   } finally {
     await browser?.close();

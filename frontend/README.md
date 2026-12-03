@@ -2,11 +2,11 @@
 
 React + TypeScript single-page app for **VLM Annotate**, a university DSD
 project. It follows the Requirements Definition v1.2 and Design Description v1.2
-(`docs/inputs/2026-11-12/`) and the "Industry" visual system of the Claude
+and the "Industry" visual system of the Claude
 mockup: Barlow Condensed headings over Barlow, a steel-blue accent and square
 hairline frames with registration corners, in light and dark themes.
 
-The loop is **dataset → prompt → detection → review → JSON export**, with
+The loop is **dataset → prompt → detection → review**, with
 sign-in, global roles and invitations.
 
 No component library, no Tailwind, no router library: plain CSS in
@@ -97,39 +97,22 @@ At start-up the app verifies the session or anonymously checks access to `GET /a
 - **Roles**: Administrators and Dataset Administrators see Export and Users,
   create datasets, upload and launch searches. Annotators only review.
 
-## How v1.2 concepts map to the current API
+## Native dataset and search routes
 
-The backend does not have the v1.2 Dataset/Search model for videos yet. The
-interface uses what exists today:
+The workspace uses the implemented FastAPI routes under `/api/v1`. Administrators see all datasets.
+Dataset Administrators and Annotators see their memberships. The server checks every protected operation.
 
-| v1.2 concept | Current API |
+| Screen | Requests and behavior |
 | --- | --- |
-| Dataset (name only, DS-2) | Project (`/projects`) — it holds videos, prompts, jobs, candidates, exports |
-| Search (one prompt on every video, PR-1) | One action (`/projects/{id}/actions`) plus one job per video (`POST /projects/{id}/actions/{action_id}/jobs`) |
-| Search status (queued, running, done, partial, failed — DET-3) | Aggregated in the client from the latest job of each video (`src/lib/search.ts`) |
-| Adding videos to a dataset with searches (DS-7) | After upload, a confirmation dialog re-runs every existing search on the new videos only |
-| Accept / reject (REV-3) | `PUT /candidates/{id}/annotation` with `true_positive` / `false_positive` |
-| Decisions are final (REV-3) | Decided candidates are read-only in the UI (the API still allows changes) |
-| One reviewer per video (REV-5) | Derived in the client from the first saved decision on the video (no backend lock yet) |
-| JSON export (EXP-1, EXP-2) | Built in the browser from the reviewed candidates (Design 4.3 proposal format); the worker's ZIP package stays available |
+| `#/` | List and create datasets. Cards summarize videos, searches and returned review decisions. |
+| `#/workspace/datasets/:id` | Read the dataset, list/upload videos, delete a video, and read paginated search history. Deleting a video also removes its associated reviews. |
+| `#/workspace/datasets/:id/searches/new` | Submit one prompt and optional title to `POST /datasets/{id}/searches`. A retry after a lost response uses the same body and idempotency key. |
+| `#/workspace/datasets/:id/searches/:searchId` | Poll `GET /searches/{id}` after each previous load settles. The parent supplies the state and counts. Its linked jobs supply model, progress and errors. Managers can cancel active work and retry failed jobs. Canceled jobs are terminal on this backend. |
+| `#/workspace/datasets/:id/searches/:searchId/review` | Read candidates from the selected search and save decisions through `PUT /candidates/{id}/annotation`. |
+| `#/export` | Managers see the dataset export availability notice. Project ZIP export remains available through the legacy project API. |
+| `#/users` | Manage invitations and, for administrators, list users. |
 
-The backend `/datasets` entity (Sprint 3) is not used by these screens yet,
-because videos still belong to projects.
-
-## Screens and routes
-
-| Route | Screen | Roles |
-| --- | --- | --- |
-| `#/signin`, `#/forgot-password`, `#/invite/:token` | Sign in, password reset info, invitation acceptance | Public |
-| `#/` | Datasets: cards with videos, searches and review progress; New dataset | All |
-| `#/datasets/:id` | Dataset: MP4 drop zone with progress, video table, searches with status, restart; delete a video, a search or the dataset; **Run searches on new videos** (every search on the ready videos it has not processed, DS-7) | All (managers can edit) |
-| `#/datasets/:id/searches/new` | New search: prompt, customer examples, optional short name (PR-3), model | Managers |
-| `#/datasets/:id/searches/:searchId` | Search status: steps, progress, per-video jobs with retry / cancel | All |
-| `#/datasets/:id/searches/:searchId/review` | Review screen | All |
-| `#/export?dataset=:id` | Export: dataset, search, include rejected, statistics, JSON download, ZIP package | Managers |
-| `#/users` | Users: list (administrators), invitations | Managers |
-
-Old links (`#/projects/:id`, `#/projects/:id/review?job=…`) open the dataset page.
+Legacy project links and pre-cutover dataset/search bookmarks open the dataset list. Project IDs, action IDs, dataset IDs and search IDs belong to separate namespaces. This change does not convert legacy records.
 
 ## Review screen
 
@@ -141,7 +124,7 @@ Old links (`#/projects/:id`, `#/projects/:id/review?job=…`) open the dataset p
 - A full-video strip shows every candidate of that video; a zoomed track with
   draggable start/end handles, ±0.5 s steppers and numeric fields adjusts the
   bounds (REV-2). The model times stay stored (NFR-5).
-- **Accept / Reject** are equal-size buttons; the decision is final.
+- **Accept / Reject** are equal-size buttons. Saved decisions become read-only in this UI.
 - A **Mock candidates** banner is shown when the search used the `mock` model.
 
 | Key | Action |
@@ -175,7 +158,7 @@ frontend/src/
   lib/
     api.ts                typed fetch/XHR client, ApiError, session token
     session.tsx           sign-in state (signed in / development / signed out)
-    search.ts             search status, review counts, titles, JSON export
+    search.ts             job progress and review helpers
     router.ts             hash routes
     format.ts, hooks.ts   formatting, data loading and stored preferences
   components/
@@ -186,22 +169,13 @@ frontend/src/
     SearchPage.tsx  ReviewPage.tsx  ExportPage.tsx  UsersPage.tsx
 ```
 
-## Limitations (waiting for the backend)
+## Contract limits
 
-- Password reset (USR-6), role changes and deactivation (USR-7), dataset
-  assignment (USR-3) and invitation emails (USR-5) have no API yet.
-- The API lets Dataset Administrators invite Annotators only (v1.2 also allows
-  Dataset Administrators).
-- REV-3 and REV-5 are enforced in the client only.
-- The browser JSON export follows the Design 4.3 proposal. The backend project
-  export ZIP contains `openlabel.json` (OpenLABEL 1.0.0, see docs/DATASET_FORMAT.md).
-- With sign-in required, the legacy project/video/job routes do not check roles
-  or enforce Dataset membership. Review writes still use the legacy annotation routes.
-  `<video>` requests cannot send the bearer header (protected media, R-18).
-- Session tokens use the existing browser storage and have an absolute server expiry. The backend
-  has no inactivity-based expiry, token refresh or password-reset endpoint. The forgot-password
-  screen remains informational. Closing a browser request cannot undo writes already accepted by
-  the API.
+- The API has no dataset export, dataset/search delete, or route to add videos to an existing search (DS-7). Create a new search to process the current set of ready videos.
+- The candidate endpoint returns at most 1,000 rows with no offset. Counts are labeled when a response reaches this limit. Dataset cards read each search to calculate review progress because there is no native stats endpoint.
+- Signed-in playback fetches source or clip bytes with the workspace bearer token and plays a temporary object URL. Selection changes and workspace closure release it. Large protected files must buffer before playback. Signed, range-capable playback URLs would remove this limitation.
+- The backend accepts edits to saved annotations and does not lock a video to a reviewer across searches. The UI locks saved decisions and recognizes another reviewer in the loaded candidates. Concurrent decisions require server enforcement.
+- Membership grants are available through the dataset API. Membership removal, session refresh and password reset are pending on this base.
 
 ### Authenticated review regression tests
 
@@ -212,16 +186,16 @@ python3 -m venv .venv
 .venv/bin/python -m pip install -e './backend[dev]'
 cd frontend
 npm ci
-npx playwright install chromium
+npx playwright install chromium webkit
 npm run test:browser
+ENGINE=webkit npm run test:browser
 ```
 
 On Windows use `.venv/Scripts/python.exe` for the installation step. The runner
 also accepts an absolute `VLM_PYTHON` path. Set `CHROME_CHANNEL=chrome` to run
 against installed Chrome. The suite builds the frontend, migrates temporary
 SQLite storage, starts FastAPI on loopback, uploads generated video and drains
-the mock worker. It checks the saved interval in SQLite, the ZIP manifest and
-OpenLABEL against both repository schemas. The end-of-video fixture places mock
+the mock worker. It checks the native saved interval in SQLite and independently exercises the supported legacy project ZIP, its manifest and both OpenLABEL schemas. The end-of-video fixture places mock
 candidates at the measured duration before exercising unedited Accept and Reject.
 The pending upload test stalls the browser request before forwarding any bytes.
 
