@@ -16,6 +16,7 @@ from ..deps import (
     Principal,
     extractor_dep,
     get_db,
+    get_media_principal,
     get_optional_principal,
     get_project_or_404,
     storage_dep,
@@ -469,7 +470,7 @@ def delete_annotation(
 def candidate_clip(
     candidate_id: int,
     request: Request,
-    principal: Principal = Depends(get_optional_principal),
+    principal: Principal = Depends(get_media_principal),
     session: Session = Depends(get_db),
     storage: LocalStorage = Depends(storage_dep),
 ) -> Response:

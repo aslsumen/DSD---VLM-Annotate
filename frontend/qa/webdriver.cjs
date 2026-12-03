@@ -126,7 +126,7 @@ module.exports = async function smoke(server, fixture, email, password, expire, 
     await waitFor("document.querySelector('a.dataset-card')");
     assert.equal(await command('POST','/execute/sync',{script:"return document.querySelector('.review__detail') === null",args:[]}),true);
     await goto(fixture.review);
-    await waitFor("document.querySelector('video')?.readyState >= 2 && document.querySelector('video').currentSrc.startsWith('blob:') && Math.abs(document.querySelector('video').currentTime - Number(document.querySelector('#bound-start').value)) < 0.2");
+    await waitFor("document.querySelector('video')?.readyState >= 2 && /\\/videos\\/\\d+\\/stream$/.test(document.querySelector('video').currentSrc) && Math.abs(document.querySelector('video').currentTime - Number(document.querySelector('#bound-start').value)) < 0.2");
     console.log('PASS legacy bookmark, native review, protected playback and seek');
     async function clickText(label,selector='button') {
       const button = await script("return Array.from(document.querySelectorAll(arguments[0])).find(e=>e.textContent.trim().startsWith(arguments[1]))",[selector,label]);
@@ -134,27 +134,13 @@ module.exports = async function smoke(server, fixture, email, password, expire, 
       await command('POST','/element/'+button['element-6066-11e4-a52e-4f735466cecf']+'/click',{});
     }
     if (regression) {
-      await script(`const send = window.fetch.bind(window);
-        const revoke = URL.revokeObjectURL.bind(URL);
-        const create = URL.createObjectURL.bind(URL);
-        window.media = { full:document.querySelector("video").currentSrc, urls:[], revoked:[], started:false, aborted:false };
-        URL.createObjectURL = blob => { const url = create(blob); media.urls.push(url); return url; };
-        URL.revokeObjectURL = url => { media.revoked.push(url); revoke(url); };
-        window.fetch = (input, options) => {
-          if (!String(input).endsWith('/clip') || media.started) return send(input, options);
-          media.started = true;
-          return new Promise((resolve,reject) => options.signal.addEventListener('abort', () => {
-            media.aborted = true;
-            reject(options.signal.reason);
-          }, {once:true}));
-        };`);
       await clickText('Proposal preview');
-      await waitFor('media.started');
+      await waitFor("/\\/candidates\\/\\d+\\/clip$/.test(document.querySelector('video')?.currentSrc) && document.querySelector('video').readyState >= 2");
       await clickText('Full');
-      await waitFor("media.aborted && media.urls.length === 0 && document.querySelector('video')?.currentSrc === media.full && document.querySelector('video')?.readyState >= 2");
+      await waitFor("/\\/videos\\/\\d+\\/stream$/.test(document.querySelector('video')?.currentSrc) && document.querySelector('video').readyState >= 2");
+      assert.equal(await script("return performance.getEntriesByType('resource').filter(e=>e.name.startsWith('blob:')).length"),0);
       await goto('#/');
-      await waitFor('media.revoked.includes(media.full) && media.urls.every(url => media.revoked.includes(url))');
-      console.log('PASS media AbortSignal on source change and object URL revocation on exit');
+      console.log('PASS media cookie streaming: clip and full video play by URL, no Blob download');
       await goto(fixture.review);
       await waitFor("document.querySelector('#review-note')");
       await type('#review-note','Firefox draft before interruption');

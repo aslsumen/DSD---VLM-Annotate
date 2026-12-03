@@ -12,8 +12,9 @@ from sqlalchemy.orm import Session
 
 from ..config import Settings
 from ..deps import (
+    MEDIA_COOKIE,
     Principal,
-    _bearer_token,
+    bearer_token,
     get_db,
     require_authenticated,
     require_roles,
@@ -225,7 +226,7 @@ def refresh_session(
     expiry. The presented token stops working immediately (rotation); beyond
     the grace period, a fresh sign-in is required.
     """
-    token = _bearer_token(request)
+    token = bearer_token(request)
     if not token:
         raise ApiError(401, "UNAUTHENTICATED", "sign-in is required for this endpoint")
 
@@ -309,21 +310,62 @@ def me(principal: Principal = Depends(require_authenticated)) -> User:
     return principal.user
 
 
+# The cookie only ever authenticates the two media GET routes (see
+# deps.get_media_principal); Path keeps it off non-API requests.
+_MEDIA_COOKIE_PATH = "/api/v1"
+
+
+@router.post("/media-session", status_code=status.HTTP_204_NO_CONTENT)
+def media_session(
+    request: Request,
+    principal: Principal = Depends(require_authenticated),
+    session: Session = Depends(get_db),
+) -> Response:
+    """Mint the media-only cookie so ``<video src>`` can stream with Range requests.
+
+    The cookie carries the caller's own session token, so it dies with that
+    session (logout, revocation, expiry) and needs no extra table.  Idempotent.
+    """
+    token = bearer_token(request)
+    record = session.scalar(
+        select(UserSession).where(UserSession.token_hash == hash_token(token or ""))
+    )
+    assert record is not None  # require_authenticated validated this very token
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
+    response.set_cookie(
+        MEDIA_COOKIE,
+        token or "",
+        max_age=max(0, int((record.expires_at - utcnow()).total_seconds())),
+        path=_MEDIA_COOKIE_PATH,
+        httponly=True,
+        samesite="strict",
+        # An HTTP LAN demo cannot set Secure (browsers would drop the cookie).
+        secure=request.url.scheme == "https",
+    )
+    return response
+
+
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 def logout(
     request: Request,
     principal: Principal = Depends(require_authenticated),
     session: Session = Depends(get_db),
 ) -> Response:
-    scheme, _, token = request.headers.get("authorization", "").partition(" ")
-    if scheme.lower() == "bearer" and token:
+    token = bearer_token(request)
+    if token:
         record = session.scalar(
             select(UserSession).where(UserSession.token_hash == hash_token(token))
         )
-        if record is not None and principal.user is not None and record.user_id == principal.user.id:
+        if (
+            record is not None
+            and principal.user is not None
+            and record.user_id == principal.user.id
+        ):
             record.revoked_at = utcnow()
             session.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
+    response.delete_cookie(MEDIA_COOKIE, path=_MEDIA_COOKIE_PATH)
+    return response
 
 
 @router.post(

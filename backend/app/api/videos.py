@@ -14,6 +14,7 @@ from ..config import Settings
 from ..deps import (
     Principal,
     get_db,
+    get_media_principal,
     get_optional_principal,
     get_project_or_404,
     get_video_or_404,
@@ -262,7 +263,7 @@ def delete_video(
 def stream_video(
     video_id: int,
     request: Request,
-    principal: Principal = Depends(get_optional_principal),
+    principal: Principal = Depends(get_media_principal),
     session: Session = Depends(get_db),
     storage: LocalStorage = Depends(storage_dep),
 ) -> Response:

@@ -18,6 +18,8 @@ from .security import hash_token
 from .services.media import FFmpegClipExtractor, FFmpegMediaProbe
 from .services.storage import LocalStorage
 
+MEDIA_COOKIE = "vlm_media"
+
 
 def settings_dep() -> Settings:
     return get_settings()
@@ -78,11 +80,34 @@ class Principal:
     is_authenticated: bool
 
 
-def _bearer_token(request: Request) -> str | None:
+def bearer_token(request: Request) -> str | None:
     scheme, _, token = request.headers.get("authorization", "").partition(" ")
     if scheme.lower() != "bearer" or not token:
         return None
     return token
+
+
+def principal_for_token(session: Session, token: str) -> Principal:
+    """Resolve a raw session token to its principal or raise ``401 INVALID_SESSION``.
+
+    Shared by the Bearer header and the media cookie so both are validated
+    identically: known hash, not revoked, not expired, user still active.
+    """
+    record = session.scalar(select(UserSession).where(UserSession.token_hash == hash_token(token)))
+    now = utcnow()
+    if record is not None and record.revoked_at is None and record.expires_at > now:
+        user = session.get(User, record.user_id)
+        if user is not None and user.is_active:
+            if record.last_seen_at < now - timedelta(seconds=60):
+                record.last_seen_at = now
+                session.commit()
+            return Principal(user=user, role=user.role, is_authenticated=True)
+    raise ApiError(
+        401,
+        "INVALID_SESSION",
+        "the session token is invalid, revoked or expired",
+        {"hint": "sign in again to obtain a new token"},
+    )
 
 
 def get_current_principal(
@@ -90,30 +115,10 @@ def get_current_principal(
     session: Session = Depends(get_db),
 ) -> Principal:
     settings: Settings = request.app.state.settings
-    token = _bearer_token(request)
+    token = bearer_token(request)
 
     if token:
-        record = session.scalar(
-            select(UserSession).where(UserSession.token_hash == hash_token(token))
-        )
-        now = utcnow()
-        if (
-            record is not None
-            and record.revoked_at is None
-            and record.expires_at > now
-        ):
-            user = session.get(User, record.user_id)
-            if user is not None and user.is_active:
-                if record.last_seen_at < now - timedelta(seconds=60):
-                    record.last_seen_at = now
-                    session.commit()
-                return Principal(user=user, role=user.role, is_authenticated=True)
-        raise ApiError(
-            401,
-            "INVALID_SESSION",
-            "the session token is invalid, revoked or expired",
-            {"hint": "sign in again to obtain a new token"},
-        )
+        return principal_for_token(session, token)
 
     if settings.auth_required:
         raise ApiError(
@@ -183,7 +188,7 @@ def get_optional_principal(
     ``401`` rather than silently degrading to anonymous.
     """
     settings: Settings = request.app.state.settings
-    token = _bearer_token(request)
+    token = bearer_token(request)
 
     if token:
         return get_current_principal(request, session)
@@ -193,15 +198,39 @@ def get_optional_principal(
     return Principal(user=None, role=UserRole.administrator, is_authenticated=False)
 
 
+def get_media_principal(
+    request: Request,
+    session: Session = Depends(get_db),
+) -> Principal:
+    """:func:`get_optional_principal` that also accepts the ``vlm_media`` cookie.
+
+    ``<video src>`` cannot send ``Authorization``, so ``POST /auth/media-session``
+    stores the session token in an HttpOnly cookie.  Only the two media GET routes
+    (``/videos/{id}/stream`` and ``/candidates/{id}/clip``) depend on this; every
+    other route ignores the cookie, so it cannot be used to drive the API
+    (CSRF-safe: no state-changing route reads it).  A Bearer header wins; a
+    presented cookie is validated exactly like a Bearer token.
+    """
+    if bearer_token(request) is None:
+        cookie = request.cookies.get(MEDIA_COOKIE)
+        if cookie:
+            return principal_for_token(session, cookie)
+    return get_optional_principal(request, session)
+
+
 __all__ = [
+    "MEDIA_COOKIE",
     "Principal",
+    "bearer_token",
     "extractor_dep",
     "get_current_principal",
     "get_db",
     "get_job_or_404",
+    "get_media_principal",
     "get_optional_principal",
     "get_project_or_404",
     "get_video_or_404",
+    "principal_for_token",
     "probe_dep",
     "require_authenticated",
     "require_roles",

@@ -339,16 +339,11 @@ async function checkTimestamp(s,p,project) {
   console.log('Legacy ZIP observation', JSON.stringify({...fields, archiveUsesProposalPreview:previewHash===archived_clip_sha256}));
 
 }
-// Exercise the two-entry cache against real protected media and disposable accounts.
+// Exercise cookie-streamed playback against real protected media and disposable accounts.
 async function reviewCache(s, ctx, p, project) {
-  await p.addInitScript(() => {
-    const live = window.liveReviewUrls = new Set();
-    const create = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
-    URL.createObjectURL = blob => { const url = create(blob); live.add(url); return url; };
-    URL.revokeObjectURL = url => { live.delete(url); revoke(url); };
-  });
-  const streams = [];
-  p.on('request', req => { if (req.url().endsWith('/stream')) streams.push(req); });
+  const blobs = [];
+  p.on('request', req => { if (req.url().startsWith('blob:')) blobs.push(req.url()); });
+  const mediaCookie = async () => (await ctx.cookies()).find(cookie => cookie.name === 'vlm_media');
   await clock(p);
   const admin = await login(s);
   await review(s,p,project,admin);
@@ -356,42 +351,29 @@ async function reviewCache(s, ctx, p, project) {
   const source = p.getByRole('button',{name:'Full video',exact:true});
   const clip = p.getByRole('button',{name:'Proposal preview',exact:true});
   await ready();
+  // The media cookie is the caller's own session token, HttpOnly and never readable from the page.
+  const cookie = await mediaCookie();
+  assert.equal(cookie?.value,admin);
+  assert.equal(cookie.httpOnly,true);
+  assert.equal(cookie.sameSite,'Strict');
+  assert.equal(await p.evaluate(() => document.cookie.includes('vlm_media')),false);
   const firstUrl = await p.locator('video').getAttribute('src');
+  assert.match(firstUrl,/^\/api\/v1\/videos\/\d+\/stream$/);
   await clip.click();
   await ready();
+  assert.match(await p.locator('video').getAttribute('src'),/^\/api\/v1\/candidates\/\d+\/clip$/);
   await source.click();
   await ready();
   assert.equal(await p.locator('video').getAttribute('src'),firstUrl);
-  assert.equal(streams.length,1);
   await reviewRows(p).nth(1).click();
-  await p.evaluate(() => {
-    const send = window.fetch;
-    window.fetch = (input, options) => {
-      if (!String(input).endsWith('/clip')) return send(input, options);
-      window.fetch = send;
-      window.heldClipSignal = options.signal;
-      return new Promise((_, reject) => options.signal.addEventListener('abort',
-        () => reject(options.signal.reason), { once:true }));
-    };
-  });
-  await clip.click();
-  await p.waitForFunction(() => Boolean(window.heldClipSignal));
-  await source.click();
-  await p.waitForFunction(() => window.heldClipSignal.aborted);
-  await clip.click();
   await ready();
-  // Thumbnail decoding holds its own short-lived URL; measure the player cache once rows have settled.
-  await p.waitForFunction(() => !document.querySelector('.cand__thumb[data-thumb="loading"]'));
-  assert.equal(await p.evaluate(() => liveReviewUrls.size),2);
   await note(p).fill('Cache expiry draft');
   await expire(s,admin);
   await advance(p);
   await signIn(p).waitFor();
-  assert.equal(await p.evaluate(() => liveReviewUrls.size),0);
   await uiLogin(p);
   await waitNote(p,'Cache expiry draft');
   await ready();
-  assert.notEqual(await p.locator('video').getAttribute('src'),firstUrl);
   await p.getByRole('tab',{name:/^Unreviewed/}).click();
   await reviewRows(p).nth(1).click();
   const successor = await reviewRows(p).nth(2).innerText();
@@ -403,11 +385,13 @@ async function reviewCache(s, ctx, p, project) {
   const replacement = await login(s,emailB);
   await storage(other,replacement);
   await head(p,'Datasets').waitFor();
-  assert.equal(await p.evaluate(() => liveReviewUrls.size),0);
   await p.goto(s.base+'/'+project.review);
   await ready();
-  assert.equal(streams.at(-1).headers().authorization,'Bearer '+replacement);
-  console.log('PASS cache reuse, canceled fetch, eviction, expiry, draft recovery, filtered successor and fresh account media');
+  // The new account's playback authenticates with its own cookie, minted from its own bearer token.
+  await p.waitForFunction(() => document.querySelector('video')?.readyState >= 2);
+  assert.equal((await mediaCookie())?.value,replacement);
+  assert.deepEqual(blobs,[]);
+  console.log('PASS media cookie playback, source/clip switching, expiry, draft recovery, filtered successor and fresh account media');
 }
 
 async function tabDrafts(s,ctx,p,project) {
@@ -597,7 +581,7 @@ async function datasetLifecycle(s, p, fixture) {
   await p.getByRole('link',{name:'Review candidates'}).click();
   await showReview(p);
   await p.waitForFunction(() => document.querySelector('video')?.readyState >= 1);
-  assert.match(await p.locator('video').getAttribute('src'), /^blob:/);
+  assert.match(await p.locator('video').getAttribute('src'), /^\/api\/v1\/videos\/\d+\/stream$/);
   await p.waitForFunction(() => Math.abs(document.querySelector('video').currentTime - Number(document.querySelector('#bound-start').value)) < 0.1);
   const legend = p.getByRole('list',{name:'Video timeline legend'});
   const themeToggle = p.getByRole('button',{name:/Switch to .* theme/});
@@ -611,7 +595,7 @@ async function datasetLifecycle(s, p, fixture) {
   const previewButton = p.getByRole('button',{name:'Proposal preview',exact:true});
   await previewButton.click();
   await p.waitForFunction(() => document.querySelector('video')?.readyState >= 1);
-  assert.match(await p.locator('video').getAttribute('src'), /^blob:/);
+  assert.match(await p.locator('video').getAttribute('src'), /^\/api\/v1\/candidates\/\d+\/clip$/);
   const preview = await p.getByText(/ · Stored preview /).innerText();
   const currentStart = Number(await field(p,'start').inputValue());
   const candidates = await s.json('get','/searches/'+result.id+'/candidates',200,{headers:admin});
