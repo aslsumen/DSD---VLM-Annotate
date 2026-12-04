@@ -180,6 +180,15 @@ Environment variables (prefix `VLM_`) or a `.env` file at the repository root. T
 | `VLM_CORS_ORIGINS` | localhost:5173/4173 | JSON list for the dev frontend |
 | `VLM_FFMPEG_BINARY` | *(auto)* | Override the ffmpeg executable |
 | `VLM_AUTO_CREATE_SCHEMA` | `true` | Dev convenience; use Alembic in production |
+| `GEMINI_API_KEY` | *(empty)* | Optional. Enables prompt refinement (`POST /api/v1/prompts/refine`) and the `gemini` grounding adapter. Never commit it |
+| `VLM_GEMINI_MODEL` | `gemini-3.6-flash` | Gemini Flash model used for the adapter and prompt refinement |
+| `VLM_GEMINI_REFINE_TIMEOUT_SECONDS` | `120` | Timeout for one refinement request (free tier can be slow) |
+| `VLM_GEMINI_TIMEOUT_SECONDS` | `120` | Timeout for one Gemini grounding request |
+| `VLM_GEMINI_FRAME_FPS` | `1.0` | Frames sampled per second for grounding (small JPEGs) |
+| `VLM_GEMINI_MAX_FRAME_SIDE` | `512` | Longest frame side in pixels (≈258 image tokens) |
+| `VLM_GEMINI_FRAMES_PER_REQUEST` | `600` | Frames batched in one `generateContent` call (payload-bound) |
+| `VLM_GEMINI_MAX_FRAMES` | `3600` | Hard cap on sampled frames per video |
+| `VLM_GEMINI_MAX_REQUEST_BYTES` | `12582912` | Inline frame payload cap per request (12 MB) |
 
 > Never commit `.env`. It is git-ignored.
 
@@ -207,6 +216,27 @@ searches on the same video run faster. Size the data volume for the cap (`featur
 least recently used entries are evicted; a 5 min video searched once took about 2 GB). To disable or shrink it, set
 `feature_cache: {dir: null}` or a smaller `max_gb` in the YAML named by `VLM_VIDEOJEV_CONFIG`. Details:
 [ARCHITECTURE.md](ARCHITECTURE.md#visual-feature-cache).
+
+### 5.2 Prompt refinement and the `gemini` adapter
+
+Install the optional SDK and set a key:
+
+```bash
+pip install "google-genai>=3.2,<4.0"
+# Put GEMINI_API_KEY in .env (git-ignored) or the process environment.
+```
+
+`POST /api/v1/prompts/refine` turns a vague prompt into a visual, atomic query and returns
+`refined_prompt`, `improvements` and `suggestions`. Without a key it answers
+`503 GEMINI_NOT_CONFIGURED`; quota, timeout and malformed-model-output errors have their own codes.
+The same key enables the `gemini` model adapter, which samples small JPEG frames (512 px max side,
+1 fps) and batches them into one `generateContent` request when they fit (600 frames and 12 MB
+inline payload per request, about 155k input tokens). That keeps a short video at one request and
+a few thousand tokens instead of uploading the whole file. The model defaults to a Flash model; see
+[customer/CUSTOMER_DECISIONS.md](customer/CUSTOMER_DECISIONS.md#5-gemini-free-tier-operating-strategy)
+for the free-tier quotas and token strategy.
+It is listed as unavailable when the key is absent, so the
+mock adapter remains the safe default for demos and CI.
 
 To check a GPU host end to end with the real model (API and worker running, several minutes per video):
 

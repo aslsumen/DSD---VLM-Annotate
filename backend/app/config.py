@@ -11,7 +11,7 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
@@ -90,6 +90,23 @@ class Settings(BaseSettings):
     # YAML settings file for the VideoJev engine (video_grounding); None = engine defaults.
     videojev_config: str | None = None
 
+    # --- prompt refinement (Gemini API) -------------------------------
+    # GEMINI_API_KEY is the customer-facing name; VLM_GEMINI_API_KEY also works
+    # for deployments that keep every setting behind the VLM_ prefix.
+    gemini_api_key: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("GEMINI_API_KEY", "VLM_GEMINI_API_KEY"),
+    )
+    gemini_model: str = "gemini-3.6-flash"
+    gemini_refine_timeout_seconds: float = 120.0
+    # Frame-sampling strategy for the Gemini grounding adapter (free-tier friendly).
+    gemini_timeout_seconds: float = 120.0
+    gemini_frame_fps: float = 1.0
+    gemini_max_frame_side: int = 512
+    gemini_frames_per_request: int = 600
+    gemini_max_frames: int = 3600
+    gemini_max_request_bytes: int = 12 * 1024 * 1024
+
     # --- worker -------------------------------------------------------
     worker_poll_interval_seconds: float = 1.0
     worker_max_attempts: int = 3
@@ -125,9 +142,12 @@ class Settings(BaseSettings):
             if not path.is_absolute():
                 path = REPO_ROOT / path
             if path.as_posix() != url.database:
-                self.database_url = url.set(database=path.as_posix()).render_as_string(
+                # SQLAlchemy renders a Windows drive colon as %3A, which SQLite
+                # cannot open.  Keep the documented ``sqlite:///C:/...`` form.
+                rendered = url.set(database=path.as_posix()).render_as_string(
                     hide_password=False
                 )
+                self.database_url = rendered.replace("%3A", ":")
         return self
 
     @field_validator("allowed_video_extensions")

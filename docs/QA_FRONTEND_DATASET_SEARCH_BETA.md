@@ -1,3 +1,9 @@
+# Current review behavior — 5 December 2026
+
+Decisions are reversible. The current reviewer can update or clear a verdict. Historical finality expectations below applied to the earlier build. Cross-reviewer overwrite protection remains open in #68. The Firefox regression checks cancellation, reuse of the original full-video blob URL and its revocation on leaving review.
+
+On the local PR branch with main at fa8525c, all 105 frontend unit tests and the production build passed. Chromium passed the browser suite and focused review UX checks, including changing and restoring a saved note. Native Firefox 161.0.1 passed reviewer regressions through cache reuse, revocation and account replacement. Chromium Beta passed immediate interval validation and still reported two successful concurrent verdicts (#68). Backend pytest reported 221 passed, one known macOS storage failure (#55) and one skipped live Gemini test (no key).
+
 # Frontend dataset migration · Beta QA · 3 December 2026
 
 ## Export and Safari acceptance update

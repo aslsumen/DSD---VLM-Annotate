@@ -82,3 +82,34 @@ smaller/quantised further, or cloud/API must be used.
 10. **Mobile review** — still required?
 11. **Audio-dependent prompts** — flag for review only, or plan audio later?
 12. **Deletion/retention** — when are videos and annotations deleted, and by whom?
+
+## 5. Gemini free-tier operating strategy
+
+Implementation note agreed for the Google AI Studio **Free Tier** (limits supplied by the customer;
+the Google AI Studio console remains the authoritative source if Google changes them).
+
+| Constraint | Value used by the implementation | How the code respects it |
+|---|---|---|
+| Model family | Gemini **Flash** (`gemini-3.6-flash` by default) | `VLM_GEMINI_MODEL`; no Pro model in the default path |
+| Requests per day | 1,500 RPD | one refinement request per button press; one grounding request per short video / frame batch |
+| Input tokens per minute | 1M TPM | 600 frames per batch ≈ 600 × 258 ≈ 155k image tokens, so at most about 6 full batches fit in a minute |
+| Image cost | ≈258 tokens per image up to 512×512 px | every frame is scaled to 512 px on its longest side and JPEG-compressed |
+| Images per request | up to ≈3,600 | adapter caps a batch at 600 frames / 12 MB inline payload by default to stay well below the request payload limit and TPM |
+| Timeout | free tier can be slow | 120 s timeout for refinement and grounding; a 504/deadline is reported as `GEMINI_TIMEOUT` |
+
+**Prompt refinement** (`POST /api/v1/prompts/refine`): one small text request, no video, so it
+normally consumes well under 1k tokens. Measured live on 2026-12-04: HTTP 200, `gemini-3.6-flash`,
+valid refined prompt with improvements and suggestions, ≈29 s latency.
+
+**Grounding** (`GeminiAdapter`): the adapter does **not** upload the full video through the Files
+API. It samples frames at 1 fps (configurable), scales them to 512 px max side, and sends them in
+chronological batches with their timestamps in a single `generateContent` call. A 4-second test video
+therefore used one request and 4,601 prompt + 69 output tokens (4,973 total), returning
+`0.0–4.0 s` as a valid interval. A 10-minute video is 600 frames ≈155k input tokens (one request);
+a 1-hour video is capped at 3,600 frames and split into six 600-frame requests. The measured
+4-second request used 4,601 prompt + 69 output tokens (4,906 total); this keeps the
+adapter inside 1M TPM and avoids unnecessary Files API uploads/storage.
+
+**Secrets:** the key lives only in the local, git-ignored `.env`; it is never printed, committed,
+documented or sent to the browser. Only sampled frames and the prompt are sent to Gemini.
+

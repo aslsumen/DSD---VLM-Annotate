@@ -5,6 +5,7 @@ from __future__ import annotations
 from ..config import Settings
 from ..errors import ApiError
 from . import VLMAdapter
+from .gemini import GeminiAdapter
 from .mock import MockTemporalAdapter
 from .qwen import Qwen25VLAdapter
 from .videojev import VideoJevAdapter
@@ -14,6 +15,16 @@ def _build(settings: Settings) -> dict[str, VLMAdapter]:
     return {
         "mock": MockTemporalAdapter(seed_salt=settings.mock_seed_salt),
         "qwen2.5-vl": Qwen25VLAdapter(),
+        "gemini": GeminiAdapter(
+            settings.gemini_api_key,
+            settings.gemini_model,
+            timeout_seconds=settings.gemini_timeout_seconds,
+            frame_fps=settings.gemini_frame_fps,
+            max_frame_side=settings.gemini_max_frame_side,
+            frames_per_request=settings.gemini_frames_per_request,
+            max_frames=settings.gemini_max_frames,
+            max_request_bytes=settings.gemini_max_request_bytes,
+        ),
         "videojev": VideoJevAdapter(settings.videojev_config),
     }
 

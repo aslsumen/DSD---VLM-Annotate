@@ -6,6 +6,7 @@ import { useApiData, useStatusPolling } from "../lib/hooks";
 import { prepareSearch } from "../lib/operations";
 import { navigate } from "../lib/router";
 import { promptTitle } from "../lib/search";
+import type { PromptRefineResult } from "../types";
 
 /** Example prompts from the customer (Requirements Definition v1.2, PR-1; CE). */
 const EXAMPLES = [
@@ -33,6 +34,10 @@ export function NewSearchPage({ datasetId }: { datasetId: number }) {
   const submitting = useRef(false);
   const [pending, setPending] = useState<ReturnType<typeof prepareSearch> | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
+  const [instructions, setInstructions] = useState("");
+  const [refining, setRefining] = useState(false);
+  const [refinement, setRefinement] = useState<PromptRefineResult | null>(null);
+  const [refineError, setRefineError] = useState<ApiError | null>(null);
 
   // An upload still in flight has no Video row yet (the backend creates it as `ready` when the POST ends), so
   // keep refreshing until a video is ready and none is still processing. Reloads keep the form state.
@@ -66,6 +71,22 @@ export function NewSearchPage({ datasetId }: { datasetId: number }) {
   const autoTitle = promptTitle(trimmed);
   const canSubmit = pending !== null || (trimmed.length >= 3 && ready.length > 0);
   const lockInputs = busy || pending !== null;
+
+  async function improvePrompt() {
+    if (trimmed.length < 3 || refining || lockInputs) return;
+    setRefining(true);
+    setRefineError(null);
+    try {
+      setRefinement(await api.refinePrompt({
+        prompt: trimmed,
+        instructions: instructions.trim() || undefined,
+      }));
+    } catch (failure) {
+      setRefineError(toApiError(failure));
+    } finally {
+      setRefining(false);
+    }
+  }
 
   async function run() {
     if (submitting.current || !canSubmit) return;
@@ -144,6 +165,88 @@ export function NewSearchPage({ datasetId }: { datasetId: number }) {
               ))}
             </div>
           </div>
+          <div className="field">
+            <label htmlFor="search-instructions">
+              Guidance for the improver <span className="muted">(optional)</span>
+            </label>
+            <input
+              id="search-instructions"
+              className="input"
+              value={instructions}
+              maxLength={1000}
+              disabled={lockInputs || refining}
+              onChange={(event) => setInstructions(event.target.value)}
+              placeholder="e.g. make it more visual, split it into short actions, name the object"
+            />
+            <div className="row">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                disabled={trimmed.length < 3 || refining || lockInputs}
+                onClick={() => void improvePrompt()}
+              >
+                {refining ? "Improving…" : "Improve prompt"}
+              </button>
+              <span className="muted small">
+                Rewrites the prompt for temporal video grounding; you can edit the result before searching.
+              </span>
+            </div>
+          </div>
+          {refineError ? (
+            <ErrorNotice error={refineError} title="The prompt could not be improved" />
+          ) : null}
+          {refinement ? (
+            <div className="prompt-refine" role="status" aria-live="polite">
+              <div className="section-title">
+                <h3>Improved prompt</h3>
+                <span className="muted small">
+                  {refinement.model ? `Gemini · ${refinement.model}` : "Suggested rewrite"}
+                </span>
+              </div>
+              <textarea
+                className="input input--prompt"
+                readOnly
+                rows={4}
+                value={refinement.refined_prompt}
+                aria-label="Improved prompt"
+              />
+              {refinement.improvements.length > 0 ? (
+                <div className="stack-sm">
+                  <span className="label">What changed</span>
+                  <ul className="prompt-refine__list">
+                    {refinement.improvements.map((item) => <li key={item}>{item}</li>)}
+                  </ul>
+                </div>
+              ) : null}
+              {refinement.suggestions.length > 0 ? (
+                <div className="stack-sm">
+                  <span className="label">Optional follow-ups</span>
+                  <ul className="prompt-refine__list">
+                    {refinement.suggestions.map((item) => <li key={item}>{item}</li>)}
+                  </ul>
+                </div>
+              ) : null}
+              <div className="row">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => {
+                    setPrompt(refinement.refined_prompt);
+                    setRefinement(null);
+                  }}
+                >
+                  Apply to prompt
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => setRefinement(null)}
+                >
+                  Discard
+                </button>
+              </div>
+            </div>
+          ) : null}
           <div className="field">
             <label htmlFor="search-name">
               Short name <span className="muted">(optional)</span>

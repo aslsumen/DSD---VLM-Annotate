@@ -126,7 +126,7 @@ Legacy project links and pre-cutover dataset/search bookmarks open the dataset l
 - A full-video strip shows every candidate of that video; a zoomed track with
   draggable start/end handles, ±0.5 s steppers and numeric fields adjusts the
   bounds (REV-2). The model times stay stored (NFR-5).
-- **Accept / Reject** are equal-size buttons. Saved decisions become read-only in this UI.
+- **Accept / Reject** are equal-size buttons. Reviewers can change or clear their decisions. Unsaved edits are labeled until a verdict is saved.
 - A **Mock candidates** banner is shown when the search used the `mock` model.
 
 | Key | Action |

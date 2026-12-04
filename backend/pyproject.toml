@@ -16,6 +16,7 @@ dependencies = [
   "alembic>=1.13,<2.0",
   "python-multipart>=0.0.9",
   "imageio-ffmpeg>=0.5,<1.0",
+  "google-genai>=3.2,<4.0",
 ]
 
 [project.optional-dependencies]

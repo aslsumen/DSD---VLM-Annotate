@@ -140,7 +140,6 @@ def test_delete_video_cleans_engine_files_written_by_in_flight_job(client, worke
 
 def test_upload_persists_normalized_probe_duration(client, app, monkeypatch) -> None:
     import imageio_ffmpeg
-
     from app.services.media import FFmpegMediaProbe
 
     monkeypatch.setattr(app.state, "probe", FFmpegMediaProbe())

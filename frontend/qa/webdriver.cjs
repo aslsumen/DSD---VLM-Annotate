@@ -137,7 +137,7 @@ module.exports = async function smoke(server, fixture, email, password, expire, 
       await script(`const send = window.fetch.bind(window);
         const revoke = URL.revokeObjectURL.bind(URL);
         const create = URL.createObjectURL.bind(URL);
-        window.media = { urls:[], revoked:[], started:false, aborted:false };
+        window.media = { full:document.querySelector("video").currentSrc, urls:[], revoked:[], started:false, aborted:false };
         URL.createObjectURL = blob => { const url = create(blob); media.urls.push(url); return url; };
         URL.revokeObjectURL = url => { media.revoked.push(url); revoke(url); };
         window.fetch = (input, options) => {
@@ -151,9 +151,9 @@ module.exports = async function smoke(server, fixture, email, password, expire, 
       await clickText('Proposal preview');
       await waitFor('media.started');
       await clickText('Full');
-      await waitFor("media.aborted && media.urls.length > 0 && document.querySelector('video')?.readyState >= 2");
+      await waitFor("media.aborted && media.urls.length === 0 && document.querySelector('video')?.currentSrc === media.full && document.querySelector('video')?.readyState >= 2");
       await goto('#/');
-      await waitFor('media.urls.every(url => media.revoked.includes(url))');
+      await waitFor('media.revoked.includes(media.full) && media.urls.every(url => media.revoked.includes(url))');
       console.log('PASS media AbortSignal on source change and object URL revocation on exit');
       await goto(fixture.review);
       await waitFor("document.querySelector('#review-note')");

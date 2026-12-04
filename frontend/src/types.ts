@@ -231,3 +231,19 @@ export interface InvitationCreated {
   /** Returned once: no mail transport exists yet, so the inviter shares the link. */
   token: string;
 }
+
+// --------------------------------------------------------------------------- //
+// Prompt refinement (`POST /prompts/refine`)
+// --------------------------------------------------------------------------- //
+
+export interface PromptRefineInput {
+  prompt: string;
+  instructions?: string;
+}
+
+export interface PromptRefineResult {
+  refined_prompt: string;
+  improvements: string[];
+  suggestions: string[];
+  model: string | null;
+}

@@ -130,6 +130,7 @@ Not called by the browser. Worker → engine:
 | Export | `POST/GET /api/v1/projects/{id}/exports`, `GET/DELETE /api/v1/exports/{id}`, `GET /api/v1/exports/{id}/download` |
 | Auth (Sprint 3) | `POST /api/v1/auth/bootstrap` (`X-Bootstrap-Token`, first admin only), `POST /api/v1/auth/login`, `POST /api/v1/auth/accept-invitation`, `GET /api/v1/auth/me`, `POST /api/v1/auth/logout`, `POST /api/v1/auth/invitations`, `GET /api/v1/auth/users` |
 | Datasets (Sprint 3) | `POST/GET /api/v1/datasets`, `GET /api/v1/datasets/{id}`, `GET/POST /api/v1/datasets/{id}/members`, `POST/GET /api/v1/datasets/{id}/videos` |
+| Prompt refinement (optional) | `POST /api/v1/prompts/refine` with `{prompt, instructions?}` → `{refined_prompt, improvements[], suggestions[], model}`; uses `GEMINI_API_KEY` and returns `503 GEMINI_NOT_CONFIGURED` when absent |
 | Searches (Sprint 3) | `POST /api/v1/datasets/{id}/searches` (202, fan-out, optional `Idempotency-Key`), `GET /api/v1/datasets/{id}/searches` (list, filters `status`, `limit`, `offset`), `GET /api/v1/searches/{id}` (aggregated status + per-video results), `POST /api/v1/datasets/{id}/searches/{search_id}/cancel` (200, idempotent once settled), `POST /api/v1/datasets/{id}/searches/{search_id}/retry` (202, re-queues only the failed videos; `409 SEARCH_NOT_RETRYABLE` when none), `GET /api/v1/searches/{id}/candidates` |
 | System | `GET /api/v1/health`, `/api/v1/adapters`, `/api/v1/system/media`, `/api/docs` |
 
@@ -150,7 +151,7 @@ auth and search routes are added **additively under `/api/v1`** rather than behi
 paths that change no frozen endpoint — §8's "decide in Sprint 3" is resolved in favour of extending `/api/v1`.
 
 Behavioural guarantees of that API (timestamps, unreviewed semantics, error envelope, range streaming) are
-tested by the pytest suite (179 tests on 2026-11-27) and are the part to carry into the new contract.
+tested by the pytest suite (221 tests on 2026-12-04) and are the part to carry into the new contract.
 
 **Job cancel and lost workers.** `POST /api/v1/jobs/{id}/cancel` works on `queued` and `running` jobs; a running
 worker stops at its next progress tick and its result is discarded. A running job whose worker stops
@@ -297,10 +298,10 @@ it is visible to administrators only and `404` to everyone else. Annotating need
 it is the annotator's job. Note that lazily created annotations (`PUT /candidates/{id}/annotation`) still take
 `reviewer` from the payload; the session identity is not yet written there.
 
-**Exhaustive adapters.** An adapter that reports `exhaustive` (currently `videojev`) returns every event it
+**Exhaustive adapters.** An adapter that reports `exhaustive` (currently `videojev` and `gemini`) returns every event it
 finds: the `max_candidates_per_job` cap does not apply, candidates are ranked by score descending, and zero
 events is a successful job with an empty candidate list (the action does not occur in that video). Other
 adapters keep the cap (earliest 12 by start time) and fail a job that yields no candidates.
 
 Behavioural guarantees of that API (timestamps, unreviewed semantics, error envelope, range streaming) are
-tested by the pytest suite (179 tests on 2026-11-27) and are the part to carry into the new contract.
+tested by the pytest suite (221 tests on 2026-12-04) and are the part to carry into the new contract.

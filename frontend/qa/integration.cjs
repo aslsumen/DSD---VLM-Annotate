@@ -567,6 +567,11 @@ async function datasetLifecycle(s, p, fixture) {
   await field(p,'end').fill(String(start + 1));
   await accept(p).click();
   await p.getByText(/Saved annotation · /).waitFor();
+  const savedNote = await note(p).inputValue();
+  await note(p).fill(savedNote + ' draft');
+  await p.getByText(/Unsaved annotation · /).waitFor();
+  await note(p).fill(savedNote);
+  await p.getByText(/Saved annotation · /).waitFor();
   assert.equal(await p.getByText(/ · Stored preview /).innerText(),preview);
   await p.getByRole('button',{name:'Full video',exact:true}).click();
   await p.waitForFunction(t => Math.abs(document.querySelector('video').currentTime - t) < .1 &&

@@ -1720,6 +1720,29 @@ a.dataset-card:hover {
   padding-bottom: 9px;
 }
 
+.prompt-refine {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--color-divider);
+  background: var(--color-surface);
+}
+.prompt-refine__list {
+  margin: 0;
+  padding-left: 20px;
+  color: var(--muted);
+}
+.prompt-refine__list li + li {
+  margin-top: 4px;
+}
+
+.review-decision-current {  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
 .decide {
   display: grid;
   grid-template-columns: 1fr 1fr;
