@@ -1,0 +1,1702 @@
+{
+ "source": "2026-12-04 full run of the 53 held-out videos (20 ROAD, 33 YouCook2), one run per video, VideoJev-4B, default config, verify off; scored with scripts/heldout_bench.py score (video-level bootstrap, 2000 resamples, seed 0). Window predictions and videos are not archived here.",
+ "model": {
+  "id": "ZhuYuhan/VideoJev-4B",
+  "revision": "b614f1a6248ba1f169cd3bec9e4392758b566e5d"
+ },
+ "hardware": {
+  "Colab L4 24 GB": {
+   "videos": "14 ROAD + 33 YouCook2",
+   "dates": "2026-12-02..2026-12-04",
+   "dtype": "bf16",
+   "attn_implementation": "sdpa",
+   "memory": "no cap"
+  },
+  "RTX 3070 Laptop 8 GB": {
+   "videos": "6 ROAD (the tuning set minus 2014-06-25-16-45-34_stereo_centre_02)",
+   "memory": "6 GiB GPU cap",
+   "attn_implementation": "flash-attention",
+   "frames": "full frames, no OOM downgrade"
+  }
+ },
+ "subsets": {
+  "road_tuning_7": [
+   "2014-06-25-16-45-34_stereo_centre_02",
+   "2014-06-26-09-53-12_stereo_centre_02",
+   "2014-07-14-14-49-50_stereo_centre_01",
+   "2014-07-14-15-42-55_stereo_centre_03",
+   "2014-08-08-13-15-11_stereo_centre_01",
+   "2014-11-14-16-34-33_stereo_centre_06",
+   "2014-11-18-13-20-12_stereo_centre_05"
+  ],
+  "road_untouched_13": [
+   "2014-06-26-09-31-18_stereo_centre_02",
+   "2014-11-21-16-07-03_stereo_centre_01",
+   "2014-11-25-09-18-32_stereo_centre_04",
+   "2014-12-09-13-21-02_stereo_centre_01",
+   "2014-12-10-18-10-50_stereo_centre_02",
+   "2015-02-03-08-45-10_stereo_centre_02",
+   "2015-02-03-19-43-11_stereo_centre_04",
+   "2015-02-06-13-57-16_stereo_centre_01",
+   "2015-02-06-13-57-16_stereo_centre_02",
+   "2015-02-13-09-16-26_stereo_centre_02",
+   "2015-02-13-09-16-26_stereo_centre_05",
+   "2015-02-24-12-32-19_stereo_centre_04",
+   "2015-03-03-11-31-36_stereo_centre_01"
+  ]
+ },
+ "run_checks": {
+  "scan_complete": true,
+  "oom_downgrades": 0,
+  "coverage_gaps": 0,
+  "permanent_failed": 0
+ },
+ "results": {
+  "all": {
+   "yc": {
+    "videos": 33,
+    "missing_units": [],
+    "video_hours": 3.65,
+    "before_verify": {
+     "recall": [
+      0.8633333333333333,
+      0.8090614886731392,
+      0.9097472924187726
+     ],
+     "complete_clip_rate": [
+      0.7915057915057915,
+      0.7198443579766537,
+      0.8594377510040161
+     ],
+     "boundary_adjust_mean": [
+      3.91023166023166,
+      3.3312274368231045,
+      4.622448979591836
+     ],
+     "candidates_per_present_prompt": [
+      5.716666666666667,
+      5.149305555555555,
+      6.32258064516129
+     ],
+     "candidates_per_absent_prompt": [
+      3.5555555555555554,
+      2.8686868686868685,
+      4.292929292929293
+     ],
+     "coverage": [
+      0.9033333333333333,
+      0.8580441640378549,
+      0.9444444444444444
+     ],
+     "coverage_chance": [
+      0.20765153070801468,
+      0.1817280210339013,
+      0.23677890747535918
+     ],
+     "coverage_lift": [
+      0.6956818026253186,
+      0.6519751031362834,
+      0.737479169754942
+     ],
+     "in_clip_all": [
+      0.78,
+      0.7119205298013245,
+      0.8464163822525598
+     ],
+     "review_load": [
+      0.21026695496036657,
+      0.18393780053653275,
+      0.24006962422903247
+     ],
+     "absent_events": 352,
+     "gt": 300,
+     "hits": 259
+    },
+    "after_verify": {
+     "recall": [
+      0.8633333333333333,
+      0.8090614886731392,
+      0.9097472924187726
+     ],
+     "complete_clip_rate": [
+      0.7915057915057915,
+      0.7198443579766537,
+      0.8594377510040161
+     ],
+     "boundary_adjust_mean": [
+      3.91023166023166,
+      3.3312274368231045,
+      4.622448979591836
+     ],
+     "candidates_per_present_prompt": [
+      5.716666666666667,
+      5.149305555555555,
+      6.32258064516129
+     ],
+     "candidates_per_absent_prompt": [
+      3.5555555555555554,
+      2.8686868686868685,
+      4.292929292929293
+     ],
+     "coverage": [
+      0.9033333333333333,
+      0.8580441640378549,
+      0.9444444444444444
+     ],
+     "coverage_chance": [
+      0.20765153070801468,
+      0.1817280210339013,
+      0.23677890747535918
+     ],
+     "coverage_lift": [
+      0.6956818026253186,
+      0.6519751031362834,
+      0.737479169754942
+     ],
+     "in_clip_all": [
+      0.78,
+      0.7119205298013245,
+      0.8464163822525598
+     ],
+     "review_load": [
+      0.21026695496036657,
+      0.18393780053653275,
+      0.24006962422903247
+     ],
+     "absent_events": 352,
+     "gt": 300,
+     "hits": 259
+    },
+    "recall_by_prompt_before_verify": {
+     "s0": "26/33",
+     "s1": "30/33",
+     "s10": "9/10",
+     "s11": "7/7",
+     "s12": "5/5",
+     "s13": "2/3",
+     "s14": "0/1",
+     "s2": "30/33",
+     "s3": "28/32",
+     "s4": "28/32",
+     "s5": "23/30",
+     "s6": "24/29",
+     "s7": "22/24",
+     "s8": "13/16",
+     "s9": "12/12"
+    },
+    "coverage_by_prompt": {
+     "s0": "30/33",
+     "s1": "29/33",
+     "s10": "9/10",
+     "s11": "7/7",
+     "s12": "5/5",
+     "s13": "3/3",
+     "s14": "1/1",
+     "s2": "31/33",
+     "s3": "28/32",
+     "s4": "27/32",
+     "s5": "27/30",
+     "s6": "25/29",
+     "s7": "24/24",
+     "s8": "14/16",
+     "s9": "11/12"
+    },
+    "coverage_chance_by_prompt": {
+     "s0": 0.231,
+     "s1": 0.201,
+     "s10": 0.188,
+     "s11": 0.176,
+     "s12": 0.192,
+     "s13": 0.341,
+     "s14": 0.72,
+     "s2": 0.213,
+     "s3": 0.165,
+     "s4": 0.235,
+     "s5": 0.206,
+     "s6": 0.146,
+     "s7": 0.252,
+     "s8": 0.227,
+     "s9": 0.193
+    },
+    "timing_s": {
+     "scan_s": 13133.2,
+     "refine_s": 16507.9,
+     "verify_s": 0.0,
+     "export_s": 4.0
+    },
+    "rtf_no_verify": 2.25,
+    "verify_ratio": 0.0
+   },
+   "road": {
+    "videos": 20,
+    "missing_units": [],
+    "video_hours": 2.75,
+    "before_verify": {
+     "recall": [
+      0.47478991596638653,
+      0.3968871595330739,
+      0.5665236051502146
+     ],
+     "complete_clip_rate": [
+      0.8672566371681416,
+      0.7868852459016393,
+      0.944954128440367
+     ],
+     "boundary_adjust_mean": [
+      6.793510324483779,
+      4.866604477611943,
+      9.437121212121214
+     ],
+     "candidates_per_present_prompt": [
+      9.36144578313253,
+      8.633333333333333,
+      10.085365853658537
+     ],
+     "candidates_per_absent_prompt": [
+      8.298245614035087,
+      7.549019607843137,
+      9.014492753623188
+     ],
+     "coverage": [
+      0.8949579831932774,
+      0.8582375478927203,
+      0.9308943089430894
+     ],
+     "coverage_chance": [
+      0.6725408104305951,
+      0.6364485972151592,
+      0.7127732702198583
+     ],
+     "coverage_lift": [
+      0.22241717276268216,
+      0.17743174587208277,
+      0.2699332536846191
+     ],
+     "in_clip_all": [
+      0.8697478991596639,
+      0.8235294117647058,
+      0.9136363636363637
+     ],
+     "review_load": [
+      0.5906891867114604,
+      0.5611479653056326,
+      0.6225465267103601
+     ],
+     "absent_events": 473,
+     "gt": 238,
+     "hits": 113
+    },
+    "after_verify": {
+     "recall": [
+      0.47478991596638653,
+      0.3968871595330739,
+      0.5665236051502146
+     ],
+     "complete_clip_rate": [
+      0.8672566371681416,
+      0.7868852459016393,
+      0.944954128440367
+     ],
+     "boundary_adjust_mean": [
+      6.793510324483779,
+      4.866604477611943,
+      9.437121212121214
+     ],
+     "candidates_per_present_prompt": [
+      9.36144578313253,
+      8.633333333333333,
+      10.085365853658537
+     ],
+     "candidates_per_absent_prompt": [
+      8.298245614035087,
+      7.549019607843137,
+      9.014492753623188
+     ],
+     "coverage": [
+      0.8949579831932774,
+      0.8582375478927203,
+      0.9308943089430894
+     ],
+     "coverage_chance": [
+      0.6725408104305951,
+      0.6364485972151592,
+      0.7127732702198583
+     ],
+     "coverage_lift": [
+      0.22241717276268216,
+      0.17743174587208277,
+      0.2699332536846191
+     ],
+     "in_clip_all": [
+      0.8697478991596639,
+      0.8235294117647058,
+      0.9136363636363637
+     ],
+     "review_load": [
+      0.5906891867114604,
+      0.5611479653056326,
+      0.6225465267103601
+     ],
+     "absent_events": 473,
+     "gt": 238,
+     "hits": 113
+    },
+    "recall_by_prompt_before_verify": {
+     "move_left": "0/12",
+     "move_right": "0/12",
+     "overtake": "3/12",
+     "stop": "35/100",
+     "turn_left": "33/54",
+     "turn_right": "42/48"
+    },
+    "coverage_by_prompt": {
+     "move_left": "11/12",
+     "move_right": "9/12",
+     "overtake": "9/12",
+     "stop": "100/100",
+     "turn_left": "42/54",
+     "turn_right": "42/48"
+    },
+    "coverage_chance_by_prompt": {
+     "move_left": 0.825,
+     "move_right": 0.834,
+     "overtake": 0.529,
+     "stop": 0.901,
+     "turn_left": 0.421,
+     "turn_right": 0.435
+    },
+    "timing_s": {
+     "scan_s": 8556.7,
+     "refine_s": 17728.1,
+     "verify_s": 0.0,
+     "export_s": 2.8
+    },
+    "rtf_no_verify": 2.66,
+    "verify_ratio": 0.0
+   }
+  },
+  "road_tuning_7": {
+   "videos": 7,
+   "missing_units": [],
+   "video_hours": 0.94,
+   "before_verify": {
+    "recall": [
+     0.4375,
+     0.33695652173913043,
+     0.5869565217391305
+    ],
+    "complete_clip_rate": [
+     0.9523809523809523,
+     0.8918918918918919,
+     1.0
+    ],
+    "boundary_adjust_mean": [
+     6.581349206349208,
+     4.384689922480622,
+     9.51881720430108
+    ],
+    "candidates_per_present_prompt": [
+     9.0,
+     7.611111111111111,
+     10.333333333333334
+    ],
+    "candidates_per_absent_prompt": [
+     7.6875,
+     6.615384615384615,
+     8.444444444444445
+    ],
+    "coverage": [
+     0.8958333333333334,
+     0.8367346938775511,
+     0.9574468085106383
+    ],
+    "coverage_chance": [
+     0.6751087053469362,
+     0.6186119378875717,
+     0.7506323648826018
+    ],
+    "coverage_lift": [
+     0.2207246279863971,
+     0.15187252737862614,
+     0.30692604025205295
+    ],
+    "in_clip_all": [
+     0.8854166666666666,
+     0.8245614035087719,
+     0.9577464788732394
+    ],
+    "review_load": [
+     0.5899322052443093,
+     0.5363657684890811,
+     0.6547993175900152
+    ],
+    "absent_events": 123,
+    "gt": 96,
+    "hits": 42
+   },
+   "after_verify": {
+    "recall": [
+     0.4375,
+     0.33695652173913043,
+     0.5869565217391305
+    ],
+    "complete_clip_rate": [
+     0.9523809523809523,
+     0.8918918918918919,
+     1.0
+    ],
+    "boundary_adjust_mean": [
+     6.581349206349208,
+     4.384689922480622,
+     9.51881720430108
+    ],
+    "candidates_per_present_prompt": [
+     9.0,
+     7.611111111111111,
+     10.333333333333334
+    ],
+    "candidates_per_absent_prompt": [
+     7.6875,
+     6.615384615384615,
+     8.444444444444445
+    ],
+    "coverage": [
+     0.8958333333333334,
+     0.8367346938775511,
+     0.9574468085106383
+    ],
+    "coverage_chance": [
+     0.6751087053469362,
+     0.6186119378875717,
+     0.7506323648826018
+    ],
+    "coverage_lift": [
+     0.2207246279863971,
+     0.15187252737862614,
+     0.30692604025205295
+    ],
+    "in_clip_all": [
+     0.8854166666666666,
+     0.8245614035087719,
+     0.9577464788732394
+    ],
+    "review_load": [
+     0.5899322052443093,
+     0.5363657684890811,
+     0.6547993175900152
+    ],
+    "absent_events": 123,
+    "gt": 96,
+    "hits": 42
+   },
+   "recall_by_prompt_before_verify": {
+    "move_left": "0/8",
+    "move_right": "0/7",
+    "overtake": "1/6",
+    "stop": "14/38",
+    "turn_left": "12/21",
+    "turn_right": "15/16"
+   },
+   "coverage_by_prompt": {
+    "move_left": "8/8",
+    "move_right": "6/7",
+    "overtake": "3/6",
+    "stop": "38/38",
+    "turn_left": "15/21",
+    "turn_right": "16/16"
+   },
+   "coverage_chance_by_prompt": {
+    "move_left": 0.809,
+    "move_right": 0.811,
+    "overtake": 0.458,
+    "stop": 0.894,
+    "turn_left": 0.43,
+    "turn_right": 0.432
+   },
+   "timing_s": {
+    "scan_s": 4351.0,
+    "refine_s": 9759.9,
+    "verify_s": 0.0,
+    "export_s": 1.2
+   },
+   "rtf_no_verify": 4.16,
+   "verify_ratio": 0.0
+  },
+  "road_untouched_13": {
+   "videos": 13,
+   "missing_units": [],
+   "video_hours": 1.81,
+   "before_verify": {
+    "recall": [
+     0.5,
+     0.3931034482758621,
+     0.6159420289855072
+    ],
+    "complete_clip_rate": [
+     0.8169014084507042,
+     0.717948717948718,
+     0.9322033898305084
+    ],
+    "boundary_adjust_mean": [
+     6.919014084507045,
+     4.299329501915712,
+     10.742476851851855
+    ],
+    "candidates_per_present_prompt": [
+     9.6,
+     8.9,
+     10.36
+    ],
+    "candidates_per_absent_prompt": [
+     8.536585365853659,
+     7.594594594594595,
+     9.444444444444445
+    ],
+    "coverage": [
+     0.8943661971830986,
+     0.8445945945945946,
+     0.9393939393939394
+    ],
+    "coverage_chance": [
+     0.6708047687970123,
+     0.6243254771787804,
+     0.7186818815842505
+    ],
+    "coverage_lift": [
+     0.22356142838608625,
+     0.15944018844349422,
+     0.2867071574257353
+    ],
+    "in_clip_all": [
+     0.8591549295774648,
+     0.7898550724637681,
+     0.9212598425196851
+    ],
+    "review_load": [
+     0.5910845046898212,
+     0.560623307900566,
+     0.6271811844545829
+    ],
+    "absent_events": 350,
+    "gt": 142,
+    "hits": 71
+   },
+   "after_verify": {
+    "recall": [
+     0.5,
+     0.3931034482758621,
+     0.6159420289855072
+    ],
+    "complete_clip_rate": [
+     0.8169014084507042,
+     0.717948717948718,
+     0.9322033898305084
+    ],
+    "boundary_adjust_mean": [
+     6.919014084507045,
+     4.299329501915712,
+     10.742476851851855
+    ],
+    "candidates_per_present_prompt": [
+     9.6,
+     8.9,
+     10.36
+    ],
+    "candidates_per_absent_prompt": [
+     8.536585365853659,
+     7.594594594594595,
+     9.444444444444445
+    ],
+    "coverage": [
+     0.8943661971830986,
+     0.8445945945945946,
+     0.9393939393939394
+    ],
+    "coverage_chance": [
+     0.6708047687970123,
+     0.6243254771787804,
+     0.7186818815842505
+    ],
+    "coverage_lift": [
+     0.22356142838608625,
+     0.15944018844349422,
+     0.2867071574257353
+    ],
+    "in_clip_all": [
+     0.8591549295774648,
+     0.7898550724637681,
+     0.9212598425196851
+    ],
+    "review_load": [
+     0.5910845046898212,
+     0.560623307900566,
+     0.6271811844545829
+    ],
+    "absent_events": 350,
+    "gt": 142,
+    "hits": 71
+   },
+   "recall_by_prompt_before_verify": {
+    "move_left": "0/4",
+    "move_right": "0/5",
+    "overtake": "2/6",
+    "stop": "21/62",
+    "turn_left": "21/33",
+    "turn_right": "27/32"
+   },
+   "coverage_by_prompt": {
+    "move_left": "3/4",
+    "move_right": "3/5",
+    "overtake": "6/6",
+    "stop": "62/62",
+    "turn_left": "27/33",
+    "turn_right": "26/32"
+   },
+   "coverage_chance_by_prompt": {
+    "move_left": 0.858,
+    "move_right": 0.866,
+    "overtake": 0.599,
+    "stop": 0.906,
+    "turn_left": 0.416,
+    "turn_right": 0.437
+   },
+   "timing_s": {
+    "scan_s": 4205.7,
+    "refine_s": 7968.2,
+    "verify_s": 0.0,
+    "export_s": 1.6
+   },
+   "rtf_no_verify": 1.87,
+   "verify_ratio": 0.0
+  }
+ },
+ "per_video": [
+  {
+   "id": "2014-06-25-16-45-34_stereo_centre_02",
+   "domain": "road",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 394.5,
+   "gt": 14,
+   "covered": 12,
+   "hits": 4,
+   "chance_covered": 8.45,
+   "candidate_s": 1468.5,
+   "candidates": 54,
+   "prompts": 7,
+   "scan_refine_s": 1010.2,
+   "peak_vram_gib": 10.01,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true,
+   "subset": "tuning_7"
+  },
+  {
+   "id": "2014-06-26-09-31-18_stereo_centre_02",
+   "domain": "road",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 500.0,
+   "gt": 14,
+   "covered": 13,
+   "hits": 4,
+   "chance_covered": 10.63,
+   "candidate_s": 2133.5,
+   "candidates": 55,
+   "prompts": 7,
+   "scan_refine_s": 1159.4,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true,
+   "subset": "untouched_13"
+  },
+  {
+   "id": "2014-06-26-09-53-12_stereo_centre_02",
+   "domain": "road",
+   "hardware": "RTX 3070 Laptop 8 GB",
+   "duration_s": 500.0,
+   "gt": 14,
+   "covered": 12,
+   "hits": 7,
+   "chance_covered": 8.68,
+   "candidate_s": 2191.5,
+   "candidates": 63,
+   "prompts": 7,
+   "scan_refine_s": 2033.6,
+   "peak_vram_gib": 7.38,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true,
+   "subset": "tuning_7"
+  },
+  {
+   "id": "2014-07-14-14-49-50_stereo_centre_01",
+   "domain": "road",
+   "hardware": "RTX 3070 Laptop 8 GB",
+   "duration_s": 500.1,
+   "gt": 11,
+   "covered": 11,
+   "hits": 10,
+   "chance_covered": 6.03,
+   "candidate_s": 1798.0,
+   "candidates": 61,
+   "prompts": 7,
+   "scan_refine_s": 887.0,
+   "peak_vram_gib": 7.38,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true,
+   "subset": "tuning_7"
+  },
+  {
+   "id": "2014-07-14-15-42-55_stereo_centre_03",
+   "domain": "road",
+   "hardware": "RTX 3070 Laptop 8 GB",
+   "duration_s": 500.0,
+   "gt": 21,
+   "covered": 19,
+   "hits": 8,
+   "chance_covered": 14.11,
+   "candidate_s": 1812.5,
+   "candidates": 72,
+   "prompts": 7,
+   "scan_refine_s": 2548.9,
+   "peak_vram_gib": 7.38,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true,
+   "subset": "tuning_7"
+  },
+  {
+   "id": "2014-08-08-13-15-11_stereo_centre_01",
+   "domain": "road",
+   "hardware": "RTX 3070 Laptop 8 GB",
+   "duration_s": 500.1,
+   "gt": 17,
+   "covered": 13,
+   "hits": 6,
+   "chance_covered": 11.49,
+   "candidate_s": 1954.0,
+   "candidates": 63,
+   "prompts": 7,
+   "scan_refine_s": 2367.4,
+   "peak_vram_gib": 7.38,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true,
+   "subset": "tuning_7"
+  },
+  {
+   "id": "2014-11-14-16-34-33_stereo_centre_06",
+   "domain": "road",
+   "hardware": "RTX 3070 Laptop 8 GB",
+   "duration_s": 500.0,
+   "gt": 8,
+   "covered": 8,
+   "hits": 2,
+   "chance_covered": 7.33,
+   "candidate_s": 2653.0,
+   "candidates": 42,
+   "prompts": 7,
+   "scan_refine_s": 2971.6,
+   "peak_vram_gib": 7.38,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true,
+   "subset": "tuning_7"
+  },
+  {
+   "id": "2014-11-18-13-20-12_stereo_centre_05",
+   "domain": "road",
+   "hardware": "RTX 3070 Laptop 8 GB",
+   "duration_s": 500.0,
+   "gt": 11,
+   "covered": 11,
+   "hits": 5,
+   "chance_covered": 8.73,
+   "candidate_s": 2141.0,
+   "candidates": 65,
+   "prompts": 7,
+   "scan_refine_s": 2292.2,
+   "peak_vram_gib": 7.44,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true,
+   "subset": "tuning_7"
+  },
+  {
+   "id": "2014-11-21-16-07-03_stereo_centre_01",
+   "domain": "road",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 500.1,
+   "gt": 11,
+   "covered": 9,
+   "hits": 4,
+   "chance_covered": 8.58,
+   "candidate_s": 2457.5,
+   "candidates": 62,
+   "prompts": 7,
+   "scan_refine_s": 937.1,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true,
+   "subset": "untouched_13"
+  },
+  {
+   "id": "2014-11-25-09-18-32_stereo_centre_04",
+   "domain": "road",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 500.0,
+   "gt": 11,
+   "covered": 9,
+   "hits": 5,
+   "chance_covered": 9.09,
+   "candidate_s": 2491.0,
+   "candidates": 55,
+   "prompts": 7,
+   "scan_refine_s": 933.6,
+   "peak_vram_gib": 10.01,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true,
+   "subset": "untouched_13"
+  },
+  {
+   "id": "2014-12-09-13-21-02_stereo_centre_01",
+   "domain": "road",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 500.1,
+   "gt": 13,
+   "covered": 12,
+   "hits": 5,
+   "chance_covered": 8.41,
+   "candidate_s": 1919.0,
+   "candidates": 63,
+   "prompts": 7,
+   "scan_refine_s": 959.2,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true,
+   "subset": "untouched_13"
+  },
+  {
+   "id": "2014-12-10-18-10-50_stereo_centre_02",
+   "domain": "road",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 500.0,
+   "gt": 8,
+   "covered": 8,
+   "hits": 4,
+   "chance_covered": 5.66,
+   "candidate_s": 2387.0,
+   "candidates": 58,
+   "prompts": 7,
+   "scan_refine_s": 939.7,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true,
+   "subset": "untouched_13"
+  },
+  {
+   "id": "2015-02-03-08-45-10_stereo_centre_02",
+   "domain": "road",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 500.0,
+   "gt": 11,
+   "covered": 9,
+   "hits": 8,
+   "chance_covered": 6.18,
+   "candidate_s": 2085.0,
+   "candidates": 69,
+   "prompts": 7,
+   "scan_refine_s": 873.6,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true,
+   "subset": "untouched_13"
+  },
+  {
+   "id": "2015-02-03-19-43-11_stereo_centre_04",
+   "domain": "road",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 500.0,
+   "gt": 9,
+   "covered": 9,
+   "hits": 8,
+   "chance_covered": 4.89,
+   "candidate_s": 1938.5,
+   "candidates": 85,
+   "prompts": 7,
+   "scan_refine_s": 969.7,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true,
+   "subset": "untouched_13"
+  },
+  {
+   "id": "2015-02-06-13-57-16_stereo_centre_01",
+   "domain": "road",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 500.1,
+   "gt": 14,
+   "covered": 13,
+   "hits": 3,
+   "chance_covered": 9.37,
+   "candidate_s": 1832.5,
+   "candidates": 62,
+   "prompts": 7,
+   "scan_refine_s": 909.7,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true,
+   "subset": "untouched_13"
+  },
+  {
+   "id": "2015-02-06-13-57-16_stereo_centre_02",
+   "domain": "road",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 500.0,
+   "gt": 7,
+   "covered": 7,
+   "hits": 3,
+   "chance_covered": 5.27,
+   "candidate_s": 1879.0,
+   "candidates": 69,
+   "prompts": 7,
+   "scan_refine_s": 892.0,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true,
+   "subset": "untouched_13"
+  },
+  {
+   "id": "2015-02-13-09-16-26_stereo_centre_02",
+   "domain": "road",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 500.0,
+   "gt": 11,
+   "covered": 10,
+   "hits": 9,
+   "chance_covered": 7.01,
+   "candidate_s": 1977.5,
+   "candidates": 57,
+   "prompts": 7,
+   "scan_refine_s": 942.4,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true,
+   "subset": "untouched_13"
+  },
+  {
+   "id": "2015-02-13-09-16-26_stereo_centre_05",
+   "domain": "road",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 500.0,
+   "gt": 14,
+   "covered": 10,
+   "hits": 8,
+   "chance_covered": 8.14,
+   "candidate_s": 1943.0,
+   "candidates": 58,
+   "prompts": 7,
+   "scan_refine_s": 846.7,
+   "peak_vram_gib": 10.01,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true,
+   "subset": "untouched_13"
+  },
+  {
+   "id": "2015-02-24-12-32-19_stereo_centre_04",
+   "domain": "road",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 500.0,
+   "gt": 7,
+   "covered": 7,
+   "hits": 2,
+   "chance_covered": 4.75,
+   "candidate_s": 1936.5,
+   "candidates": 71,
+   "prompts": 7,
+   "scan_refine_s": 860.9,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true,
+   "subset": "untouched_13"
+  },
+  {
+   "id": "2015-03-03-11-31-36_stereo_centre_01",
+   "domain": "road",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 500.1,
+   "gt": 12,
+   "covered": 11,
+   "hits": 8,
+   "chance_covered": 7.29,
+   "candidate_s": 1916.0,
+   "candidates": 66,
+   "prompts": 7,
+   "scan_refine_s": 950.0,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true,
+   "subset": "untouched_13"
+  },
+  {
+   "id": "-AwyG1JcMp8",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 307.5,
+   "gt": 5,
+   "covered": 5,
+   "hits": 5,
+   "chance_covered": 1.32,
+   "candidate_s": 625.0,
+   "candidates": 30,
+   "prompts": 8,
+   "scan_refine_s": 576.1,
+   "peak_vram_gib": 10.01,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "-Ju39A-G0Dk",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 496.0,
+   "gt": 10,
+   "covered": 9,
+   "hits": 7,
+   "chance_covered": 1.73,
+   "candidate_s": 916.0,
+   "candidates": 60,
+   "prompts": 13,
+   "scan_refine_s": 982.1,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "-goI2-eJO1w",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 396.5,
+   "gt": 6,
+   "covered": 6,
+   "hits": 6,
+   "chance_covered": 1.52,
+   "candidate_s": 836.5,
+   "candidates": 41,
+   "prompts": 9,
+   "scan_refine_s": 750.9,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "0hb6NShH9hY",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 305.7,
+   "gt": 12,
+   "covered": 12,
+   "hits": 11,
+   "chance_covered": 2.38,
+   "candidate_s": 834.0,
+   "candidates": 81,
+   "prompts": 15,
+   "scan_refine_s": 835.6,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "10dZTHlkb8w",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 359.3,
+   "gt": 9,
+   "covered": 9,
+   "hits": 8,
+   "chance_covered": 1.01,
+   "candidate_s": 396.0,
+   "candidates": 33,
+   "prompts": 12,
+   "scan_refine_s": 616.3,
+   "peak_vram_gib": 10.01,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "29Wkj1LqaK8",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 369.2,
+   "gt": 9,
+   "covered": 9,
+   "hits": 8,
+   "chance_covered": 1.98,
+   "candidate_s": 862.5,
+   "candidates": 39,
+   "prompts": 12,
+   "scan_refine_s": 689.5,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "2HsWZdKKBGg",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 386.6,
+   "gt": 7,
+   "covered": 7,
+   "hits": 7,
+   "chance_covered": 2.04,
+   "candidate_s": 1210.5,
+   "candidates": 55,
+   "prompts": 10,
+   "scan_refine_s": 902.9,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "2IcWR76i1bo",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 443.4,
+   "gt": 13,
+   "covered": 13,
+   "hits": 13,
+   "chance_covered": 1.9,
+   "candidate_s": 1070.5,
+   "candidates": 84,
+   "prompts": 16,
+   "scan_refine_s": 1141.4,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "2SxbO4VAgN8",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 411.4,
+   "gt": 7,
+   "covered": 7,
+   "hits": 5,
+   "chance_covered": 1.3,
+   "candidate_s": 656.5,
+   "candidates": 43,
+   "prompts": 10,
+   "scan_refine_s": 711.1,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "2heP32bqOV0",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 613.3,
+   "gt": 8,
+   "covered": 7,
+   "hits": 7,
+   "chance_covered": 2.6,
+   "candidate_s": 1893.0,
+   "candidates": 71,
+   "prompts": 11,
+   "scan_refine_s": 1286.8,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "2zFAZy0zSbw",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 374.1,
+   "gt": 8,
+   "covered": 8,
+   "hits": 8,
+   "chance_covered": 0.99,
+   "candidate_s": 479.0,
+   "candidates": 47,
+   "prompts": 11,
+   "scan_refine_s": 715.8,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "3dUm-m3iFaI",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 313.8,
+   "gt": 7,
+   "covered": 7,
+   "hits": 4,
+   "chance_covered": 3.07,
+   "candidate_s": 1061.5,
+   "candidates": 47,
+   "prompts": 10,
+   "scan_refine_s": 691.7,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "4ZbNtfqKkiI",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 301.3,
+   "gt": 3,
+   "covered": 3,
+   "hits": 3,
+   "chance_covered": 1.33,
+   "candidate_s": 608.0,
+   "candidates": 18,
+   "prompts": 6,
+   "scan_refine_s": 384.6,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "4nxbRG6-sfw",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 344.6,
+   "gt": 8,
+   "covered": 7,
+   "hits": 8,
+   "chance_covered": 2.46,
+   "candidate_s": 1135.5,
+   "candidates": 60,
+   "prompts": 11,
+   "scan_refine_s": 800.8,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "5nh2CP22dgY",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 479.4,
+   "gt": 11,
+   "covered": 10,
+   "hits": 10,
+   "chance_covered": 3.09,
+   "candidate_s": 2041.5,
+   "candidates": 97,
+   "prompts": 14,
+   "scan_refine_s": 1321.6,
+   "peak_vram_gib": 10.01,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "6seOEuK0ojg",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 456.7,
+   "gt": 14,
+   "covered": 11,
+   "hits": 11,
+   "chance_covered": 1.49,
+   "candidate_s": 824.5,
+   "candidates": 69,
+   "prompts": 17,
+   "scan_refine_s": 1142.3,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "7D4uMKxLDT0",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 325.7,
+   "gt": 8,
+   "covered": 7,
+   "hits": 8,
+   "chance_covered": 0.7,
+   "candidate_s": 278.5,
+   "candidates": 27,
+   "prompts": 11,
+   "scan_refine_s": 479.9,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "9BNRMHGepS4",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 317.2,
+   "gt": 8,
+   "covered": 7,
+   "hits": 7,
+   "chance_covered": 1.28,
+   "candidate_s": 624.5,
+   "candidates": 49,
+   "prompts": 11,
+   "scan_refine_s": 694.3,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "9guuyTr8EUg",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 468.1,
+   "gt": 14,
+   "covered": 14,
+   "hits": 14,
+   "chance_covered": 1.99,
+   "candidate_s": 1305.0,
+   "candidates": 93,
+   "prompts": 17,
+   "scan_refine_s": 1326.7,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "AMBH5L6x3dQ",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 423.4,
+   "gt": 13,
+   "covered": 9,
+   "hits": 10,
+   "chance_covered": 1.97,
+   "candidate_s": 1251.0,
+   "candidates": 119,
+   "prompts": 16,
+   "scan_refine_s": 1258.1,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "DVW7nZeeVlk",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 349.6,
+   "gt": 11,
+   "covered": 11,
+   "hits": 8,
+   "chance_covered": 2.92,
+   "candidate_s": 1338.5,
+   "candidates": 70,
+   "prompts": 14,
+   "scan_refine_s": 980.1,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "DpuofwnCI8A",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 634.4,
+   "gt": 8,
+   "covered": 7,
+   "hits": 8,
+   "chance_covered": 2.51,
+   "candidate_s": 2592.0,
+   "candidates": 99,
+   "prompts": 11,
+   "scan_refine_s": 1532.1,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "DrXVuj1Qowo",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 469.4,
+   "gt": 12,
+   "covered": 8,
+   "hits": 6,
+   "chance_covered": 2.09,
+   "candidate_s": 1196.0,
+   "candidates": 74,
+   "prompts": 15,
+   "scan_refine_s": 1101.6,
+   "peak_vram_gib": 10.01,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "EedEYHqLfP8",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 346.1,
+   "gt": 7,
+   "covered": 7,
+   "hits": 7,
+   "chance_covered": 1.25,
+   "candidate_s": 589.0,
+   "candidates": 41,
+   "prompts": 10,
+   "scan_refine_s": 611.4,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "EsQbw20TQPA",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 308.3,
+   "gt": 8,
+   "covered": 7,
+   "hits": 8,
+   "chance_covered": 1.57,
+   "candidate_s": 605.0,
+   "candidates": 44,
+   "prompts": 11,
+   "scan_refine_s": 603.5,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "GgM8IIglBLw",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 349.1,
+   "gt": 9,
+   "covered": 9,
+   "hits": 8,
+   "chance_covered": 1.82,
+   "candidate_s": 724.5,
+   "candidates": 37,
+   "prompts": 12,
+   "scan_refine_s": 663.9,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "J7gBorrGvDU",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 367.1,
+   "gt": 5,
+   "covered": 5,
+   "hits": 5,
+   "chance_covered": 1.33,
+   "candidate_s": 693.0,
+   "candidates": 36,
+   "prompts": 8,
+   "scan_refine_s": 564.6,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "JqjwJIV6pI0",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 385.4,
+   "gt": 7,
+   "covered": 6,
+   "hits": 5,
+   "chance_covered": 1.13,
+   "candidate_s": 618.0,
+   "candidates": 46,
+   "prompts": 10,
+   "scan_refine_s": 698.8,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "LQDP3xm8aRk",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 601.2,
+   "gt": 15,
+   "covered": 14,
+   "hits": 13,
+   "chance_covered": 3.52,
+   "candidate_s": 2807.5,
+   "candidates": 168,
+   "prompts": 18,
+   "scan_refine_s": 2088.4,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "LeCwqp8Bic8",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 342.8,
+   "gt": 8,
+   "covered": 4,
+   "hits": 7,
+   "chance_covered": 1.18,
+   "candidate_s": 588.0,
+   "candidates": 45,
+   "prompts": 11,
+   "scan_refine_s": 618.5,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "LjfTvZ-cmzs",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 347.0,
+   "gt": 9,
+   "covered": 9,
+   "hits": 6,
+   "chance_covered": 3.1,
+   "candidate_s": 1322.5,
+   "candidates": 56,
+   "prompts": 12,
+   "scan_refine_s": 842.0,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "LpBsoQ6TAL0",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 368.5,
+   "gt": 11,
+   "covered": 10,
+   "hits": 8,
+   "chance_covered": 2.89,
+   "candidate_s": 1478.5,
+   "candidates": 103,
+   "prompts": 14,
+   "scan_refine_s": 1103.8,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  },
+  {
+   "id": "MCtF5tRCRUk",
+   "domain": "yc",
+   "hardware": "Colab L4 24 GB",
+   "duration_s": 387.1,
+   "gt": 10,
+   "covered": 7,
+   "hits": 10,
+   "chance_covered": 0.84,
+   "candidate_s": 696.0,
+   "candidates": 85,
+   "prompts": 13,
+   "scan_refine_s": 923.8,
+   "peak_vram_gib": 9.94,
+   "oom_downgrades": 0,
+   "permanent_failed": 0,
+   "coverage_gaps": 0,
+   "scan_complete": true
+  }
+ ]
+}

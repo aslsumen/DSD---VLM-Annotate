@@ -2,9 +2,9 @@
 
 English | [简体中文](EVALUATION.zh-CN.md)
 
-Updated on 2026-11-22. Results are interpreted against the KPIs defined in [REQUIREMENTS §6](../../docs/REQUIREMENTS.md#6-kpis-proposed-to-confirm-with-the-customer).
+Updated on 2026-12-04. Results are interpreted against the KPIs defined in [REQUIREMENTS §6](../../docs/REQUIREMENTS.md#6-kpis-proposed-to-confirm-with-the-customer).
 
-In the latest long-video evaluation, VideoJev detected 258 of 300 cooking events and 112 of 238 driving events. While the point estimate for cooking recall reached the 85% target, driving recall and the complete clip rates across both domains remain below target thresholds. In a smaller controlled comparison sharing the same pipeline, swapping the detection backend to Gemini Decision caused overall recall to drop from 57.3% to 33.3%. As a result, VideoJev is retained as the primary detection backend, and automated in-product verification remains disabled. Rationale for frame sampling parameters and score thresholds is detailed in the ablation studies below.
+The current baseline is the 2026-12-04 full run of the 53 held-out long videos (section 1.2). The product is recall-first, so the headline is coverage next to its chance level and the review load needed to get it. VideoJev covers 90.3% of 300 cooking events (chance 20.8%, review load 21.0% of video x prompts) and 89.5% of 238 driving events (chance 67.3%, review load 59.1%). In cooking that is a large margin over chance. In driving the margin is +22 points, and stopping, left lane change and right lane change are at or close to chance, so the driving coverage figure mostly reflects how much of the timeline the candidates occupy. The older IoU >= 0.3 recall reproduces the 2026-11-22 measure (cooking 86.3%, driving 47.5%) and is kept as a diagnostic. In a smaller controlled comparison sharing the same pipeline, swapping the detection backend to Gemini Decision caused overall recall to drop from 57.3% to 33.3%. As a result, VideoJev is retained as the primary detection backend, and automated in-product verification remains disabled. Rationale for frame sampling parameters and score thresholds is detailed in the ablation studies below.
 
 ## 1 New KPI Evaluation
 
@@ -26,9 +26,93 @@ Here, ground truth annotations simulate a human reviewer: a successful match is 
 
 "Absent" status is determined based on dataset annotations and prompt filtering rules. For cooking, negative prompts were drawn from unrelated recipes and filtered for lexical non-overlap; they have not undergone exhaustive manual inspection to guarantee complete absence from the raw video footage. Consequently, these figures estimate reviewer burden rather than serving as definitive false-positive ground truth. Strict-overlap metrics (such as R@IoU 0.5/0.7, R1, and mIoU) are diagnostic diagnostics and are not formal acceptance targets in this report.
 
-### 1.2 Datasets and Experimental Setup
+#### Coverage, chance level and review load (headline)
 
-Evaluations were conducted between 2026-11-20 and 2026-11-22. Each raw long video was processed individually without concatenation; all 53/53 videos completed successfully with zero missing outputs. Hyperparameters were held fixed throughout this evaluation and were not tuned on these 53 videos.
+The product is recall-first: reviewers filter false positives and boundaries only need about 2 s of tolerance. IoU matching penalises a long candidate that fully contains a GT event, so the headline pairs coverage with its chance level and the review load. All keys are reported in `before_verify` and `after_verify` of `scripts/heldout_bench.py score`, with the same video-level bootstrap CIs.
+
+| Metric | Definition |
+|---|---|
+| Coverage | Covered GT events ÷ total GT events. A GT event is covered when at least 50% of its duration lies inside one candidate (event start to event end) of the same prompt. Not one-to-one: one long candidate may cover several GT events, and review load carries that cost. `coverage_by_prompt` gives `covered/gt` per prompt. |
+| Chance coverage (`coverage_chance`) | Coverage that the same candidates would reach without any model signal. For each GT event, the candidates of that prompt in that video are circularly shifted by a uniform random offset in [0, video duration), wrapping pieces split at the video end, and the event counts as covered by the same 50% rule. The scorer integrates over the offset exactly (no sampling noise): it is the measure of offsets that cover the event, ÷ duration. Aggregated as Σ chance ÷ Σ GT; `coverage_chance_by_prompt` gives it per prompt. For multi-video units the shift stays inside the GT event's own video. It depends on how much timeline the candidates occupy: a candidate set covering the whole video has chance 1. |
+| Coverage lift (`coverage_lift`) | Coverage − chance coverage. The part of coverage that the model's placement of candidates adds. |
+| In-clip rate (`in_clip_all`) | GT events lying inside one same-prompt candidate's exported clip padded by 2 s, ÷ all GT events. Unlike CCR it is not conditional on an IoU hit. |
+| Review load | Σ over all prompts (present and absent) of the union length of that prompt's candidates (overlaps merged, clipped to the video) ÷ (video duration × number of prompts), aggregated as Σ candidate seconds ÷ Σ (duration × prompts) over videos. It is the fraction of the video a reviewer must watch if every prompt is reviewed in full. |
+
+IoU ≥ 0.3 recall, CCR, mean boundary adjustment and the candidate counts are kept as diagnostics. `score --only IDS_FILE` restricts scoring to the listed video ids (one per line), for example to report a tuning subset and an untouched subset separately.
+
+### 1.2 2026-12-04 Baseline (current)
+
+**What was run.** All 53 held-out videos (ROAD 20, YouCook2 33; selections in `benchmarks/heldout_{road,youcook2}.json`), each as its own job, one run per video, between 2026-12-02 and 2026-12-04. Model `ZhuYuhan/VideoJev-4B` at revision `b614f1a6248ba1f169cd3bec9e4392758b566e5d`, default configuration (coarse 30 s window / 20 s stride, 1 fps / 32 frames; refine 2 fps / 64 frames; `high=0.25`, `low=0.15`, `min_event_score=0.5`), Gemini verification off. Every unit finished with `scan_complete` true, 0 OOM downgrades, 0 coverage gaps and 0 permanently failed windows. Hardware:
+
+| Hardware | Videos | Setup |
+|---|---|---|
+| Colab NVIDIA L4 24 GB | 14 ROAD + 33 YouCook2 | bf16, sdpa attention, no memory cap |
+| RTX 3070 Laptop 8 GB | 6 ROAD (the tuning set minus `2014-06-25-16-45-34_stereo_centre_02`) | 6 GiB GPU cap, flash-attention, full frames, 0 OOM downgrades |
+
+Bracketed ranges are 95% bootstrap CIs over source videos (2,000 resamples, seed 0). Coverage, chance, lift, review load and in-clip are the headline; the IoU-based rows are diagnostics.
+
+| Metric | YouCook2 (33 videos, 300 GT) | ROAD (20 videos, 238 GT) |
+|---|---|---|
+| Coverage | **90.3% [85.8%, 94.4%]** | **89.5% [85.8%, 93.1%]** |
+| Chance coverage | 20.8% [18.2%, 23.7%] | 67.3% [63.6%, 71.3%] |
+| Lift over chance | **+69.6 pts [65.2, 73.7]** | **+22.2 pts [17.7, 27.0]** |
+| Review load (share of video × prompts to watch) | 21.0% [18.4%, 24.0%] | 59.1% [56.1%, 62.3%] |
+| In-clip rate (`in_clip_all`) | 78.0% [71.2%, 84.6%] | 87.0% [82.4%, 91.4%] |
+| Event recall, IoU ≥ 0.3 | 86.3% [80.9%, 91.0%] (259/300) | 47.5% [39.7%, 56.7%] (113/238) |
+| Complete Clip Rate | 79.2% [72.0%, 85.9%] | 86.7% [78.7%, 94.5%] |
+| Mean boundary adjustment | 3.9 s [3.3, 4.6] | 6.8 s [4.9, 9.4] |
+| Candidates per present prompt | 5.72 [5.15, 6.32] | 9.36 [8.63, 10.09] |
+| Candidates per absent prompt | 3.56 [2.87, 4.29] (352 total) | 8.30 [7.55, 9.01] (473 total) |
+
+ROAD per action class (GT counts are small for the last three classes; 12 events each):
+
+| Action | GT | Coverage | Chance | Lift | IoU ≥ 0.3 recall |
+|---|---|---|---|---|---|
+| Stop | 100 | 100% (100/100) | 90.1% | +9.9 | 35.0% (35/100) |
+| Turn left | 54 | 77.8% (42/54) | 42.1% | +35.7 | 61.1% (33/54) |
+| Turn right | 48 | 87.5% (42/48) | 43.5% | +44.0 | 87.5% (42/48) |
+| Overtake | 12 | 75.0% (9/12) | 52.9% | +22.1 | 25.0% (3/12) |
+| Change lane left | 12 | 91.7% (11/12) | 82.5% | +9.2 | 0.0% (0/12) |
+| Change lane right | 12 | 75.0% (9/12) | 83.4% | −8.4 | 0.0% (0/12) |
+
+Reading: turning left and right are the only ROAD classes with a large margin over chance. Stop and both lane changes have chance coverage of 82–90%, because their candidates fill most of the video, so near-100% coverage says little; right lane change is below chance. Overtake is +22 points on only 12 events, too few to judge. In cooking, chance coverage is about 21% and the lift is +70 points, the strongest evidence in this baseline that the model places candidates on the right part of the video.
+
+**Tuning set vs untouched set (ROAD).** The 7 tuning videos were used earlier for diagnosis; the other 13 were never used. The comparison tests whether the numbers on the diagnosed videos are better than on fresh ones.
+
+| Metric | Tuning 7 (96 GT) | Untouched 13 (142 GT) |
+|---|---|---|
+| Coverage | 89.6% [83.7%, 95.7%] | 89.4% [84.5%, 93.9%] |
+| Chance coverage | 67.5% [61.9%, 75.1%] | 67.1% [62.4%, 71.9%] |
+| Lift | +22.1 [15.2, 30.7] | +22.4 [15.9, 28.7] |
+| Review load | 59.0% [53.6%, 65.5%] | 59.1% [56.1%, 62.7%] |
+| In-clip rate | 88.5% [82.5%, 95.8%] | 85.9% [79.0%, 92.1%] |
+| Event recall, IoU ≥ 0.3 | 43.8% [33.7%, 58.7%] | 50.0% [39.3%, 61.6%] |
+
+Coverage, chance, lift and review load agree within 0.5 point on both subsets, and the untouched set is not worse on IoU recall (50.0% vs 43.8%). With 7 and 13 videos, differences below roughly 10 points are inside the CIs.
+
+**Speed (batch compute, not product latency).** Seconds of scan + refine compute per prompt per minute of video, from each unit's `timings` (excludes model loading and export) divided by Σ prompts × video minutes:
+
+| Hardware | Domain | Videos (hours) | s per prompt per video-minute | Per-prompt RTF | Peak VRAM |
+|---|---|---|---|---|---|
+| Colab L4 | ROAD | 14 (1.92 h) | 16.4 | 0.27 | ≤ 10.0 GiB |
+| Colab L4 | YouCook2 | 33 (3.65 h) | 10.9 | 0.18 | ≤ 10.0 GiB |
+| RTX 3070 Laptop | ROAD | 6 (0.83 h) | 37.4 | 0.62 | ≤ 7.4 GiB |
+
+All prompts of a video ran in one job, where visual features can be reused across prompts, so these figures are amortised throughput of the benchmark batch. They are not single-prompt turnaround; that is measured in Speed KPIs below (RTF 0.58 to 0.82 on the laptop with an empty feature cache). The L4 and laptop ROAD rows cover different videos (14 vs 6), and the laptop used flash-attention against sdpa on L4. Peak VRAM is `peak_vram_bytes` from each unit's `metrics.json`, maximum over units.
+
+**What the numbers cannot show.**
+- ROAD is one route (Oxford RobotCar, 20 drives). Generalisation to other roads, cameras, weather or countries is unmeasured.
+- Whether VideoJev's training data overlaps YouCook2 is unverified. The paper names TimeLens-100K and TimeLens2-93K; their overlap with YouCook2 or ROAD was not checked, so the cooking numbers may be in-domain.
+- 6 ROAD units ran on different hardware with a different attention implementation (flash-attention, 6 GiB cap) than the other 47. Score differences from hardware were not isolated.
+- One run per video: run-to-run variation (sampling, hardware, kernels) was not measured. The CIs capture the choice of videos only.
+- Chance coverage is a reference for candidate placement, not an upper or lower bound for any recall target. It assumes candidate lengths stay fixed and positions are random; a model that merely produces long candidates has a high chance level.
+- Absent-prompt counts for cooking use unrelated recipes filtered for lexical non-overlap and were not inspected by hand.
+
+**Relation to 2026-11-22.** The IoU-based numbers reproduce the earlier measure: ROAD recall 47.1% → 47.5% (112 → 113 of 238), YouCook2 86.0% → 86.3% (258 → 259 of 300). The diagnostics moved more than recall (CCR YouCook2 77.5% → 79.2%, ROAD 82.1% → 86.7%; mean boundary adjustment 4.2 s → 3.9 s and 7.9 s → 6.8 s), still within the earlier CIs. Results archive: [heldout.json](../benchmarks/results/2026-12-04/heldout.json).
+
+### 1.3 Datasets and Experimental Setup (2026-11-22, previous measure)
+
+This section and 1.4 record the 2026-11-22 measure, kept for reference. It scored IoU-based recall only and was superseded by section 1.2. Evaluations were conducted between 2026-11-20 and 2026-11-22. Each raw long video was processed individually without concatenation; all 53/53 videos completed successfully with zero missing outputs. Hyperparameters were held fixed throughout this evaluation and were not tuned on these 53 videos.
 
 | Dataset | Videos & Total Duration | Ground Truth (GT) | Prompts |
 |---|---|---|---|
@@ -39,7 +123,7 @@ Ground truth for ROAD was extracted from 12 fps ego-vehicle action annotations, 
 
 The test environment was an RTX 3070 Laptop (8 GB VRAM), Ryzen 7 5800H CPU, and ~15 GB RAM available to WSL, with partial model weights offloaded to CPU. The model evaluated was VideoJev-4B at revision `b614f1a6248ba1f169cd3bec9e4392758b566e5d`. Input videos were standardised to 854×480 at 30 fps. The configuration was based on `configs/rtx3070.yaml` with **Gemini verification explicitly disabled**: coarse scan with a 30-second window, 20-second stride, and 1 fps / max 32 frames; refinement at 2 fps / max 64 frames; fusion parameters `high=0.25`, `low=0.15`, and `min_event_score=0.5`.
 
-### 1.3 Results and Findings
+### 1.4 Results and Findings (2026-11-22, previous measure)
 
 Bracketed ranges represent 95% bootstrap confidence intervals computed via 2,000 video-level resamples with seed 0. Recall is aggregated over total ground truth counts, and CCR is aggregated over total matched candidate counts, rather than taking unweighted macro-averages of per-video percentages.
 
@@ -68,7 +152,7 @@ ROAD recall broken down by action category:
 - **Review Burden:** Absent prompts still generate numerous spurious candidates (3.5 to 8.4 candidates per negative prompt), creating non-trivial manual review overhead.
 - **Domain Generalization:** These public dataset benchmarks highlight domain discrepancies and cannot substitute for validation on actual client footage.
 
-### Speed KPIs
+### Speed KPIs (single prompt, 2026-11-22)
 
 **The unit of measurement is a single "one video × one prompt" search task.** Metrics report the actual elapsed processing seconds for that individual task along with its single-prompt task Real-Time Factor (RTF = processing seconds ÷ video duration). Each search executes as an independent backend job; multi-prompt batch totals or per-prompt averages from multi-query runs must not be used as product speed KPIs.
 
@@ -129,11 +213,11 @@ Across all 96 ground-truth events, VideoJev detected **55 events (57.3%)**, wher
 
 ## 3 Ablation Studies
 
-Ablation experiments isolate the impact of individual architectural components or parameter sets against a controlled baseline to justify design decisions. We explicitly distinguish between full end-to-end reruns and offline re-fusion runs over archived score curves. Unmeasured metrics are left empty rather than imputed. Processing times in this section serve solely for relative computational cost comparisons under identical query batches; production single-prompt latency is documented in Section 1.4.
+Ablation experiments isolate the impact of individual architectural components or parameter sets against a controlled baseline to justify design decisions. We explicitly distinguish between full end-to-end reruns and offline re-fusion runs over archived score curves. Unmeasured metrics are left empty rather than imputed. Processing times in this section serve solely for relative computational cost comparisons under identical query batches; production single-prompt latency is documented in the Speed KPIs subsection of Section 1.
 
 ### 3.1 Sampling Density and Event Retention Threshold
 
-These paired experiments were evaluated on the Charades-STA test split. Because Charades-STA was part of VideoJev's training corpus, these results serve as in-domain engineering heuristics rather than out-of-domain acceptance evidence. All quality metrics were measured prior to verification.
+These paired experiments were evaluated on the Charades-STA test split. Whether Charades-STA is part of VideoJev's training data is unverified (the paper lists TimeLens-100K and TimeLens2-93K), so these results serve as engineering heuristics rather than out-of-domain acceptance evidence. All quality metrics were measured prior to verification.
 
 | Experiment & Sample Size | Baseline → Variation | Recall | Complete Clip Rate (CCR) | Zero-Candidate Query Rate | Conclusion |
 |---|---|---|---|---|---|
@@ -172,9 +256,9 @@ In cooking, total candidates dropped by 87.2% (from 585 to 75) while preserving 
 
 ### 3.4 Evidence and Reproducibility
 
-Result snapshots are archived under `benchmarks/results/2026-11-22/` (excluding video files and API credentials):
+Result snapshots are archived under `benchmarks/results/` (excluding video files and API credentials). The current held-out baseline is [2026-12-04/heldout.json](../benchmarks/results/2026-12-04/heldout.json): scorer output for all 53 videos and the two ROAD subsets, hardware per unit, and per-video counts, candidate seconds, compute seconds and peak VRAM. The 2026-11-22 snapshots:
 
-- [heldout.json](../benchmarks/results/2026-11-22/heldout.json): Metric scores, bootstrap confidence intervals, and per-video candidate counts across the 53 long videos.
+- [heldout.json](../benchmarks/results/2026-11-22/heldout.json): IoU metric scores, bootstrap confidence intervals, and per-video candidate counts across the 53 long videos.
 - [same_workflow.json](../benchmarks/results/2026-11-22/same_workflow.json): Raw VideoJev / Gemini evaluation scores on the three composite videos and the adapter script SHA-256 hash (also used for verification ablation).
 - [ablations.json](../benchmarks/results/2026-11-22/ablations.json): Paired Charades scores, offline re-fusion runs, and refinement configurations.
 - [single_prompt_timing.json](../benchmarks/results/2026-11-22/single_prompt_timing.json): Raw logs, timings, and job states for the six single-video, single-prompt benchmark runs on the production API and worker.
