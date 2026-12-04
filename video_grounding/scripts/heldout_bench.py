@@ -200,7 +200,7 @@ def score(out: Path, run: str = "run", *, selection: Path = _DEFAULT_SELECTION) 
     if not any(units.values()):
         raise ValueError(f"No videos in benchmark selection {selection}")
     missing = [
-        str(unit.relative_to(out))
+        unit.relative_to(out).as_posix()
         for domain_units in units.values()
         for unit in domain_units
         if not all(path.is_file() for path in (

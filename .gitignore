@@ -26,11 +26,32 @@ frontend/coverage/
 .env.*
 !.env.example
 
+# ---- Model weights, checkpoints and HuggingFace caches (never commit) ----
+models/
+**/models/
+hf-cache/
+**/hf-cache/
+.cache/
+**/.cache/
+*.safetensors
+*.gguf
+*.ckpt
+*.pt
+*.pth
+*.bin
+video_grounding/.venv/
+
 # ---- Internal planning material (not part of the deliverable) ----
 VLM_Annotate_Weekly_Prompts_UPDATED/
 VLM_Annotate_12_Week_Prompt_Roadmap_UPDATED.md
 
 # ---- Agent/editor scratch ----
+.audit-tmp/
+tmp/
+*.db
+*.sqlite
+*.sqlite3
+*.log
 .dsh-office-*/
 
 # ---- Office / OS noise ----
@@ -38,3 +59,4 @@ VLM_Annotate_12_Week_Prompt_Roadmap_UPDATED.md
 .DS_Store
 Thumbs.db
 desktop.ini
+pytest-of-*
