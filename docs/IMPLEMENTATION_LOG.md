@@ -1110,3 +1110,46 @@ Fetched origin and compared the remote-tracking refs. None changed. The feature 
 ### Publication preview refinement
 
 Condensed the proposed PR body and kept browser versions, reproduction commands and detailed scenarios in the QA report. The findings table and continuous integration follow-up retain the open work. Clarified that the current backend overwrites final decisions in violation of REV-3. The explicit FIREFOX_BINARY override passed the installed Firefox manager smoke on disposable fixtures. [QA report](QA_FRONTEND_DATASET_SEARCH_BETA.md) · [Firefox smoke evidence](evidence/firefox-regressions-20261203.txt)
+
+## 2026-12-04 — Reversible review, Gemini prompt refinement and Gemini grounding adapter
+
+**Goal:** close the three requested increments on top of `main` `6cc1521`.
+
+- **Reversible review (REV-3 overridden by the new product decision).** The backend already
+  accepted `PUT`/`DELETE /candidates/{id}/annotation`; the review page now keeps accepted and
+  rejected candidates editable (`readOnly` only for another reviewer's video) and adds
+  **Clear decision**, which deletes the annotation and returns the candidate to *unreviewed*.
+  The reviewer and updated timestamp are refreshed on every change. Tests:
+  `backend/tests/test_review_reversible.py`, `frontend/src/lib/reviewReversal.test.ts`.
+- **Prompt refinement via Gemini.** New `POST /api/v1/prompts/refine` (optional
+  `instructions`), a temporal-grounding system prompt, JSON parsing with fence tolerance and
+  stable error codes (`GEMINI_NOT_CONFIGURED`, `GEMINI_RATE_LIMITED`, `GEMINI_TIMEOUT`,
+  `GEMINI_INVALID_RESPONSE`). The new-search page adds an optional guidance field plus
+  **Improve prompt**, a proposal preview with improvements/suggestions and Apply/Discard.
+  Tests: `backend/tests/test_prompt_refinement.py`,
+  `frontend/src/lib/api.promptRefine.test.ts`.
+- **Gemini grounding adapter.** `backend/app/adapters/gemini.py` implements the
+  `VLMAdapter` contract with free-tier-friendly frame sampling: 1 fps, 512 px max side,
+  600 frames per `generateContent` batch, timestamps in the prompt, interval validation
+  and token-usage accounting. Registered as `gemini` (available only when a key is
+  configured). Tests: `backend/tests/test_gemini_adapter.py`.
+- **Environment fixes found during verification:** added the missing `jsonschema` dev
+  dependency to `requirements.txt`/lock, fixed the ruff import-order failure, and fixed the
+  Windows SQLite path normalization (`sqlite:///C%3A/...` -> `sqlite:///C:/...`).
+- **Gemini live verification (2026-12-04).** With a local, git-ignored `.env` key:
+  `POST /api/v1/prompts/refine` returned HTTP 200 in 28.7 s with
+  `gemini-3.6-flash`, a valid refined prompt, improvements and suggestions; the direct
+  grounding adapter on a 4-second local video returned one valid interval (`0.0-4.0 s`)
+  in one request with 4,601 prompt + 69 output tokens (4,906 total). No key is printed
+  or committed.
+- **VideoJev real-model verification (attempted, network-blocked).** The engine runtime
+  was installed in `video_grounding/.venv` (Python 3.11, torch 2.8.0+cu128,
+  torchvision 0.23.0, transformers 5.14.1) and reports
+  `torch.cuda.is_available() == True` on the RTX 4060. The 65 engine tests pass after
+  fixing a Windows-only path separator in `heldout_bench.py` (`str(relative_to)` ->
+  `.as_posix()`). The HuggingFace snapshot metadata was fetched, but the 9 GB of
+  sharded weights could not be completed: throughput from `huggingface.co`/its CDN
+  collapsed to 0.01-2.3 MB/s and the transfer repeatedly timed out. No weights,
+  footage or keys are committed; the failed download stayed under the ignored
+  `models/` directory. Real VideoJev inference remains **not confirmed** in this
+  environment; live Gemini verification is confirmed above.

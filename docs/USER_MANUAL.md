@@ -4,9 +4,9 @@
 
 1. Sign in. Administrators can open all datasets. Other users see assigned datasets.
 2. As an Administrator or Dataset Administrator, choose **New dataset**, enter its name, then use **Choose files** to upload MP4 videos. Open **New search** when at least one video is ready.
-3. Enter a prompt, select the model and choose **Run search**. A single search covers every ready video. Open a search from the dataset history to check its progress. Managers can cancel active work or retry failed videos. Canceled jobs cannot be retried on this server.
+3. Enter a prompt (optionally add guidance and choose **Improve prompt** to have Gemini rewrite it into a visual, atomic query; apply it or keep the original), select the model and choose **Run search**. A single search covers every ready video. Open a search from the dataset history to check its progress. Managers can cancel active work or retry failed videos. Canceled jobs cannot be retried on this server.
 4. Choose **Review candidates**. Select a row to open the source video at the proposed start. Adjust the timestamps and optionally enter a note, then accept or reject. Signed-in playback buffers the protected file first. The review page shows at most 1,000 candidates per search.
-5. The workspace keeps a saved decision read-only. Server-enforced finality and cross-search reviewer ownership are pending. Dataset export is also pending. Managers can delete individual videos, including their reviews.
+5. Decisions are **reversible**: open an accepted or rejected candidate to change the verdict or use **Clear decision** to return it to unreviewed. A later dataset export includes the current decisions. Server-enforced finality and cross-search reviewer ownership are tracked separately.
 
 Account recovery, keyboard shortcuts and the current route table are in the [frontend guide](../frontend/README.md).
 
