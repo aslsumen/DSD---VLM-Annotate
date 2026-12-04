@@ -1,7 +1,7 @@
 """Long-video accuracy benchmark: YouCook2 (cooking) and ROAD (driving), videos of 5 to 30 minutes.
 
-VideoJev was trained on Charades-STA, so these two sets are the main accuracy check. Every video is run
-on its own (no concatenation). Intervals come from a bootstrap over source videos.
+These two sets are the main accuracy check (the VideoJev paper lists TimeLens-100K and TimeLens2-93K as training
+data; overlap with either set is unverified). Every video is run on its own (no concatenation). Intervals come from a bootstrap over source videos.
 
   select DIR YC_JSON ROAD_DIR   # build DIR/heldout_{youcook2,road}.json from the annotation files
   prep SEL_DIR OUT              # download + normalise videos into OUT/{yc,road}/<video>/
@@ -142,10 +142,32 @@ def _union_len(spans: list[tuple[float, float]]) -> float:
     return total
 
 
+def _chance_covered(cands: list[tuple[float, float]], a: float, b: float, dur: float) -> float:
+    """Exact probability that `cands`, circularly shifted by a uniform offset in [0, dur), cover the GT span [a, b].
+
+    Covered = one shifted piece holds >= half of the span (same rule as coverage). A candidate that wraps past `dur`
+    splits into two pieces. For a candidate [x, x+L] landing at start p, piece 1 [p, min(p+L, dur)] covers iff
+    p in [a+h-L, b-h]; the wrapped piece [0, p+L-dur] covers iff p in [a+h+dur-L, dur]. Each p-interval maps to an
+    interval of offsets (p - x mod dur); the answer is the measure of their union over dur.
+    """
+    h = 0.5 * (b - a) - 1e-6
+    offs: list[tuple[float, float]] = []
+    for x, e in cands:
+        if e - x < h:
+            continue
+        for lo, hi in ((a + h - (e - x), b - h), (a + h + dur - (e - x), dur)):
+            lo, hi = max(lo, 0.0), min(hi, dur)
+            if hi > lo:
+                s0 = (lo - x) % dur
+                offs += [(s0, min(s0 + hi - lo, dur))] + ([(0.0, s0 + hi - lo - dur)] if s0 + hi - lo > dur else [])
+    return min(1.0, _union_len(offs) / dur)
+
+
 def _outcomes(d: Path, evs: list[dict], duration: float) -> list[dict]:
     """Per source video: GT hits (IoU >= 0.3, one-to-one), complete clips, boundary offsets, candidate counts.
 
-    Also coverage (>= 50% of a GT event inside one same-query event, not one-to-one), in_clip (GT inside one
+    Also coverage (>= 50% of a GT event inside one same-query event, not one-to-one), chance_covered (expected
+    coverage of the same candidates randomly shifted inside the event's own video span), in_clip (GT inside one
     event's padded clip) and review-load seconds. `duration` is the unit's total video length in seconds.
     """
     from video_grounding.evaluation import _match
@@ -158,18 +180,22 @@ def _outcomes(d: Path, evs: list[dict], duration: float) -> list[dict]:
     n_absent = len(prompt_ids - present)
     ends = {v: (starts[i + 1][1] if i + 1 < len(starts) else duration) for i, (v, _) in enumerate(starts)}
     per = {v: {"video": f"{d.name}/{v}", "gt": 0, "hit": 0, "complete": 0, "adjust": 0.0, "present_events": 0,
-               "absent_events": 0, "covered": 0, "in_clip": 0, "cand_sec": 0.0,
+               "absent_events": 0, "covered": 0, "chance_covered": 0.0, "in_clip": 0, "cand_sec": 0.0,
                "denom_sec": (ends[v] - o) * (len(present) + n_absent), "by_query": {}} for v, o in offsets.items()}
 
     def video_of(t: float) -> str:
         return next(v for v, o in reversed(starts) if t >= o) if t >= starts[0][1] else starts[0][0]
 
     spans: dict[tuple[str, str], list[tuple[float, float]]] = {}
+    cands: dict[tuple[str, str], list[tuple[float, float]]] = {}  # same, relative to the video start
     for e in evs:
         v = video_of(e["event_start_sec"])
         per[v]["present_events" if e["query_id"] in present else "absent_events"] += 1
         lo, hi = max(offsets[v], 0.0), ends[v]  # an event is charged to the video it starts in, clipped to it
-        spans.setdefault((v, e["query_id"]), []).append((max(e["event_start_sec"], lo), min(e["event_end_sec"], hi)))
+        cs, ce = max(e["event_start_sec"], lo), min(e["event_end_sec"], hi)
+        spans.setdefault((v, e["query_id"]), []).append((cs, ce))
+        if ce > cs:
+            cands.setdefault((v, e["query_id"]), []).append((cs - lo, ce - lo))
     for (v, _), sp in spans.items():
         per[v]["cand_sec"] += _union_len(sp)
     for q in present:
@@ -178,7 +204,11 @@ def _outcomes(d: Path, evs: list[dict], duration: float) -> list[dict]:
         for g in gq:
             r = per[g["video"]]
             r["gt"] += 1
-            r["by_query"].setdefault(q, [0, 0, 0])[0] += 1
+            r["by_query"].setdefault(q, [0, 0, 0, 0.0])[0] += 1
+            lo = max(offsets[g["video"]], 0.0)
+            ch = _chance_covered(cands.get((g["video"], q), []), g["start_sec"] - lo, g["end_sec"] - lo, ends[g["video"]] - lo)
+            r["chance_covered"] += ch
+            r["by_query"][q][3] += ch
             half = 0.5 * (g["end_sec"] - g["start_sec"]) - 1e-6
             if any(min(g["end_sec"], e["event_end_sec"]) - max(g["start_sec"], e["event_start_sec"]) >= half for e in eq):
                 r["covered"] += 1
@@ -200,8 +230,8 @@ def _outcomes(d: Path, evs: list[dict], duration: float) -> list[dict]:
 
 def _kpis(rows: list[dict]) -> dict:
     s = {k: sum(r[k] for r in rows) for k in ("gt", "hit", "complete", "adjust", "present_events", "absent_events",
-                                              "present_prompts", "absent_prompts", "covered", "in_clip", "cand_sec",
-                                              "denom_sec")}
+                                              "present_prompts", "absent_prompts", "covered", "chance_covered", "in_clip",
+                                              "cand_sec", "denom_sec")}
     pp, ap = s["present_prompts"], s["absent_prompts"]
     return {"recall": s["hit"] / s["gt"] if s["gt"] else None,
             "complete_clip_rate": s["complete"] / s["hit"] if s["hit"] else None,
@@ -209,6 +239,8 @@ def _kpis(rows: list[dict]) -> dict:
             "candidates_per_present_prompt": s["present_events"] / pp if pp else None,
             "candidates_per_absent_prompt": s["absent_events"] / ap if ap else None,
             "coverage": s["covered"] / s["gt"] if s["gt"] else None,
+            "coverage_chance": s["chance_covered"] / s["gt"] if s["gt"] else None,
+            "coverage_lift": (s["covered"] - s["chance_covered"]) / s["gt"] if s["gt"] else None,
             "in_clip_all": s["in_clip"] / s["gt"] if s["gt"] else None,
             "review_load": s["cand_sec"] / s["denom_sec"] if s["denom_sec"] else None,
             "absent_events": s["absent_events"], "gt": s["gt"], "hits": s["hit"]}
@@ -266,12 +298,13 @@ def score(out: Path, run: str = "run", *, selection: Path = _DEFAULT_SELECTION, 
         byq = {}
         for r in before:
             for q, c in r["by_query"].items():
-                byq.setdefault(q, [0, 0, 0])
+                byq.setdefault(q, [0, 0, 0, 0.0])
                 byq[q] = [a + b for a, b in zip(byq[q], c)]
         res[dom] = {"videos": len(before), "missing_units": [], "video_hours": round(sec / 3600, 2),
                     "before_verify": _ci(before), "after_verify": _ci(after),
-                    "recall_by_prompt_before_verify": {q: f"{h}/{g}" for q, (g, h, _) in sorted(byq.items())},
-                    "coverage_by_prompt": {q: f"{c}/{g}" for q, (g, _, c) in sorted(byq.items())},
+                    "recall_by_prompt_before_verify": {q: f"{h}/{g}" for q, (g, h, _, _) in sorted(byq.items())},
+                    "coverage_by_prompt": {q: f"{c}/{g}" for q, (g, _, c, _) in sorted(byq.items())},
+                    "coverage_chance_by_prompt": {q: round(ch / g, 3) for q, (g, _, _, ch) in sorted(byq.items())},
                     "timing_s": {k: round(v, 1) for k, v in tim.items()},
                     "rtf_no_verify": round(sum(tim.get(k, 0.0) for k in ("scan_s", "refine_s", "export_s")) / sec, 2),
                     "verify_ratio": round(tim.get("verify_s", 0.0) / sec, 2)}
@@ -283,10 +316,11 @@ def _selfcheck() -> None:
     ev = road_events([-1] * 12 + [0] * 24 + [1] * 6 + [0] * 12 + [3] * 36, names)  # Stop, 0.5 s of Mov, Stop, TurLft
     assert [(e["query_id"], e["start_sec"], e["end_sec"]) for e in ev] == [("stop", 1.0, 4.5), ("turn_left", 4.5, 7.5)], ev
     rows = [{"video": "u/a", "gt": 2, "hit": 1, "complete": 1, "adjust": 2.0, "present_events": 4, "absent_events": 1,
-             "present_prompts": 2, "absent_prompts": 1, "covered": 2, "in_clip": 1, "cand_sec": 3.0, "denom_sec": 12.0}]
+             "present_prompts": 2, "absent_prompts": 1, "covered": 2, "chance_covered": 0.5, "in_clip": 1, "cand_sec": 3.0, "denom_sec": 12.0}]
     k = _kpis(rows)
     assert (k["recall"], k["boundary_adjust_mean"], k["candidates_per_present_prompt"]) == (0.5, 1.0, 2.0), k
     assert (k["coverage"], k["in_clip_all"], k["review_load"]) == (1.0, 0.5, 0.25), k
+    assert (k["coverage_chance"], k["coverage_lift"]) == (0.25, 0.75), k
     assert _union_len([(0, 4), (2, 6), (10, 11)]) == 7.0
 
 

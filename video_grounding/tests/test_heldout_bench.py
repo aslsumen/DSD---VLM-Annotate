@@ -69,11 +69,11 @@ def _bench():
 
 
 def _unit(root, domain, uid, gt, prompts, events, duration=100.0, offsets=None):
-    """gt: [(q, start, end)]; events: [(q, start, end)] or [(q, start, end, clip_start, clip_end)]."""
+    """gt: [(q, start, end[, video])]; events: [(q, start, end)] or [(q, start, end, clip_start, clip_end)]."""
     d = root / domain / uid
     (d / "run").mkdir(parents=True)
     vid = uid if offsets is None else next(iter(offsets))
-    g = {"events": [{"video": vid, "query_id": q, "start_sec": s, "end_sec": e} for q, s, e in gt]}
+    g = {"events": [{"video": x[3] if len(x) > 3 else vid, "query_id": x[0], "start_sec": x[1], "end_sec": x[2]} for x in gt]}
     if offsets:
         g["offsets"] = offsets
     (d / "gt.json").write_text(json.dumps(g))
@@ -95,7 +95,7 @@ def _rows(tmp_path, gt, events, prompts=("q",), **kw):
 def test_long_candidate_covers_but_misses_iou(tmp_path):
     (r,) = _rows(tmp_path, [("q", 40, 50)], [("q", 0, 100)])
     assert (r["hit"], r["covered"], r["in_clip"]) == (0, 1, 1)
-    assert r["by_query"]["q"] == [1, 0, 1]
+    assert r["by_query"]["q"] == [1, 0, 1, 1.0]  # a candidate spanning the whole video covers at any shift
 
 
 def test_coverage_needs_half_of_the_event(tmp_path):
@@ -119,6 +119,48 @@ def test_review_load_multi_video_unit(tmp_path):
     ra, rb = rows
     assert (ra["cand_sec"], ra["denom_sec"], rb["cand_sec"], rb["denom_sec"]) == (10.0, 60.0, 20.0, 40.0)
     assert _bench()._kpis(rows)["review_load"] == 0.3
+
+
+def test_chance_is_zero_without_candidates_and_one_for_full_cover(tmp_path):
+    (r,) = _rows(tmp_path, [("q", 40, 50)], [], prompts=("q", "other"))
+    assert r["chance_covered"] == 0.0
+    (r,) = _rows(tmp_path / "b", [("q", 40, 50)], [("q", 0, 100)])
+    assert r["chance_covered"] == pytest.approx(1.0)
+
+
+def test_chance_one_candidate_hand_checked(tmp_path):
+    # 10 s candidate, 2 s GT, 100 s video: >= 1 s overlap needs the shifted start in a 10 s window -> 0.10
+    (r,) = _rows(tmp_path, [("q", 50, 52)], [("q", 0, 10)])
+    assert r["chance_covered"] == pytest.approx(0.10, abs=1e-4)
+    # same on the wrap-around: GT at the video start, candidate pieces split at the end
+    (r,) = _rows(tmp_path / "b", [("q", 0, 2)], [("q", 40, 50)])
+    assert r["chance_covered"] == pytest.approx(0.10, abs=1e-4)
+    # candidate shorter than half the GT can never cover it
+    (r,) = _rows(tmp_path / "c", [("q", 50, 70)], [("q", 0, 9)])
+    assert r["chance_covered"] == 0.0
+
+
+def test_chance_unions_overlapping_shifts_and_matches_simulation(tmp_path):
+    import random
+
+    cands, a, b, dur = [(5.0, 20.0), (12.0, 30.0), (90.0, 100.0)], 40.0, 55.0, 100.0
+    exact = _bench()._chance_covered(cands, a, b, dur)
+    rng, hits, n = random.Random(1), 0, 40000
+    for _ in range(n):
+        s = rng.uniform(0, dur)
+        pieces = []
+        for x, e in cands:
+            x2 = (x + s) % dur
+            e2 = x2 + e - x
+            pieces += [(x2, min(e2, dur))] + ([(0.0, e2 - dur)] if e2 > dur else [])
+        hits += any(min(b, pe) - max(a, ps) >= 0.5 * (b - a) for ps, pe in pieces)
+    assert exact == pytest.approx(hits / n, abs=0.01)
+
+
+def test_chance_multi_video_unit_shifts_inside_own_video(tmp_path):
+    # videos a [0,60) and b [60,100); 10 s candidate in b, 2 s GT in b: window 10 s of b's 40 s -> 0.25
+    ra, rb = _rows(tmp_path, [("q", 70, 72, "b")], [("q", 60, 70)], offsets={"a": 0.0, "b": 60.0})
+    assert ra["chance_covered"] == 0.0 and rb["chance_covered"] == pytest.approx(0.25, abs=1e-4)
 
 
 def test_only_restricts_scoring_to_listed_ids(tmp_path):
