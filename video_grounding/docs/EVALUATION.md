@@ -26,6 +26,18 @@ Here, ground truth annotations simulate a human reviewer: a successful match is 
 
 "Absent" status is determined based on dataset annotations and prompt filtering rules. For cooking, negative prompts were drawn from unrelated recipes and filtered for lexical non-overlap; they have not undergone exhaustive manual inspection to guarantee complete absence from the raw video footage. Consequently, these figures estimate reviewer burden rather than serving as definitive false-positive ground truth. Strict-overlap metrics (such as R@IoU 0.5/0.7, R1, and mIoU) are diagnostic diagnostics and are not formal acceptance targets in this report.
 
+#### Coverage and review load (headline going forward)
+
+The product is recall-first: reviewers filter false positives and boundaries only need about 2 s of tolerance. IoU matching penalises a long candidate that fully contains a GT event, so the headline pairs two metrics. Both are reported next to the existing keys in `before_verify` and `after_verify` of `scripts/heldout_bench.py score`, with the same video-level bootstrap CIs.
+
+| Metric | Definition |
+|---|---|
+| Coverage | Covered GT events ÷ total GT events. A GT event is covered when at least 50% of its duration lies inside one candidate (event start to event end) of the same prompt. Not one-to-one: one long candidate may cover several GT events, and review load carries that cost. `coverage_by_prompt` gives `covered/gt` per prompt. |
+| In-clip rate (`in_clip_all`) | GT events lying inside one same-prompt candidate's exported clip padded by 2 s, ÷ all GT events. Unlike CCR it is not conditional on an IoU hit. |
+| Review load | Σ over all prompts (present and absent) of the union length of that prompt's candidates (overlaps merged, clipped to the video) ÷ (video duration × number of prompts), aggregated as Σ candidate seconds ÷ Σ (duration × prompts) over videos. It is the fraction of the video a reviewer must watch if every prompt is reviewed in full. |
+
+IoU ≥ 0.3 recall, CCR, mean boundary adjustment and the candidate counts are unchanged and kept as diagnostics for continuity. `score --only IDS_FILE` restricts scoring to the listed video ids (one per line), for example to report a tuning subset and an untouched subset separately.
+
 ### 1.2 Datasets and Experimental Setup
 
 Evaluations were conducted between 2026-11-20 and 2026-11-22. Each raw long video was processed individually without concatenation; all 53/53 videos completed successfully with zero missing outputs. Hyperparameters were held fixed throughout this evaluation and were not tuned on these 53 videos.
