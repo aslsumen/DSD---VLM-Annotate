@@ -376,6 +376,23 @@ class DatasetMemberOut(BaseModel):
 
 
 # --------------------------------------------------------------------------- #
+# Prompt refinement (Gemini)
+# --------------------------------------------------------------------------- #
+
+
+class PromptRefineRequest(BaseModel):
+    prompt: str = Field(min_length=3, max_length=5000)
+    instructions: str | None = Field(default=None, max_length=1000)
+
+
+class PromptRefineOut(BaseModel):
+    refined_prompt: str
+    improvements: list[str] = []
+    suggestions: list[str] = []
+    model: str | None = None
+
+
+# --------------------------------------------------------------------------- #
 # Searches (Sprint 3)
 # --------------------------------------------------------------------------- #
 

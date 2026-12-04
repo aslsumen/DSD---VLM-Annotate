@@ -19,9 +19,11 @@ import type {
   Health,
   InvitationCreated,
   Job,
+  LoginResponse,
+  PromptRefineInput,
+  PromptRefineResult,
   User,
   UserRole,
-  LoginResponse,
   Video,
 } from "../types";
 import type { ApiErrorBody } from "../types";
@@ -313,6 +315,9 @@ export const api = {
 
   listAdapters: (signal?: AbortSignal): Promise<AdaptersResponse> =>
     request<AdaptersResponse>("/adapters", { signal }),
+
+  refinePrompt: (input: PromptRefineInput, signal?: AbortSignal): Promise<PromptRefineResult> =>
+    request<PromptRefineResult>("/prompts/refine", { method: "POST", body: input, signal }),
 
   listDatasets: (signal?: AbortSignal) => request<Dataset[]>("/datasets", { signal }),
 
