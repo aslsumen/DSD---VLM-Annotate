@@ -7,7 +7,8 @@
  *   and after it (REV-1). A clip view is kept for quick checks.
  * - Start/end are adjusted on a zoomed track or with ±0.5 s steppers (REV-2); the
  *   model times stay stored for the timestamp-precision KPI (NFR-5).
- * - Accept / reject is final (REV-3): decided candidates are read-only.
+ * - Accept / reject is reversible (REV-3): a reviewer can change the verdict or clear
+ *   the decision and return the candidate to "unreviewed" at any time.
  * - One reviewer per video (REV-5): the first person who decides a candidate of a
  *   video owns it; others see that video read-only. Enforced in the client until the
  *   backend lock (Video.reviewer_id) exists.
@@ -172,7 +173,8 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   const owner = selected ? videoReviewer(candidates, selected.video_id) : null;
   const lockedByOther = Boolean(owner && owner !== reviewer && session.user);
   const decided = Boolean(selected?.annotation);
-  const readOnly = decided || lockedByOther;
+  // Reversible review: only another reviewer's video is read-only, never our own decision.
+  const readOnly = lockedByOther;
 
   const drafts = session.reviewDrafts;
   const draftKey = (id: number) => `${datasetId}/${searchId}/${id}`;
@@ -283,6 +285,24 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
         const next = after.find((candidate) => candidate.id !== selected.id && !(saved[candidate.id] ?? candidate).annotation);
         if (next) setSelectedId((current) => current === selected.id ? next.id : current);
       }
+    } catch (failure) {
+      setSaveError({ id: selected.id, error: toApiError(failure) });
+    } finally {
+      setSavingId(null);
+    }
+  }
+
+  /** Clear a decision: the candidate goes back to "unreviewed" and can be redone. */
+  async function resetDecision() {
+    if (!selected || readOnly || savingId !== null) return;
+    setSavingId(selected.id);
+    setSaveError(null);
+    try {
+      await api.deleteAnnotation(selected.id);
+      drafts.delete(draftKey(selected.id));
+      const merged = withAnnotation(selected, null);
+      setSaved((current) => ({ ...current, [selected.id]: merged }));
+      setLive("Decision cleared. Candidate is unreviewed again.");
     } catch (failure) {
       setSaveError({ id: selected.id, error: toApiError(failure) });
     } finally {
@@ -551,7 +571,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
 
           {counts.unreviewed === 0 && candidates.length > 0 ? (
             <Notice tone="ok" title="All candidates reviewed">
-              {counts.accepted} accepted, {counts.rejected} rejected. Decisions are final.{" "}
+              {counts.accepted} accepted, {counts.rejected} rejected. You can still open a candidate to change or clear its decision.{" "}
               {session.canManage ? <a href={`#/export?dataset=${datasetId}`}>Export the dataset</a> : null}
             </Notice>
           ) : null}
@@ -755,17 +775,32 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                 {inputError ? <div role="alert" className="field-error">{inputError}</div> : null}
               </div>
 
-              {lockedByOther && !decided ? (
+              {lockedByOther ? (
                 <Notice tone="warning" title="Reviewed by someone else">
                   {owner} reviews this video (one reviewer per video). Its candidates are read-only for you.
                 </Notice>
               ) : null}
 
               {decided && selected.annotation ? (
-                <Notice tone={selected.annotation.verdict === "true_positive" ? "ok" : "danger"} title={`${reviewStatus(selected) === "accepted" ? "Accepted" : "Rejected"} — decision is final`}>
-                  By {selected.annotation.reviewer || "anonymous"}
-                  {selected.annotation.note ? ` · “${selected.annotation.note}”` : ""}
-                </Notice>
+                <div className="review-decision-current">
+                  <Notice
+                    tone={selected.annotation.verdict === "true_positive" ? "ok" : "danger"}
+                    title={`${reviewStatus(selected) === "accepted" ? "Accepted" : "Rejected"} — you can change this decision`}
+                  >
+                    By {selected.annotation.reviewer || "anonymous"}
+                    {selected.annotation.note ? ` · “${selected.annotation.note}”` : ""}
+                  </Notice>
+                  {!readOnly ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      disabled={savingId !== null}
+                      onClick={() => void resetDecision()}
+                    >
+                      Clear decision (mark unreviewed)
+                    </button>
+                  ) : null}
+                </div>
               ) : null}
 
               {!readOnly ? (
@@ -778,7 +813,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                     aria-label="Reject candidate (R)"
                   >
                     <Icon name="cross" size={18} />
-                    Reject
+                    {decided && selected?.annotation?.verdict === "false_positive" ? "Keep rejected" : "Reject"}
                     <kbd>R</kbd>
                   </button>
                   <button
@@ -789,7 +824,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                     aria-label="Accept candidate (A)"
                   >
                     <Icon name="check" size={18} />
-                    Accept
+                    {decided && selected?.annotation?.verdict === "true_positive" ? "Keep accepted" : "Accept"}
                     <kbd>A</kbd>
                   </button>
                 </div>
