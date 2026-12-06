@@ -1591,6 +1591,31 @@ a.dataset-card:hover {
   height: 14px;
   background: var(--color-neutral-200);
 }
+.timeline-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem 1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.timeline-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+}
+.timeline-legend li i {
+  position: static;
+  width: .8rem;
+  height: .5rem;
+}
+.timeline-legend li .tl-head {
+  width: 2px;
+  height: .8rem;
+}
+.timeline-legend li .track__orig {
+  height: 3px;
+}
 .tl-block {
   position: absolute;
   top: 2px;

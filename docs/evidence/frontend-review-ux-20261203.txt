@@ -1,0 +1,106 @@
+Local frontend review UX · 2026-12-03 · macOS ARM64 · base fc8dc95
+
+Frontend commands (run from frontend/)
+  npm test                       UX only: 107 passed, 7 files
+  npm run build                  UX only: TypeScript + Vite passed
+  npm test                       Combined with local PR #73 fix: 120 passed
+  npm run build                  Combined production build passed
+  node qa/integration.cjs         Combined: exit 0, Chromium 151.0.7922.34
+  node qa/session-recovery.mjs    Combined: exit 0, same browser, 4 scenarios
+
+Integration used a disposable SQLite database, real API, mock worker and MP4s.
+The combined checkout copied both sets of uncommitted changes before building.
+The same-user token replacement used a second valid login token for that user.
+
+Assertions exercised
+  Local and cross-tab logout return a private route to Datasets. A different
+  account starts there without fetching the outgoing private dataset. Same-user
+  replacement, expiry and recovery after 503 restore the review route and draft.
+  Blank, nonnumeric, negative, over-duration, equal, reversed and overprecision
+  intervals give immediate errors. Both verdict buttons disable. A/R/J/F issue
+  zero PUTs. Decimal-comma input recovers, saves, and survives reload.
+  Both theme settings show the selected, accepted, rejected, unreviewed and
+  playback marks with labels. Source and preview playback use protected media.
+  A correction outside the stored preview saves; the preview keeps its source
+  interval and the full source seeks to the corrected start.
+  Search displays two cancellations, mixed cancellation/failure with the
+  worker error, and partial results after retrying only the failed job.
+  A response fixture with missing job links distinguishes the explicit
+  cancellation reason from an unknown outcome. Dataset history stays neutral.
+  MP4 guidance identifies the tested profile. The Users and password-recovery
+  pages describe API assignment and administrator assistance.
+
+Existing legacy export observation: preview 0–3.941 s; final 0.137–1.843 s.
+Archive bytes match the proposal preview (QA-005 export dependency).
+
+Backend commands (run from backend/, no backend source changes)
+  python -m pytest -q             203 passed, 1 failed, 1 warning
+  ruff check . --statistics       36 findings: UP007 21, I001 8, UP035 7
+The pytest failure is test_path_for_rejects_traversal with the Windows-style
+backslash parameter on macOS (#55). Both results match the PR #73 baseline.
+This follow-up used one browser engine. The prior compatibility and scale
+evidence remains in QA_FRONTEND_DATASET_SEARCH_BETA.md.
+
+Manual Safari acceptance of the combined build, reported by the tester on December 3. All ten areas passed. The tester observed no new functional regressions.
+
+1. QA-006: logout and account switching returned to Datasets and respected dataset isolation.
+2. QA-003: invalid timestamps showed immediate feedback and disabled verdict buttons.
+3. Same-user reauthentication restored the selected candidate, edited timestamps and unsaved note.
+4. QA-005: the proposal preview and saved annotation were distinguishable.
+5. Timeline legends were readable in both light and dark modes.
+6. Cancellation left one completed video, two canceled videos and six accessible candidates. No inappropriate retry action appeared.
+7. QA-001: upload guidance described the validated profile accurately.
+8. Users displayed accurate membership guidance and role restrictions.
+9. Forgot Password displayed the corrected recovery guidance.
+10. Both protected full-video and proposal-preview playback worked.
+
+Automated tests separately establish zero network requests for rejected media destinations and keyboard prevention of invalid submissions.
+
+Post-PR #74 reconciliation on main eda4681, 2026-12-03
+Automated results from the new baseline
+  frontend: npm test / npm run build (TypeScript no-emit and Vite)
+    Security alone   115 passed / passed
+    UX alone         103 passed / passed
+    Combined         116 passed / passed
+  The test count on each build fell by four relative to the earlier record.
+  PR #74 removed five obsolete helper cases and added one search-count case.
+  Focused backend pytest: 2 passed (search counts/blended progress and list scope).
+  Combined frontend: node qa/integration.cjs --review-ux
+    Chromium 151.0.7922.34, exit 0. Disposable real API and mock worker.
+    Full → preview → full reused the original source URL and made one stream
+    request. Changing views aborted an unfinished clip request. After eviction
+    two URLs remained live. Expiry and identity replacement each released all
+    URLs. Same-user recovery restored the draft. The new account fetched its
+    own authorized media. Under Unreviewed, deciding a middle row selected
+    its visible successor with automatic next-unreviewed disabled.
+    The upload guard, interrupted upload, private-route isolation, partial
+    cancellation, selective retry, two-theme legend and corrected annotation
+    outside the stored preview also passed.
+
+The ten manual Safari passes above and full backend/Ruff figures are historical.
+Native Safari has not been rerun on eda4681. A focused recheck can cover source
+and preview switching, expiry/relogin, account replacement and filtered advance.
+OBS-001 and the backend dependencies listed in the QA report remain open.
+
+Manual Safari acceptance on the combined build at eda4681
+The tester passed all four focused checks. Full video and proposal preview
+both played before and after reauthentication and account replacement.
+Same-user reauthentication restored candidate #2, the 3–5 s edit and the
+unsaved note “Hkkk”. The filter reset to All, a non-blocking observation.
+Replacing the Annotator with the Administrator returned to Datasets; candidate
+#2 showed its original 2.690–4.148 s and no outgoing draft note. Videos already
+reviewed by the Annotator appeared read-only to the Administrator.
+As Annotator, filtered successor selection worked with auto-advance enabled
+and disabled for Accept and Reject. Counters changed from 15 unreviewed,
+3 accepted and 0 rejected to 11, 6 and 1. Immediate validation also passed.
+The tester reported no new regression. These observations apply to eda4681.
+
+Automated verification after PR #75 on 6cc1521
+103 UX-only and 121 combined frontend tests passed. TypeScript and Vite passed
+on both. Focused Chromium 151.0.7922.34 passed on the combined build with
+a real API and mock worker. The dataset ZIP scenario verified download,
+corrected OpenLABEL timestamps, dataset/search manifest and CSV prompt, and
+export deletion. It used a separate fixture from cache and selection checks.
+Protected playback, expiry and draft recovery, account isolation, filtered
+successor, pending upload, cancellation and selective retry also passed.
+The legacy clip recutting limitation remains open.

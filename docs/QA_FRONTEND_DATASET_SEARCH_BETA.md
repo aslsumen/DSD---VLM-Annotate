@@ -1,4 +1,72 @@
+# Current review behavior — 5 December 2026
+
+Decisions are reversible. The current reviewer can update or clear a verdict. Historical finality expectations below applied to the earlier build. Cross-reviewer overwrite protection remains open in #68. The Firefox regression checks cancellation, reuse of the original full-video blob URL and its revocation on leaving review.
+
+On the local PR branch with main at fa8525c, all 105 frontend unit tests and the production build passed. Chromium passed the browser suite and focused review UX checks, including changing and restoring a saved note. Native Firefox 161.0.1 passed reviewer regressions through cache reuse, revocation and account replacement. Chromium Beta passed immediate interval validation and still reported two successful concurrent verdicts (#68). Backend pytest reported 221 passed, one known macOS storage failure (#55) and one skipped live Gemini test (no key).
+
 # Frontend dataset migration · Beta QA · 3 December 2026
+
+## Export and Safari acceptance update
+
+PR #75 implemented native dataset export. Corrected clip recutting and full
+export acceptance remain open. The earlier export-blocked entries below
+describe their historical baselines. OBS-001 remains open.
+
+The tester passed all four focused Safari checks on the combined build at
+`eda4681`. Reauthentication restored candidate #2 and its draft. The review
+filter reset to All. Account replacement cleared the outgoing draft and
+protected playback worked. The Annotator verified filtered successor selection
+under existing reviewer ownership rules. [Manual observations](evidence/frontend-review-ux-20261203.txt)
+
+## Verification after PR #74
+
+Both local changesets now start at merged main `eda4681`. Security alone passed
+115 frontend tests, UX alone passed 103 and the combined checkout passed 116.
+TypeScript and the production build passed in each. Focused Chromium on the
+combined checkout verified cache reuse and cleanup, account replacement,
+expiry recovery, filtered candidate selection, the upload guard, preview
+bounds and partial cancellation. Two focused backend search tests passed.
+The ten manual Safari results below apply to the earlier build. OBS-001 and
+the listed backend dependencies remain open. [Reconciled evidence](evidence/frontend-review-ux-20261203.txt)
+
+## Local frontend follow-up for the December 4 demo
+
+The original PR #73 results below describe the published migration. The original UX verification
+used `fc8dc95`. Its focused Chromium checks cover
+immediate interval errors and disabled verdicts (QA-003), explicit logout and
+verified account replacement (QA-006), and same-user recovery after expiry or
+token replacement. Corrections can extend beyond the stored proposal preview.
+The player identifies its interval, and the full source seeks to the saved
+annotation (QA-005). The legacy exported clip still contains proposal bytes.
+
+The same checks exercise the timeline legend in both themes, upload guidance
+(QA-001), Users and Forgot Password guidance, and cancellation with partial
+results. The search detail can distinguish canceled jobs from worker failures.
+History has only a combined count. For the demo, use preassigned accounts and
+one reviewer per video. Membership management, server review finality (#68),
+native dataset export (#69), and candidate thumbnails (QA-002) remain open.
+[Local verification](evidence/frontend-review-ux-20261203.txt)
+
+### Manual Safari acceptance, combined build
+
+Manual Safari acceptance of the combined build, reported by the tester on December 3. All ten areas passed. The tester observed no new functional regressions.
+
+1. QA-006: logout and account switching returned to Datasets and respected dataset isolation.
+2. QA-003: invalid timestamps showed immediate feedback and disabled verdict buttons.
+3. Same-user reauthentication restored the selected candidate, edited timestamps and unsaved note.
+4. QA-005: the proposal preview and saved annotation were distinguishable.
+5. Timeline legends were readable in both light and dark modes.
+6. Cancellation left one completed video, two canceled videos and six accessible candidates. No inappropriate retry action appeared.
+7. QA-001: upload guidance described the validated profile accurately.
+8. Users displayed accurate membership guidance and role restrictions.
+9. Forgot Password displayed the corrected recovery guidance.
+10. Both protected full-video and proposal-preview playback worked.
+
+Automated tests separately establish zero network requests for rejected media destinations and keyboard prevention of invalid submissions.
+
+OBS-001 remains open. The previous dependency audit counts are historical. The Beta dependencies and original acceptance evidence below still apply.
+
+## Published migration baseline
 
 **READY for publication for team review. NOT READY for Beta release.** The contributor completed manual acceptance in native Safari on 3 December 2026. Manual and automated evidence supports the corrected candidate filter and legacy bookmark behavior. The extended harness still exits nonzero for delayed invalid-interval feedback (QA-003) and concurrent decision overwrites allowed by the current backend, which violate REV-3. Server-enforced review finality and native export remain mandatory Beta gaps.
 

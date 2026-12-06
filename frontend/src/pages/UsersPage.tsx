@@ -4,8 +4,7 @@
  * Wired to the Sprint 3 auth API: the user list (Administrators only) and
  * invitations. No mail transport exists yet, so the invitation link is shown once
  * for the inviter to send. Not yet available in the backend: role changes and
- * deactivation (USR-7) and dataset assignment from the user (USR-3), because
- * videos are not linked to the new Dataset entity yet.
+ * deactivation (USR-7). Dataset membership is managed through the dataset API.
  */
 import { useState } from "react";
 
@@ -227,8 +226,8 @@ export function UsersPage() {
       )}
 
       <p className="muted small">
-        Not available yet in the API: changing a role, deactivating an account (USR-7) and assigning datasets to a
-        user (USR-3). Dataset access will follow once videos belong to datasets in the backend.
+        Dataset membership is managed through the dataset API. Invited users can be assigned after
+        they create their account. Role changes and account deactivation are unavailable.
       </p>
 
       {inviting ? <InviteDialog onClose={() => setInviting(false)} onInvited={() => users.reload()} /> : null}

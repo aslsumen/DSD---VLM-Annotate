@@ -1,7 +1,7 @@
 /** Shared review and progress calculations. */
 import type { Candidate, Job, UserRole } from "../types";
 
-export type SearchStatus = "queued" | "running" | "done" | "partial" | "failed" | "empty";
+export type SearchStatus = "queued" | "running" | "done" | "partial" | "failed" | "canceled" | "incomplete" | "empty";
 export type ReviewStatus = "unreviewed" | "accepted" | "rejected";
 
 export interface SearchSummary {
@@ -38,20 +38,25 @@ export function summarizeSearch(jobs: Job[]): SearchSummary {
   const latest = [...latestByVideo.values()];
   const total = latest.length;
   const done = latest.filter((job) => job.status === "succeeded").length;
-  const failed = latest.filter((job) => job.status === "failed" || job.status === "canceled").length;
+  const failed = latest.filter((job) => job.status === "failed").length;
+  const canceled = latest.filter((job) => job.status === "canceled").length;
   const running = latest.some((job) => job.status === "running");
   const queued = latest.some((job) => job.status === "queued");
 
   let status: SearchStatus;
   if (total === 0) {
     status = "empty";
-  } else if (running || (queued && done + failed > 0)) {
+  } else if (running || (queued && done + failed + canceled > 0)) {
     status = "running";
   } else if (queued) {
     status = "queued";
   } else if (failed === total) {
     status = "failed";
-  } else if (failed > 0) {
+  } else if (canceled === total) {
+    status = "canceled";
+  } else if (failed + canceled === total) {
+    status = "incomplete";
+  } else if (failed + canceled > 0) {
     status = "partial";
   } else {
     status = "done";

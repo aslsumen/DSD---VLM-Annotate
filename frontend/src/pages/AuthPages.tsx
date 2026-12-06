@@ -162,8 +162,7 @@ export function ForgotPasswordPage() {
       <div className="stack">
         <h2>Reset your password</h2>
         <p className="muted">
-          Password reset by email is not available yet: the email service is still to be chosen.
-          Ask your administrator to send you a new invitation link.
+          Password recovery by email is unavailable. Contact your administrator for assistance.
         </p>
         <a className="btn btn-secondary align-start" href="#/signin">
           Back to sign in

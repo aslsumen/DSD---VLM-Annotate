@@ -49,11 +49,11 @@ function SearchRow({ search, total, reviewed }: Awaited<ReturnType<typeof loadHi
         <span className="search-row__title">{search.title || search.prompt}</span>
         <span className="search-row__prompt">“{search.prompt}”</span>
       </a>
-      <div className="search-row__status"><SearchChip status={search.status} progress={search.progress} /></div>
+      <div className="search-row__status"><SearchChip status={search.status === "failed" ? "incomplete" : search.status} progress={search.progress} /></div>
       <div className="search-row__meta tabular">
         {total > 0 && <span>{reviewed} / {total} reviewed</span>}
         {search.done_videos} of {search.total_videos} videos processed
-        {search.failed_videos > 0 && <span>{search.failed_videos} failed</span>}
+        {search.failed_videos > 0 && <span>{search.failed_videos} did not complete</span>}
       </div>
     </div>
   );
@@ -204,7 +204,7 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
               <Icon name="upload" size={22} className="accent" />
               <div className="dropzone__text">
                 <div className="strong">Drop video files here</div>
-                <div className="muted small">MP4 only · up to 5 minutes per video · HD 720p or 1080p</div>
+                <div className="muted small">MP4 files only. Tested profile: up to 5 minutes at 720p or 1080p.</div>
               </div>
               <button
                 type="button"
