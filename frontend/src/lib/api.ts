@@ -519,9 +519,17 @@ export function newIdempotencyKey(): string {
 
 /** Native media elements cannot send a bearer header. Keep the bytes in the workspace lifetime. */
 export async function fetchMedia(path: string, localSignal: AbortSignal): Promise<Blob> {
+  const origin = window.location.origin;
+  const url = URL.canParse(path, origin) ? new URL(path, origin) : null;
+  if (!url || !["http:", "https:"].includes(url.protocol) || url.origin !== origin ||
+      url.username || url.password || !url.pathname.startsWith(API_BASE + "/") ||
+      !/^\/(?:videos\/\d+\/stream|candidates\/\d+\/clip|exports\/\d+\/download)$/.test(url.pathname.slice(API_BASE.length))) {
+    throw new ApiError(0, "INVALID_MEDIA_URL", "The requested media address is invalid.");
+  }
   const { token, signal } = workspaceRequest(localSignal);
+  signal?.throwIfAborted();
   const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
-  const response = await fetch(path, { headers, signal, cache: "no-store", redirect: "error" });
+  const response = await fetch(url.href, { headers, signal, cache: "no-store", redirect: "error" });
   signal?.throwIfAborted();
   if (!response.ok) {
     reportUnauthorized(response.status, token);

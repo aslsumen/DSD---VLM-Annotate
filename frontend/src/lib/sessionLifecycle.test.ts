@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { api, fetchMedia, setWorkspaceSession, getStoredToken, storeToken, watchSessionUnauthorized } from "./api";
+import { api, candidateClipUrl, fetchMedia, setWorkspaceSession, getStoredToken, storeToken, videoStreamUrl, watchSessionUnauthorized } from "./api";
 import { endSession, monitorSession, resolveSession, SESSION_ENDED } from "./sessionLifecycle";
 
 const user = {
@@ -20,6 +20,7 @@ const authorization = (call: number) => new Headers(fetchMock.mock.calls[call]?.
 beforeEach(() => {
   const storage = new Map<string, string>();
   vi.stubGlobal("window", {
+    location: { origin: "https://workspace.example" },
     localStorage: {
       getItem: (key: string) => storage.get(key) ?? null,
       setItem: (key: string, value: string) => storage.set(key, value),
@@ -34,6 +35,31 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.useRealTimers();
+});
+
+describe("protected media destinations", () => {
+  it.each([
+    "https://other.example/api/v1/videos/1/stream", "//other.example/api/v1/videos/1/stream",
+    "http://workspace.example/api/v1/videos/1/stream", "/api/v10/videos/1/stream",
+    "/api/v1/../videos/1/stream", "/api/v1/auth/users", "data:text/plain,video",
+    "https://other.example/api/v1/exports/1/download", "/api/v1/exports/invalid/download",
+    "/api/v1/exports/1/download/extra", "/api/v1/exports/1",
+    "https://[invalid", "https://user@workspace.example/api/v1/videos/1/stream",
+  ])("rejects %s before making a request", async path => {
+    storeToken("current");
+    await expect(fetchMedia(path, signal())).rejects.toMatchObject({ code: "INVALID_MEDIA_URL" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([videoStreamUrl(3), candidateClipUrl(8), "/api/v1/exports/9/download"])("loads authenticated media at %s", async path => {
+    storeToken("current");
+    fetchMock.mockResolvedValueOnce(new Response("media"));
+    const blob = await fetchMedia(path, signal());
+    expect(await blob.text()).toBe("media");
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(window.location.origin + path);
+    expect(authorization(0)).toBe("Bearer current");
+    expect(fetchMock.mock.calls[0]?.[1]?.redirect).toBe("error");
+  });
 });
 
 describe("session bootstrap", () => {
@@ -325,6 +351,24 @@ describe("protected workspace requests", () => {
     storeToken("new");
     await expect(api.listDatasets()).rejects.toMatchObject({ name: "AbortError" });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["selection", "account"])("discards media when the %s changes", async change => {
+    storeToken("old");
+    setWorkspaceSession("old");
+    const selection = new AbortController();
+    let finish!: (response: Response) => void;
+    fetchMock.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const pending = fetchMedia(candidateClipUrl(2), selection.signal);
+    if (change === "selection") selection.abort();
+    else {
+      storeToken("new");
+      setWorkspaceSession("new");
+    }
+    expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    finish(new Response("obsolete"));
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(authorization(0)).toBe("Bearer old");
   });
 
   it("aborts an XMLHttpRequest upload when its workspace closes", async () => {
