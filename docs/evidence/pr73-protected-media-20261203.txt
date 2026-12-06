@@ -1,0 +1,43 @@
+PR #73 local security correction on fc8dc95 · macOS ARM64 · 2026-12-03
+
+frontend: npm test (sessionLifecycle.test.ts)
+53 passed. Nine invalid destinations rejected with zero fetch calls. Both
+generated media routes returned the expected blob with workspace authorization
+and redirect rejection. Selection cancellation and account replacement both
+discarded a late media response. Existing media 401 and session checks passed.
+
+frontend: npm test
+7 test files, 119 tests passed.
+
+frontend: npm run build
+TypeScript no-emit check and Vite production build passed.
+
+frontend: node qa/integration.cjs
+Chromium 151.0.7922.34. Real local API, isolated SQLite, mock worker and MP4s.
+Passed protected full-source and proposal-clip playback, same-user draft
+recovery, cross-tab account replacement, pending upload cancellation, native
+dataset isolation and search cancellation/retry. The legacy ZIP observation
+still identifies proposal preview bytes alongside corrected metadata (QA-005).
+
+Manual Safari acceptance, December 3. The tester confirmed protected full-video and proposal-preview playback on the combined build. The rejected-destination and cancellation assertions above are automated coverage.
+
+Post-PR #74 verification on main eda4681, 2026-12-03
+The security source and tests match the preserved correction byte for byte.
+Security alone: npm test passed 115 tests. npm run build passed tsc and Vite.
+Combined with the separate review UX changes: 116 tests passed and the build
+passed. The focused real-API Chromium run (151.0.7922.34) passed protected
+source and preview playback, cache reuse, canceled in-flight media, bounded
+object URLs and cleanup on expiry and account replacement. Recovery fetched
+fresh media and restored the draft. The rejected-destination tests still
+assert zero fetches. The manual Safari result above applies to fc8dc95.
+
+Manual Safari follow-up on eda4681
+The tester confirmed both playback modes after same-user reauthentication
+and after verified account replacement. These checks preceded PR #75.
+
+Post-PR #75 verification on 6cc1521
+120 standalone and 121 combined frontend tests passed. TypeScript and Vite
+passed on both. Thirteen invalid destinations made zero fetch calls. The
+three allowed routes include the exact authenticated dataset export download.
+Focused Chromium 151.0.7922.34 verified real API ZIP download, protected
+playback, cache cleanup and session isolation on the combined build.
