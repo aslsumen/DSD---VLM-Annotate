@@ -1,3 +1,17 @@
+# Dataset UI update — 7 December 2026
+
+| Item | Status |
+|---|---|
+| QA-002 · Thumbnails | **Implemented**, with fallback. Retail Safari and mobile not checked. |
+| USR-3 · Membership UI | **Partly implemented.** List, add and invite work for the roles the API allows. Removal is blocked: no API route. |
+| Users page copy | **Fixed.** |
+| Queues past 1,000 candidates | **Mitigated** per review status; a server `offset` is still needed beyond 1,000 per status. |
+| Password reset / refresh UI | **Blocked** until the API is merged. |
+
+161 frontend unit tests passed; Chromium and WebKit browser suites passed apart from the failures already present on `main`. Firefox did not run. [Evidence](evidence/beta-dataset-ui-20261207.txt)
+
+Later sections that list these items as open describe the 3–5 December baselines.
+
 # Current review behavior — 5 December 2026
 
 Decisions are reversible. The current reviewer can update or clear a verdict. Historical finality expectations below applied to the earlier build. Cross-reviewer overwrite protection remains open in #68. The Firefox regression checks cancellation, reuse of the original full-video blob URL and its revocation on leaving review.

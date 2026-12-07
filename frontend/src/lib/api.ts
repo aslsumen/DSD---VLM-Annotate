@@ -15,6 +15,7 @@ import type {
   AnnotationInput,
   Candidate,
   DatasetExport,
+  DatasetMember,
   ExportCreated,
   Health,
   InvitationCreated,
@@ -32,6 +33,8 @@ export const API_BASE = "/api/v1";
 // Holds the session token returned by POST /auth/login (or a deployment-wide
 // VLM_API_TOKEN in older setups). Sent as `Authorization: Bearer <token>`.
 export const TOKEN_STORAGE_KEY = "vlm-annotate.api-token";
+/** Largest `limit` accepted by `GET /searches/{id}/candidates`, which has no offset. */
+export const CANDIDATE_PAGE_LIMIT = 1000;
 
 export class ApiError extends Error {
   readonly status: number;
@@ -349,8 +352,31 @@ export const api = {
   changeSearch: (datasetId: number, id: number, operation: "cancel" | "retry") =>
     request<SearchDetail>(`/datasets/${datasetId}/searches/${id}/${operation}`, { method: "POST" }),
 
-  searchCandidates: (id: number, signal?: AbortSignal) =>
-    request<Candidate[]>(`/searches/${id}/candidates?limit=1000`, { signal }),
+  /**
+   * Candidates of a search. The route returns at most 1,000 rows and has no
+   * offset, so a full page is completed with one request per review status. That
+   * reaches up to 1,000 unreviewed, accepted and rejected candidates each, and
+   * reviewing brings the next unreviewed ones within reach.
+   */
+  async searchCandidates(id: number, signal?: AbortSignal): Promise<Candidate[]> {
+    const page = (filter: string) =>
+      request<Candidate[]>(`/searches/${id}/candidates?limit=${CANDIDATE_PAGE_LIMIT}${filter}`, { signal });
+    const first = await page("");
+    if (first.length < CANDIDATE_PAGE_LIMIT) return first;
+    const rest = await Promise.all(
+      ["&review_state=unreviewed", "&verdict=true_positive", "&verdict=false_positive"].map(page),
+    );
+    const byId = new Map([first, ...rest].flat().map((candidate) => [candidate.id, candidate]));
+    return [...byId.values()].sort(
+      (a, b) => a.video_id - b.video_id || a.start_seconds - b.start_seconds || a.rank - b.rank,
+    );
+  },
+
+  listMembers: (datasetId: number, signal?: AbortSignal) =>
+    request<DatasetMember[]>(`/datasets/${datasetId}/members`, { signal }),
+
+  addMember: (datasetId: number, email: string) =>
+    request<DatasetMember>(`/datasets/${datasetId}/members`, { method: "POST", body: { email } }),
 
   listVideos: (datasetId: number, signal?: AbortSignal) =>
     request<Video[]>(`/datasets/${datasetId}/videos`, { signal }),

@@ -174,6 +174,11 @@ export function canManage(role: UserRole): boolean {
   return role === "administrator" || role === "dataset_admin";
 }
 
+/** Candidates the server holds for a search but did not return (API page limit). */
+export function hiddenCandidates(search: { candidates_total: number }, loaded: unknown[]): number {
+  return Math.max(0, search.candidates_total - loaded.length);
+}
+
 export const ROLE_LABEL: Record<UserRole, string> = {
   administrator: "Administrator",
   dataset_admin: "Dataset Administrator",

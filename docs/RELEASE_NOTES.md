@@ -1,5 +1,25 @@
 # Release Notes
 
+## Unreleased — Beta: dataset members, candidate thumbnails, large queues (2026-12-07)
+
+### Added
+
+- **Members** section on the dataset page: list, add by email, invite (USR-3, USR-4, USR-5). The invitation
+  link is delivered by hand; there is no mail transport.
+- **Candidate thumbnails** in the review list, with a time placeholder as fallback (REV-1, QA-002).
+
+### Changed
+
+- Searches with more than 1,000 candidates are read per review status, with a **Load more** action.
+- The Users page points to the dataset page for membership.
+
+### Known limitations
+
+- Memberships cannot be removed (no API route).
+- Password reset and session refresh are not integrated: their API is not on `main`.
+- Thumbnails download preview clips; there is no image route.
+- More than 1,000 accepted or rejected candidates in one search cannot all be listed.
+
 ## Unreleased — `feat/datasets-searches` (2026-11-26)
 
 Development snapshot; not a course release. The dataset/search domain and session authentication are implemented

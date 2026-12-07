@@ -1184,3 +1184,27 @@ The four manual Safari passes and non-blocking filter reset apply to
   footage or keys are committed; the failed download stayed under the ignored
   `models/` directory. Real VideoJev inference remains **not confirmed** in this
   environment; live Gemini verification is confirmed above.
+
+## 2026-12-07 — Dataset members, candidate thumbnails and large review queues
+
+**Goal:** Beta frontend items for dataset and account screens (QA-002, USR-3, queues past the API limit).
+
+**Changed:** `frontend/src` (`MembersPanel`, `InviteDialog`, `CandidateThumbnail`, `lib/members.ts`,
+`lib/thumbnails.ts`, `api.searchCandidates`, review/search/dataset/users pages), `frontend/qa/dataset-ui.cjs`.
+No backend change. Review decision and conflict code is untouched.
+
+**Decisions:**
+- Thumbnails are decoded in the browser from preview clips because no frame route exists. One cache per review
+  screen, so pictures are dropped with the session.
+- The picture shows the model proposal, which the clip always contains; corrected bounds stay in the label.
+- The 1,000-row limit is worked around with the existing status filters instead of waiting for an `offset`.
+
+**Open items / blockers:**
+- Membership removal: no `DELETE` route.
+- Password reset / session refresh: `feat/auth-refresh-reset` is not merged; no UI built against it.
+- Invitation delivery (manual link) and expected queue size need Product confirmation.
+- Retail Safari / mobile checks of thumbnails not run.
+
+**Results:** 161 frontend unit tests and the build pass; Chromium and WebKit browser suites pass except REV-3
+and the Chromium scale step, which fail identically on `main`. Firefox did not start locally.
+[Evidence](evidence/beta-dataset-ui-20261207.txt)

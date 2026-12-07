@@ -5,8 +5,17 @@
 1. Sign in. Administrators can open all datasets. Other users see assigned datasets.
 2. As an Administrator or Dataset Administrator, choose **New dataset**, enter its name, then use **Choose files** to upload MP4 videos. The tested profile covers videos up to five minutes at 720p or 1080p. Open **New search** when at least one video is ready.
 3. Enter a prompt (optionally add guidance and choose **Improve prompt** to have Gemini rewrite it into a visual, atomic query; apply it or keep the original), select the model and choose **Run search**. A single search covers every ready video. Open a search from the dataset history to check its progress. Managers can cancel active work or retry failed videos. Canceled jobs cannot be retried on this server.
-4. Choose **Review candidates**. Select a row to seek the full source to the annotation start. **Proposal preview** plays the stored preview interval. The timeline legend identifies candidate states and the model and annotation bounds. Edit the bounds and optionally enter a note. Both verdicts and their keyboard shortcuts become available when the interval is valid and the candidate is editable. Signed-in playback buffers the protected file first. Review shows up to 1,000 candidates per search.
+4. Choose **Review candidates**. Select a row to seek the full source to the annotation start. **Proposal preview** plays the stored preview interval. The timeline legend identifies candidate states and the model and annotation bounds. Edit the bounds and optionally enter a note. Both verdicts and their keyboard shortcuts become available when the interval is valid and the candidate is editable. Signed-in playback buffers the protected file first. Each row shows a picture taken from the middle of the model's proposal; a row without a picture shows its start time only. In very large searches a banner shows how many candidates are loaded: review some, then choose **Load more**.
 5. Decisions are **reversible**: open an accepted or rejected candidate to change the verdict or use **Clear decision** to return it to unreviewed. A later dataset export includes the current decisions. Cross-search reviewer ownership remains pending. Administrators and dataset administrators can download dataset exports. Managers can delete individual videos and their reviews.
+
+### Give people access to a dataset
+
+Administrators and Dataset Administrators open the dataset and use the **Members** section.
+
+- **Existing account:** type the email and choose **Add member**. Administrators get suggestions. Dataset Administrators can add Annotators only.
+- **New person:** choose **Invite new user** (Dataset Administrators can invite Annotators only). No email is sent: copy the link, which is shown once and works once for 48 hours, and send it yourself.
+- After the person has created the account, **add their email** in **Members**. The invitation alone gives no access to any dataset.
+- Administrators can open every dataset and need not be added. Removing a member is not possible yet.
 
 Account recovery, keyboard shortcuts and the current route table are in the [frontend guide](../frontend/README.md).
 

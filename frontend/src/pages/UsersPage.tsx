@@ -3,149 +3,18 @@
  *
  * Wired to the Sprint 3 auth API: the user list (Administrators only) and
  * invitations. No mail transport exists yet, so the invitation link is shown once
- * for the inviter to send. Not yet available in the backend: role changes and
- * deactivation (USR-7). Dataset membership is managed through the dataset API.
+ * for the inviter to send. Dataset membership is managed on each dataset page.
+ * Not yet available in the backend: role changes and deactivation (USR-7).
  */
-import { useState } from "react";
+import { useCallback, useState } from "react";
 
-import { Dialog, ErrorNotice, Icon, Loading, Notice, PageHeader } from "../components/ui";
-import { api, toApiError, type ApiError } from "../lib/api";
-import { formatDate, formatDateTime } from "../lib/format";
+import { InviteDialog } from "../components/InviteDialog";
+import { ErrorNotice, Icon, Loading, Notice, PageHeader } from "../components/ui";
+import { api } from "../lib/api";
+import { formatDate } from "../lib/format";
 import { useApiData } from "../lib/hooks";
 import { ROLE_LABEL } from "../lib/search";
 import { useSession } from "../lib/session";
-import type { InvitationCreated, UserRole } from "../types";
-
-function InviteDialog({ onClose, onInvited }: { onClose: () => void; onInvited: () => void }) {
-  const session = useSession();
-  // Requirements v1.2: a Dataset Administrator invites Annotators and Dataset
-  // Administrators. The current API only lets them invite Annotators.
-  const roles: UserRole[] =
-    session.role === "administrator" ? ["annotator", "dataset_admin", "administrator"] : ["annotator"];
-  const [email, setEmail] = useState("");
-  const [role, setRole] = useState<UserRole>("annotator");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<ApiError | null>(null);
-  const [created, setCreated] = useState<InvitationCreated | null>(null);
-  const [copied, setCopied] = useState(false);
-
-  const link = created ? `${window.location.origin}${window.location.pathname}#/invite/${created.token}` : "";
-
-  async function send() {
-    setBusy(true);
-    setError(null);
-    try {
-      const invitation = await api.createInvitation(email.trim(), role);
-      setCreated(invitation);
-      onInvited();
-    } catch (failure) {
-      setError(toApiError(failure));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(link);
-      setCopied(true);
-    } catch {
-      setCopied(false);
-    }
-  }
-
-  if (created) {
-    return (
-      <Dialog
-        title="Invitation created"
-        onClose={onClose}
-        actions={
-          <button type="button" className="btn btn-primary" onClick={onClose}>
-            Done
-          </button>
-        }
-      >
-        <div className="stack">
-          <p>
-            Send this link to <strong>{created.email}</strong> ({ROLE_LABEL[created.role]}). It works once and
-            expires on {formatDateTime(created.expires_at)} (48 hours).
-          </p>
-          <div className="copy-box">
-            <code className="copy-box__text">{link}</code>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => void copy()}>
-              <Icon name="copy" size={14} />
-              {copied ? "Copied" : "Copy"}
-            </button>
-          </div>
-          <Notice tone="warning">
-            Invitation emails are not sent yet (email service to be chosen). This link is shown only once.
-          </Notice>
-        </div>
-      </Dialog>
-    );
-  }
-
-  return (
-    <Dialog
-      title="Invite user"
-      onClose={onClose}
-      actions={
-        <>
-          <button type="button" className="btn btn-ghost" onClick={onClose}>
-            Cancel
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={!email.trim() || busy}
-            onClick={() => void send()}
-          >
-            {busy ? "Creating…" : "Create invitation"}
-          </button>
-        </>
-      }
-    >
-      <form
-        className="stack"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (email.trim()) void send();
-        }}
-      >
-        <div className="field">
-          <label htmlFor="invite-email">Email</label>
-          <input
-            id="invite-email"
-            className="input"
-            type="email"
-            value={email}
-            onChange={(event) => setEmail(event.target.value)}
-            placeholder="name@company.com"
-          />
-        </div>
-        <div className="stack-sm">
-          <span className="label">Role</span>
-          <div className="chips-row" role="radiogroup" aria-label="Role">
-            {roles.map((item) => (
-              <button
-                key={item}
-                type="button"
-                role="radio"
-                aria-checked={role === item}
-                className={role === item ? "pill is-on" : "pill"}
-                onClick={() => setRole(item)}
-              >
-                {ROLE_LABEL[item]}
-              </button>
-            ))}
-          </div>
-          <span className="muted small">Roles are global: the same role applies to every dataset.</span>
-        </div>
-        {error ? <ErrorNotice error={error} title="The invitation was not created" /> : null}
-      </form>
-    </Dialog>
-  );
-}
 
 export function UsersPage() {
   const session = useSession();
@@ -155,6 +24,7 @@ export function UsersPage() {
     [isAdmin],
   );
   const [inviting, setInviting] = useState(false);
+  const closeInvite = useCallback(() => setInviting(false), []);
 
   return (
     <div className="page page--wide">
@@ -226,11 +96,11 @@ export function UsersPage() {
       )}
 
       <p className="muted small">
-        Dataset membership is managed through the dataset API. Invited users can be assigned after
-        they create their account. Role changes and account deactivation are unavailable.
+        Open a dataset to add members. Invited users can be added after they create their account.
+        Role changes and account deactivation are unavailable.
       </p>
 
-      {inviting ? <InviteDialog onClose={() => setInviting(false)} onInvited={() => users.reload()} /> : null}
+      {inviting ? <InviteDialog onClose={closeInvite} onInvited={() => users.reload()} /> : null}
     </div>
   );
 }

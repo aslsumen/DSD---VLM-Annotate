@@ -5,6 +5,7 @@
 import type { DragEvent } from "react";
 import { useRef, useState } from "react";
 
+import { MembersPanel } from "../components/MembersPanel";
 import {
   Dialog,
   EmptyState,
@@ -326,6 +327,8 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
           ) : null}
         </section>
       </div>
+
+      {session.canManage ? <MembersPanel datasetId={datasetId} /> : null}
 
       {deletingVideo ? (
         <Dialog

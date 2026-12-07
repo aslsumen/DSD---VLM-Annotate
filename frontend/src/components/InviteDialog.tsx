@@ -1,0 +1,155 @@
+/**
+ * Invitation form (USR-5, NFR-11), shared by the Users page and the dataset
+ * members panel. No mail transport exists: the single-use link is shown once and
+ * the inviter delivers it.
+ */
+import { useState } from "react";
+
+import { api, toApiError, type ApiError } from "../lib/api";
+import { formatDateTime } from "../lib/format";
+import { invitableRoles, invitationLink } from "../lib/members";
+import { ROLE_LABEL } from "../lib/search";
+import { useSession } from "../lib/session";
+import type { InvitationCreated, UserRole } from "../types";
+import { Dialog, ErrorNotice, Icon, Notice } from "./ui";
+
+export function InviteDialog({
+  onClose,
+  onInvited,
+  initialEmail = "",
+  nextStep,
+}: {
+  /** Must be stable: the dialog restores focus whenever it changes. */
+  onClose: () => void;
+  onInvited?: () => void;
+  initialEmail?: string;
+  /** What the inviter still has to do once the account exists. */
+  nextStep?: string;
+}) {
+  const session = useSession();
+  const roles = invitableRoles(session.role);
+  const [email, setEmail] = useState(initialEmail);
+  const [role, setRole] = useState<UserRole>("annotator");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ApiError | null>(null);
+  const [created, setCreated] = useState<InvitationCreated | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const link = created ? invitationLink(window.location, created.token) : "";
+
+  async function send() {
+    setBusy(true);
+    setError(null);
+    try {
+      const invitation = await api.createInvitation(email.trim(), role);
+      setCreated(invitation);
+      onInvited?.();
+    } catch (failure) {
+      setError(toApiError(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  }
+
+  if (created) {
+    return (
+      <Dialog
+        title="Invitation created"
+        onClose={onClose}
+        actions={
+          <button type="button" className="btn btn-primary" onClick={onClose}>
+            Done
+          </button>
+        }
+      >
+        <div className="stack">
+          <p>
+            Send this link to <strong>{created.email}</strong> ({ROLE_LABEL[created.role]}). It works once and
+            expires on {formatDateTime(created.expires_at)} (48 hours).
+          </p>
+          <div className="copy-box">
+            <code className="copy-box__text">{link}</code>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => void copy()}>
+              <Icon name="copy" size={14} />
+              {copied ? "Copied" : "Copy"}
+            </button>
+          </div>
+          <Notice tone="warning">
+            Invitation emails are not sent yet (email service to be chosen). This link is shown only once.
+          </Notice>
+          {nextStep ? <p className="muted small">{nextStep}</p> : null}
+        </div>
+      </Dialog>
+    );
+  }
+
+  return (
+    <Dialog
+      title="Invite user"
+      onClose={onClose}
+      actions={
+        <>
+          <button type="button" className="btn btn-ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={!email.trim() || busy}
+            onClick={() => void send()}
+          >
+            {busy ? "Creating…" : "Create invitation"}
+          </button>
+        </>
+      }
+    >
+      <form
+        className="stack"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (email.trim()) void send();
+        }}
+      >
+        <div className="field">
+          <label htmlFor="invite-email">Email</label>
+          <input
+            id="invite-email"
+            className="input"
+            type="email"
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+            placeholder="name@company.com"
+          />
+        </div>
+        <div className="stack-sm">
+          <span className="label">Role</span>
+          <div className="chips-row" role="radiogroup" aria-label="Role">
+            {roles.map((item) => (
+              <button
+                key={item}
+                type="button"
+                role="radio"
+                aria-checked={role === item}
+                className={role === item ? "pill is-on" : "pill"}
+                onClick={() => setRole(item)}
+              >
+                {ROLE_LABEL[item]}
+              </button>
+            ))}
+          </div>
+          <span className="muted small">Roles are global: the same role applies to every dataset.</span>
+        </div>
+        {error ? <ErrorNotice error={error} title="The invitation was not created" /> : null}
+      </form>
+    </Dialog>
+  );
+}
