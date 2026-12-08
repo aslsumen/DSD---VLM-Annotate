@@ -7,11 +7,24 @@ from types import SimpleNamespace
 import pytest
 from app.config import Settings
 from app.services.prompt_refinement import (
+    SYSTEM_PROMPT,
     PromptRefineError,
     RefinedPrompt,
+    build_user_prompt,
     parse_refinement,
     refine_prompt,
 )
+
+
+def test_system_prompt_requires_semantic_fidelity_and_suggests_only_enrichments() -> None:
+    lowered = SYSTEM_PROMPT.casefold()
+    assert "semantic fidelity" in lowered
+    assert "never add" in lowered
+    assert "suggestions" in lowered
+    assert "do not turn" in lowered
+    prompt = build_user_prompt("Una persona apre una porta", "non inventare dettagli")
+    assert "Una persona apre una porta" in prompt
+    assert "refined_prompt must contain no detail" in prompt
 
 
 def test_parse_refinement_accepts_fenced_json_and_lists() -> None:
@@ -94,17 +107,64 @@ def test_refine_endpoint_validates_short_prompt(client) -> None:
     assert response.json()["code"] == "VALIDATION_ERROR"
 
 
+_TRANSIENT_GEMINI_ERRORS = {
+    "GEMINI_TIMEOUT",
+    "GEMINI_RATE_LIMITED",
+    "GEMINI_UNAVAILABLE",
+    "GEMINI_REQUEST_FAILED",
+}
+
+
+def _live_refine(prompt: str, instructions: str | None):
+    """Live calls are useful locally but must not fail CI on provider demand spikes."""
+    try:
+        return refine_prompt(prompt, instructions, Settings())
+    except PromptRefineError as exc:
+        if exc.code in _TRANSIENT_GEMINI_ERRORS:
+            pytest.skip(f"Gemini live service unavailable ({exc.code})")
+        raise
+
+
 @pytest.mark.skipif(
     not Settings().gemini_api_key,
     reason="live Gemini refinement needs GEMINI_API_KEY in .env or the environment",
 )
 def test_live_gemini_refinement_contract() -> None:
-    settings = Settings()
-    result = refine_prompt(
+    result = _live_refine(
         "a person opens a door",
         "make the movement visual and name the object",
-        settings,
     )
     assert isinstance(result.refined_prompt, str) and len(result.refined_prompt) >= 3
     assert isinstance(result.improvements, list)
     assert isinstance(result.suggestions, list)
+
+
+@pytest.mark.skipif(
+    not Settings().gemini_api_key,
+    reason="live Gemini refinement needs GEMINI_API_KEY in .env or the environment",
+)
+@pytest.mark.parametrize(
+    ("prompt", "language_markers"),
+    [
+        ("A person opens a door.", ("person", "door")),
+        ("Una persona abre una puerta.", ("persona", "puerta")),
+        ("Una persona apre una porta.", ("persona", "porta")),
+    ],
+)
+def test_live_refinement_is_faithful_and_keeps_language(
+    prompt: str, language_markers: tuple[str, ...]
+) -> None:
+    result = _live_refine(prompt, "Do not invent details.")
+    refined = result.refined_prompt.casefold()
+    assert any(marker in refined for marker in language_markers), result.refined_prompt
+    invented = {
+        "pomo",
+        "maniglia",
+        "knob",
+        "handle",
+        "fully open",
+        "entirely",
+        "completely open",
+        "completamente",
+    }
+    assert not any(term in refined for term in invented), result.refined_prompt

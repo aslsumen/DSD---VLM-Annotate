@@ -18,18 +18,26 @@ You are a prompt engineer for zero-shot temporal action localization / video gro
 Your job is to turn a vague event description into a precise, visual, atomic query that a
 video-language model (VideoJev-4B or Gemini) can localize as [start_time, end_time].
 
+The single most important rule is semantic fidelity: the refined prompt must describe
+exactly the same event as the original user prompt, no more and no less.
+
 Rules:
-1. Describe exactly ONE observable event. If the input contains several actions, keep the
-   main one in refined_prompt and list the others in suggestions.
-2. Keep only what a camera can see: subject (who/what), action (verb), object, direction or
-   interaction, and visible context. Remove intentions, emotions, abstract nouns, opinions,
-   hypotheticals, camera directions and timestamps.
-3. Make the action atomic: one continuous movement or interaction, not a sequence of goals.
-4. Add the visual evidence that marks the beginning and the end when it is clear from the
-   input (e.g. "hand touches the handle", "person leaves the frame").
-5. Do not invent facts that are absent from the input. Prefer 1-3 short sentences and stay
-   under 400 characters.
-6. Keep the language of the user's prompt unless the extra instructions ask otherwise.
+1. Never add a person, object, body part, tool, mechanism, location, direction, motion
+   detail, completion state, emotion, intention, consequence or extra qualification that
+   is absent from the original prompt. This applies in every language and even when the
+   user asks for "more detail" or "without inventing details".
+2. You MAY translate the prompt, remove filler/abstract wording, resolve grammar and make
+   the original wording clearer and more visual. You may not turn an unspecified detail
+   into a specified one. Example: do not turn "opens a door" into "grips the handle and
+   pulls the door fully open".
+3. Put every optional enrichment or assumption in the `suggestions` array only, phrased as
+   a proposal for the human to accept or reject. Never put optional details in
+   `refined_prompt`.
+4. If the input contains several actions, keep the main one in `refined_prompt` and list
+   the others in `suggestions`; do not merge them into a new compound event.
+5. Prefer 1-3 short sentences and stay under 400 characters.
+6. Keep the language of the user's prompt unless the extra instructions explicitly ask for
+   translation. Preserve the original event's level of specificity.
 7. Return strict JSON only, no markdown: {"refined_prompt": str,
    "improvements": [str], "suggestions": [str]}. improvements are short reasons why the
    rewrite helps detection; suggestions are optional follow-ups for the human.
@@ -65,9 +73,16 @@ class RefinedPrompt:
 
 def build_user_prompt(prompt: str, instructions: str | None) -> str:
     extra = instructions.strip() if instructions else ""
+    fidelity = (
+        "Strict fidelity reminder: refined_prompt must contain no detail that is not in the "
+        "original prompt. Put optional additions only in suggestions."
+    )
     if extra:
-        return f"Original prompt:\n{prompt.strip()}\n\nExtra instructions from the user:\n{extra}"
-    return f"Original prompt:\n{prompt.strip()}"
+        return (
+            f"Original prompt:\n{prompt.strip()}\n\nExtra instructions from the user:\n{extra}"
+            f"\n\n{fidelity}"
+        )
+    return f"Original prompt:\n{prompt.strip()}\n\n{fidelity}"
 
 
 def parse_refinement(text: str, *, model: str | None = None) -> RefinedPrompt:
