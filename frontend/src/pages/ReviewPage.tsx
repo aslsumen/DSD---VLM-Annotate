@@ -38,7 +38,9 @@ import {
   reviewStatus,
   summarizeSearch,
   videoReviewer,
+  withSavedReviews,
   type ReviewStatus,
+  type SavedReview,
 } from "../lib/search";
 import { moveReviewBound, reviewInterval, reviewSeconds } from "../lib/reviewBounds";
 import { useSession, type ReviewDraft } from "../lib/session";
@@ -78,9 +80,14 @@ function isTyping(target: EventTarget | null): boolean {
 
 export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchId: number }) {
   const session = useSession();
-  const data = useApiData((signal) => loadSearch(datasetId, searchId, signal), [datasetId, searchId]);
+  // Orders loads and saves, so that a refresh replaces the decisions saved before it.
+  const clock = useRef(0);
+  const data = useApiData(async (signal) => {
+    const startedAt = ++clock.current;
+    return { ...(await loadSearch(datasetId, searchId, signal)), startedAt };
+  }, [datasetId, searchId]);
 
-  const [saved, setSaved] = useState<Record<number, Candidate>>({});
+  const [saved, setSaved] = useState<Record<number, SavedReview>>({});
   const [filter, setFilter] = useState<Filter>("all");
   const [sort, setSort] = useState<Sort>("confidence");
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -104,7 +111,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   const reviewer = session.user ? session.reviewerName : openReviewer.trim() || "anonymous";
 
   const candidates = useMemo(
-    () => (data.data?.candidates ?? []).map((candidate) => saved[candidate.id] ?? candidate),
+    () => (data.data ? withSavedReviews(data.data.candidates, saved, data.data.startedAt) : []),
     [data.data, saved],
   );
   const videoById = useMemo(
@@ -253,13 +260,18 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   function nextUnreviewed(fromId = selected?.id) {
     const index = visible.findIndex((candidate) => candidate.id === fromId);
     const after = [...visible.slice(index + 1), ...visible.slice(0, Math.max(0, index))];
-    const next = after.find((candidate) => !candidate.annotation && !saved[candidate.id]?.annotation);
+    const next = after.find((candidate) => !candidate.annotation);
     if (next) select(next);
   }
 
   function moveBound(which: "start" | "end", seconds: number) {
     const value = moveReviewBound(seconds, duration);
     editDraft(which === "start" ? { startText: String(value) } : { endText: String(value) });
+  }
+
+  function keepSaved(candidate: Candidate) {
+    const review = { candidate, at: ++clock.current };
+    setSaved((current) => ({ ...current, [candidate.id]: review }));
   }
 
   async function decide(verdict: "true_positive" | "false_positive") {
@@ -275,13 +287,12 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
         reviewer,
       });
       if (drafts.get(draftKey(selected.id)) === draft) drafts.delete(draftKey(selected.id));
-      const merged = withAnnotation(selected, result.annotation);
-      setSaved((current) => ({ ...current, [selected.id]: merged }));
+      keepSaved(withAnnotation(selected, result.annotation));
       setLive(`Candidate ${verdict === "true_positive" ? "accepted" : "rejected"}.`);
       if (autoAdvance) {
         const index = visible.findIndex((candidate) => candidate.id === selected.id);
         const after = [...visible.slice(index + 1), ...visible.slice(0, index)];
-        const next = after.find((candidate) => candidate.id !== selected.id && !(saved[candidate.id] ?? candidate).annotation);
+        const next = after.find((candidate) => candidate.id !== selected.id && !candidate.annotation);
         if (next) setSelectedId((current) => current === selected.id ? next.id : current);
       }
     } catch (failure) {
@@ -299,8 +310,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
     try {
       await api.deleteAnnotation(selected.id);
       drafts.delete(draftKey(selected.id));
-      const merged = withAnnotation(selected, null);
-      setSaved((current) => ({ ...current, [selected.id]: merged }));
+      keepSaved(withAnnotation(selected, null));
       setLive("Decision cleared. Candidate is unreviewed again.");
     } catch (failure) {
       setSaveError({ id: selected.id, error: toApiError(failure) });
@@ -412,7 +422,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
     );
   }
 
-  const { dataset, search, jobs } = data.data;
+  const { dataset, search, jobs, partialError } = data.data;
   const adapters = summarizeSearch(jobs).adapters;
   const reviewed = counts.accepted + counts.rejected;
   const hidden = hiddenCandidates(search, candidates);
@@ -462,10 +472,15 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
       </header>
 
       {hidden > 0 && (
-        <Notice title={`Showing ${candidates.length} of ${search.candidates_total} candidates`}>
-          The counts above cover the loaded candidates. Review some, then load the next ones.{" "}
+        <Notice
+          tone={partialError ? "warning" : undefined}
+          title={`Showing ${candidates.length} of ${search.candidates_total} candidates`}
+        >
+          {partialError
+            ? `The other candidates could not be loaded (${partialError.message}). The ones shown can be reviewed. `
+            : "The counts above cover the loaded candidates. Review some, then load the next ones. "}
           <button type="button" className="btn btn-secondary btn-sm" disabled={data.loading} onClick={data.reload}>
-            {data.loading ? "Loading…" : "Load more"}
+            {data.loading ? "Loading…" : partialError ? "Retry" : "Load more"}
           </button>
         </Notice>
       )}

@@ -55,6 +55,15 @@ exports.runDatasetUi = async function runDatasetUi({
     await dialog(p).getByRole('button', {name: 'Done'}).click();
     assert.ok(!(await members()).includes(newcomer), 'an invitation alone grants no access');
 
+    // An Administrator opens every dataset: no membership step to announce.
+    await p.getByRole('button', {name: 'Invite new user'}).click();
+    await dialog(p).locator('#invite-email').fill('ui-admin@example.test');
+    await dialog(p).getByRole('radio', {name: 'Administrator', exact: true}).click();
+    await dialog(p).getByRole('button', {name: 'Create invitation'}).click();
+    await dialog(p).locator('.copy-box__text').waitFor();
+    assert.equal(await dialog(p).getByText('does not add the person to this dataset', {exact: false}).count(), 0);
+    await dialog(p).getByRole('button', {name: 'Done'}).click();
+
     // The invitee uses the delivered link, and sees no dataset before being added.
     await context(async (_, guest) => {
       await guest.goto(link);
@@ -157,6 +166,36 @@ exports.runDatasetUi = async function runDatasetUi({
   });
   console.log('PASS protected candidate thumbnails render once per candidate');
 
+  // Load more shows what the server holds, even for a decision saved on this screen.
+  await context(async (_, p) => {
+    // Only the reported total is faked, so that Load more is offered on a small queue.
+    await p.route(url => url.pathname.endsWith('/searches/' + fixture.searchId), async route => {
+      const response = await route.fetch();
+      const body = await response.json();
+      await route.fulfill({response, json: {...body, candidates_total: body.candidates_total + 1}});
+    });
+    await open(s, p, fixture.review, token);
+    await p.locator('#review-note').waitFor();
+    const count = async name => Number((await p.getByRole('tab', {name}).innerText()).match(/\d+/)[0]);
+    const counts = async () => ({accepted: await count(/Accepted/), unreviewed: await count(/Unreviewed/),
+      reviewed: Number((await p.getByText(/\d+ of \d+ reviewed/).innerText()).match(/\d+/)[0])});
+    const saved = p.waitForResponse(r => r.request().method() === 'PUT' && r.url().endsWith('/annotation'));
+    await p.getByRole('button', {name: 'Accept candidate (A)', exact: true}).click();
+    const {id} = await (await saved).json();
+    await p.getByText(/1 of \d+ reviewed/).waitFor();
+    const before = await counts();
+    // The same account clears the decision elsewhere (another tab).
+    await s.call('delete', '/candidates/' + id + '/annotation', 204, {headers: auth(token)});
+    const reloaded = p.waitForResponse(r => r.url().includes('/searches/' + fixture.searchId + '/candidates'));
+    await p.getByRole('button', {name: 'Load more'}).click();
+    await reloaded;
+    await p.getByText(/0 of \d+ reviewed/).waitFor();
+    assert.deepEqual(await counts(), {accepted: before.accepted - 1, unreviewed: before.unreviewed + 1, reviewed: before.reviewed - 1});
+    await p.getByRole('tab', {name: /Unreviewed/}).click();
+    assert.equal(await p.locator('.cand-list li').count(), candidates.length);
+  });
+  console.log('PASS Load more replaces a decision saved earlier with the server state');
+
   // Fallback: unreadable clip, broken bytes, and a clip the server never produced.
   for (const [label, reply] of [
     ['missing', {status: 404, contentType: 'application/json', body: '{"code":"CLIP_NOT_AVAILABLE","message":"none"}'}],
@@ -222,4 +261,22 @@ c.commit()
     await p.getByText(`5 of ${total} reviewed`).waitFor();
   });
   console.log('PASS candidates beyond the 1,000-row API page are reachable');
+
+  // A failing status request keeps the first page and says what is missing.
+  await run(python, ['-c', 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("delete from annotations where candidate_id in (select id from candidates where search_id=?)",(sys.argv[2],)); c.commit()', s.db, String(large.searchId)]);
+  await context(async (_, p) => {
+    const supplemental = url => url.pathname.endsWith('/candidates') && (url.searchParams.has('review_state') || url.searchParams.has('verdict'));
+    await p.route(supplemental, route => route.fulfill({status: 500, json: {code: 'INTERNAL', message: 'boom'}}));
+    await open(s, p, large.search, await login(s));
+    await p.getByText('The others could not be loaded.', {exact: false}).waitFor({timeout: 20_000});
+    await p.goto(s.base + '/' + large.review);
+    await p.getByText(`Showing 1000 of ${total} candidates`).waitFor({timeout: 20_000});
+    await p.getByText('The other candidates could not be loaded', {exact: false}).waitFor();
+    assert.equal(await p.locator('.cand-list li').count(), 1000);
+    await p.locator('#review-note').waitFor();
+    await p.unroute(supplemental);
+    await p.getByRole('button', {name: 'Retry', exact: true}).click();
+    await p.getByText('The other candidates could not be loaded', {exact: false}).waitFor({state: 'detached', timeout: 20_000});
+  });
+  console.log('PASS a failing supplemental request keeps the first page and is reported');
 };

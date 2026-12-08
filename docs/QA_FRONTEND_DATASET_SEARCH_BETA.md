@@ -10,6 +10,8 @@
 
 161 frontend unit tests passed; Chromium and WebKit browser suites passed apart from the failures already present on `main`. Firefox did not run. [Evidence](evidence/beta-dataset-ui-20261207.txt)
 
+8 December, after the PR #79 review: stale verdicts after **Load more** and the loss of the first page on a failed supplemental request are fixed; REV-1 stays partial because preview playback extends beyond the candidate interval. 172 unit tests passed. [Evidence](evidence/beta-dataset-ui-20261208.txt)
+
 Later sections that list these items as open describe the 3–5 December baselines.
 
 # Current review behavior — 5 December 2026

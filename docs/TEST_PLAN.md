@@ -46,10 +46,10 @@ cd frontend; npm ci; npm run build; npm test
 | Storage cleanup | `backend/tests/test_storage_gc.py` | durable deletion queue (intent rows in the deleting transaction), a crash after the commit, the worker sweep, a post-delete preview clip, the grace period, ownership vs. age for the engine directories, an unusable key, and a rolled-back delete | added 2026-11-27 (9 tests) |
 | Dataset authorization | `backend/tests/test_dataset_authz.py` | 401/404/403 matrix on the shared legacy routes (`/videos/{id}`, `/jobs/*`, `/candidates/*`) for administrator, `dataset_admin` member, annotator member, non-member and anonymous; refused mutations leave row, file and status untouched; project-owned rows keep their unauthenticated behaviour | added 2026-11-25 (9 tests) |
 | Frontend unit | `frontend/src/lib/format.test.ts` | timestamp formatting | see frontend report |
-| Members and invitations (unit) | `frontend/src/lib/members.test.ts` | invitable roles, link, suggestions, error messages, member requests | added 2026-12-07 (15 tests) |
-| Candidate paging (unit) | `frontend/src/lib/candidatePages.test.ts` | below / at / above the 1,000-row limit, merge order, remainder, failed follow-up | added 2026-12-07 (9 tests) |
+| Members and invitations (unit) | `frontend/src/lib/members.test.ts` | invitable roles, link, suggestions, membership need, error messages, member requests | added 2026-12-07 (16 tests) |
+| Candidate paging (unit) | `frontend/src/lib/candidatePages.test.ts` | below / at / above the 1,000-row limit, merge order, remainder, server/network/access failures of a follow-up, interrupted response bodies, saved decisions after a refresh | added 2026-12-07, extended 2026-12-08 (23 tests) |
 | Thumbnails (unit) | `frontend/src/lib/thumbnails.test.ts` | frame instant, crop, queue concurrency, cache, cancellation, fallback, protected URL, pause on reload | added 2026-12-07 (14 tests) |
-| Dataset UI (browser) | `frontend/qa/dataset-ui.cjs` | administrator / dataset administrator / annotator member flows, invitation to assignment, thumbnail pixels and authorization, fallbacks, 1,005-candidate queue | added 2026-12-07 (6 checks, run by `npm run test:browser`) |
+| Dataset UI (browser) | `frontend/qa/dataset-ui.cjs` | administrator / dataset administrator / annotator member flows, invitation to assignment, thumbnail pixels and authorization, fallbacks, 1,005-candidate queue, refreshed verdicts, failed follow-up request | added 2026-12-07, extended 2026-12-08 (8 checks, run by `npm run test:browser`) |
 
 ## 4. Coverage of the riskiest behaviours
 

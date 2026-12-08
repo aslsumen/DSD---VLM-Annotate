@@ -89,7 +89,7 @@ not person-hours. Team velocity is unknown until Sprint 2 closes, so all sizing 
 | PB-59 | E13 | Window planning, fusion, hysteresis, completeness flags | M | 8 | Done | 4 | In the engine (`video_grounding/`); SPEC targets checked on held-out long videos 2026-11-22 (PB-70): not met (driving) or not confirmed (cooking), see PB-71; Charades-STA is reference only |
 | PB-60 | E7 | Signed media URLs (fixes R-18) | S | 5 | Not started | 4 | NFR-8 |
 | PB-61 | E11 | Pagination envelopes for datasets/videos/candidates/users | S | 3 | Not started | 4 | NFR-7 |
-| PB-62 | E4 | Thumbnails in the candidate list | C | 2 | Done (UI) 2026-12-07 | 4 | REV-1; decoded in the browser from preview clips, no frame API |
+| PB-62 | E4 | Thumbnails in the candidate list | C | 2 | Done (UI) 2026-12-07 | 4 | REV-1 (thumbnail part; playback at the candidate timestamps stays partial); decoded in the browser from preview clips, no frame API |
 | PB-63 | E7 | Docker Compose packaging (API, workers, Postgres, Redis, MinIO, engine) | S | 8 | Not started | 4 | NFR-10 |
 | PB-64 | E11 | Enforce MP4-only and 720p/1080p validation; 5 min Must / 30 min Should | M | 3 | Not started | 3 | DS-4/DS-5, NFR-4 |
 | PB-65 | E13 | KPI measurement harness (recall, R@IoU, complete-clip, boundary adjustment) | M | 5 | In progress | 4 | NFR-5. Engine `eval` CLI covers recall/R@IoU/CCR (Charades-STA is reference only, in-domain for VideoJev; the main benchmark is the held-out long-video set, PB-70); reviewer boundary-adjustment KPI not built |

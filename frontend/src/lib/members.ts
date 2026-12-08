@@ -11,14 +11,16 @@ export function invitationLink(location: { origin: string; pathname: string }, t
   return `${location.origin}${location.pathname}#/invite/${encodeURIComponent(token)}`;
 }
 
-/**
- * Accounts worth suggesting to an Administrator: active, not yet members, and
- * not Administrators, who already open every dataset.
- */
+/** Administrators open every dataset; the other roles have to be added to one. */
+export function needsMembership(role: UserRole): boolean {
+  return role !== "administrator";
+}
+
+/** Accounts worth suggesting to an Administrator: active, not yet members, and in need of it. */
 export function assignableUsers(users: User[], members: DatasetMember[]): User[] {
   const assigned = new Set(members.map((member) => member.user_id));
   return users
-    .filter((user) => user.is_active && user.role !== "administrator" && !assigned.has(user.id))
+    .filter((user) => user.is_active && needsMembership(user.role) && !assigned.has(user.id))
     .sort((a, b) => a.full_name.localeCompare(b.full_name) || a.email.localeCompare(b.email));
 }
 

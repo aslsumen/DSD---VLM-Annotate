@@ -7,7 +7,7 @@ import { useState } from "react";
 
 import { api, toApiError, type ApiError } from "../lib/api";
 import { formatDateTime } from "../lib/format";
-import { invitableRoles, invitationLink } from "../lib/members";
+import { invitableRoles, invitationLink, needsMembership } from "../lib/members";
 import { ROLE_LABEL } from "../lib/search";
 import { useSession } from "../lib/session";
 import type { InvitationCreated, UserRole } from "../types";
@@ -17,14 +17,14 @@ export function InviteDialog({
   onClose,
   onInvited,
   initialEmail = "",
-  nextStep,
+  membershipStep,
 }: {
   /** Must be stable: the dialog restores focus whenever it changes. */
   onClose: () => void;
   onInvited?: () => void;
   initialEmail?: string;
-  /** What the inviter still has to do once the account exists. */
-  nextStep?: string;
+  /** What the inviter still has to do, for a role that needs a dataset membership. */
+  membershipStep?: string;
 }) {
   const session = useSession();
   const roles = invitableRoles(session.role);
@@ -86,7 +86,7 @@ export function InviteDialog({
           <Notice tone="warning">
             Invitation emails are not sent yet (email service to be chosen). This link is shown only once.
           </Notice>
-          {nextStep ? <p className="muted small">{nextStep}</p> : null}
+          {membershipStep && needsMembership(created.role) ? <p className="muted small">{membershipStep}</p> : null}
         </div>
       </Dialog>
     );

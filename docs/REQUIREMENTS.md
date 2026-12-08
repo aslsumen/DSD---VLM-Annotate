@@ -92,7 +92,7 @@ Status column: **I** implemented in the current repository · **P** partial · *
 
 | ID | Requirement | Priority | Source | Status |
 |---|---|---|---|---|
-| REV-1 | Candidate preview: thumbnail and playback at the candidate timestamps | Must | CP/CM | **I** (thumbnail decoded from the preview clip, clips + source player) |
+| REV-1 | Candidate preview: thumbnail and playback at the candidate timestamps | Must | CP/CM | **P** (thumbnail decoded from the preview clip, clips + source player; playback is not limited to the candidate interval: the preview clip adds context around it) |
 | REV-2 | Adjust start/end timestamps | Must | CM | **I** (corrected boundaries) |
 | REV-3 | Accept or reject each candidate | Must | CP/CM | **I** (as true/false positive; vocabulary alignment pending) |
 | REV-4 | Show reviewed/remaining counts | Should | T | **I** |

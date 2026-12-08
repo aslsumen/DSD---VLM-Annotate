@@ -10,7 +10,8 @@
 
 ### Changed
 
-- Searches with more than 1,000 candidates are read per review status, with a **Load more** action.
+- Searches with more than 1,000 candidates are read per review status, with a **Load more** action. If one of
+  those requests fails, the first 1,000 stay available and the screen offers **Retry**.
 - The Users page points to the dataset page for membership.
 
 ### Known limitations
@@ -19,6 +20,7 @@
 - Password reset and session refresh are not integrated: their API is not on `main`.
 - Thumbnails download preview clips; there is no image route.
 - More than 1,000 accepted or rejected candidates in one search cannot all be listed.
+- Preview playback includes context around the candidate interval (REV-1 partial).
 
 ## Unreleased — `feat/datasets-searches` (2026-11-26)
 

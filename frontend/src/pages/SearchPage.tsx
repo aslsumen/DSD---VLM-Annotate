@@ -63,7 +63,7 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
     );
   }
 
-  const { dataset, search, videos, jobs, candidates } = data.data;
+  const { dataset, search, videos, jobs, candidates, partialError } = data.data;
   const videoName = new Map(videos.map((video) => [video.id, video.original_filename]));
   const counts = countReview(candidates);
   const hidden = hiddenCandidates(search, candidates);
@@ -138,7 +138,19 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
       {data.error ? <ErrorNotice error={data.error} onRetry={reload} title="Refresh failed" /> : null}
       {actionError ? <ErrorNotice error={actionError} title="The action failed" /> : null}
 
-      {hidden > 0 && <Notice>{candidates.length} of {total} candidates are loaded. The review status counts cover the loaded ones.</Notice>}
+      {hidden > 0 && (
+        <Notice tone={partialError ? "warning" : undefined}>
+          {candidates.length} of {total} candidates are loaded. The review status counts cover the loaded ones.
+          {partialError ? (
+            <>
+              {" "}The others could not be loaded.{" "}
+              <button type="button" className="btn btn-secondary btn-sm" disabled={data.loading} onClick={data.reload}>
+                Retry
+              </button>
+            </>
+          ) : null}
+        </Notice>
+      )}
       <Frame className="status-frame">
         <div className="status-frame__chip">
           <SearchChip status={status} progress={summary.progress} />

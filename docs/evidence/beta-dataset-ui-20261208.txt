@@ -1,0 +1,20 @@
+PR #79 review changes, 2026-12-08
+Base: 56470dc (feat/beta-dataset-account-ui) plus the review fixes.
+macOS arm64, Node 26.11.1, Playwright 1.62.1, mock model, temporary SQLite.
+
+npm test                          172 passed (12 files); 161 before
+npm run build                     pass
+
+Browser suites                    Chromium 151      WebKit 26.5
+integration.cjs (with dataset UI) 14 PASS           14 PASS
+integration.cjs --review-ux       5 PASS            5 PASS
+session-recovery.mjs              4 PASS            4 PASS
+integration.cjs --beta            3 PASS, REV-3 FAIL (#68) on both
+
+Reproduced on the previous code before fixing (Chromium):
+- Administrator invitation showed the dataset membership step.
+- After Load more, a decision cleared elsewhere was still counted as reviewed.
+The supplemental-failure case is covered by a unit test that previously expected
+the whole load to fail.
+
+Not run: --beta --scale, Firefox, retail browsers, mobile, backend (unchanged).

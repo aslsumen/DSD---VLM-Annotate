@@ -138,7 +138,7 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
           initialEmail={invite}
           onClose={closeInvite}
           onInvited={users.reload}
-          nextStep="An invitation does not add the person to this dataset. Add their email here once they have created their account."
+          membershipStep="An invitation does not add the person to this dataset. Add their email here once they have created their account."
         />
       ) : null}
     </section>

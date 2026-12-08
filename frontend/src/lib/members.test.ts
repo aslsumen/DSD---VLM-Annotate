@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { DatasetMember, User, UserRole } from "../types";
 import { api, ApiError, setWorkspaceSession } from "./api";
-import { assignableUsers, invitableRoles, invitationLink, memberErrorMessage } from "./members";
+import { assignableUsers, invitableRoles, invitationLink, memberErrorMessage, needsMembership } from "./members";
 
 const user = (id: number, role: UserRole, full_name: string, is_active = true): User => ({
   id, role, full_name, is_active, email: `u${id}@example.test`, created_at: "2026-12-07T00:00:00Z",
@@ -110,5 +110,13 @@ describe("membership requests", () => {
     stubFetch(409, { code: "MEMBER_EXISTS", message: "already there" });
     setWorkspaceSession("");
     await expect(api.addMember(7, "u2@example.test")).rejects.toMatchObject({ status: 409, code: "MEMBER_EXISTS" });
+  });
+});
+
+describe("needsMembership", () => {
+  it("is false only for Administrators, who open every dataset", () => {
+    expect(needsMembership("administrator")).toBe(false);
+    expect(needsMembership("dataset_admin")).toBe(true);
+    expect(needsMembership("annotator")).toBe(true);
   });
 });
