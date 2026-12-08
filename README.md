@@ -257,6 +257,7 @@ provisional ([checklist](docs/course/OFFICIAL_GUIDELINES_CHECKLIST.md)).
 | **As-built prototype baseline (2026-11-05)** | [IMPLEMENTED_BASELINE_2026-11-05.md](docs/as-built/IMPLEMENTED_BASELINE_2026-11-05.md) |
 | Weekly reports | [week-01](docs/weekly-reports/week-01.md), [week-02](docs/weekly-reports/week-02.md), [week-03](docs/weekly-reports/week-03.md), [week-04](docs/weekly-reports/week-04.md), [week-05](docs/weekly-reports/week-05.md) |
 | Decisions | [docs/decisions/](docs/decisions/) |
+| **Review decision contract (Beta, #68)** | [REVIEW_API_CONTRACT.md](docs/REVIEW_API_CONTRACT.md) |
 | Decks and upload checklist | [presentations/README.md](presentations/README.md) |
 
 ## Data and privacy
