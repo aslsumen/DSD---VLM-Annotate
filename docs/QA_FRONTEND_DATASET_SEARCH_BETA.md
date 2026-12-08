@@ -1,3 +1,9 @@
+# OBS-001 frontend dependency remediation — 8 December 2026
+
+On the OBS-001 branch based on `e6716af`, Vitest and `@vitest/mocker` moved from 3.2.7 to 4.1.12. The installed tree no longer contains `tinypool` (previously 1.1.1). This addresses the affected versions in Dependabot alerts #1–#5 locally. GitHub alert closure is pending a Dependabot scan of the updated default branch.
+
+The full npm audit dropped from two critical and one moderate finding to zero. The production-only audit remained at zero. A clean `npm ci` passed with Node 22.23.2 and npm 10.9.8. All 123 tests across nine files passed, followed by successful TypeScript and Vite 7.3.7 production build checks. Earlier OBS-001 entries below record prior builds.
+
 # Current review behavior — 5 December 2026
 
 Decisions are reversible. The current reviewer can update or clear a verdict. Historical finality expectations below applied to the earlier build. Cross-reviewer overwrite protection remains open in #68. The Firefox regression checks cancellation, reuse of the original full-video blob URL and its revocation on leaving review.
