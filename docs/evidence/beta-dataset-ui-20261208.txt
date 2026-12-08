@@ -2,7 +2,7 @@ PR #79 review changes, 2026-12-08
 Base: 56470dc (feat/beta-dataset-account-ui) plus the review fixes.
 macOS arm64, Node 26.11.1, Playwright 1.62.1, mock model, temporary SQLite.
 
-npm test                          172 passed (12 files); 161 before
+npm test                          176 passed (12 files); 161 before
 npm run build                     pass
 
 Browser suites                    Chromium 151      WebKit 26.5
