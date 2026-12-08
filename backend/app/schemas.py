@@ -8,7 +8,7 @@ with a half-open interval ``[start_seconds, end_seconds)``.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -148,6 +148,7 @@ class JobOut(BaseModel):
     adapter_version: str | None
     error_code: str | None
     error_message: str | None
+    diagnostics: dict[str, Any] = Field(default_factory=dict)
     available_at: datetime
     created_at: datetime
     started_at: datetime | None

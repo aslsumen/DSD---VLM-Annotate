@@ -126,12 +126,12 @@ Not called by the browser. Worker → engine:
 | Projects/actions | `POST/GET /api/v1/projects`, `GET/PATCH/DELETE /api/v1/projects/{id}` (delete also removes its videos' `engine/features/video-<id>` and its jobs' `engine/job-<id>` directories), `POST/GET /api/v1/projects/{id}/actions`, `PATCH/DELETE /api/v1/actions/{id}` (delete removes the action with its candidate jobs, candidates, annotations, clips and engine work directories, but not the video's feature cache; a worker still running one of those jobs drops its result at the next lease fence) |
 | Videos | `POST/GET /api/v1/projects/{id}/videos`, `GET/DELETE /api/v1/videos/{id}` (delete also removes `engine/features/video-<id>` and the `engine/job-<id>` directories of its jobs), `GET /api/v1/videos/{id}/stream` |
 | Jobs | `POST /api/v1/videos/{id}/jobs`, `POST /api/v1/projects/{id}/actions/{action_id}/jobs` (batch), `GET /api/v1/jobs` (filters `project_id`, `video_id`, `action_id`, `status`, `limit`), `GET /api/v1/jobs/{id}`, retry (failed jobs), cancel (queued or running jobs; `409 JOB_NOT_CANCELABLE` otherwise), `GET /api/v1/jobs/{id}/candidates` |
-| Review | `GET /api/v1/projects/{id}/candidates`, `GET /api/v1/candidates/{id}`, `PUT/DELETE /api/v1/candidates/{id}/annotation`, `GET /api/v1/candidates/{id}/clip` |
-| Export | `POST/GET /api/v1/projects/{id}/exports`, `GET/DELETE /api/v1/exports/{id}`, `GET /api/v1/exports/{id}/download` |
+| Review | `GET /api/v1/projects/{id}/candidates`, `GET /api/v1/candidates/{id}`, `PUT/DELETE /api/v1/candidates/{id}/annotation`, `GET /api/v1/candidates/{id}/clip`, `GET /api/v1/candidates/{id}/thumbnail` |
+| Export | `POST/GET /api/v1/projects/{id}/exports`, `POST/GET /api/v1/datasets/{id}/exports`, `GET/DELETE /api/v1/exports/{id}`, `GET /api/v1/exports/{id}/download` |
 | Auth (Sprint 3) | `POST /api/v1/auth/bootstrap` (`X-Bootstrap-Token`, first admin only), `POST /api/v1/auth/login`, `POST /api/v1/auth/accept-invitation`, `GET /api/v1/auth/me`, `POST /api/v1/auth/logout`, `POST /api/v1/auth/invitations`, `GET /api/v1/auth/users` |
-| Datasets (Sprint 3) | `POST/GET /api/v1/datasets`, `GET /api/v1/datasets/{id}`, `GET/POST /api/v1/datasets/{id}/members`, `POST/GET /api/v1/datasets/{id}/videos` |
+| Datasets (Sprint 3) | `POST/GET /api/v1/datasets`, `GET /api/v1/datasets/{id}`, `GET/POST /api/v1/datasets/{id}/members`, `DELETE /api/v1/datasets/{id}/members/{user_id}`, `POST/GET /api/v1/datasets/{id}/videos`, `POST/GET /api/v1/datasets/{id}/exports` |
 | Prompt refinement (optional) | `POST /api/v1/prompts/refine` with `{prompt, instructions?}` → `{refined_prompt, improvements[], suggestions[], model}`; uses `GEMINI_API_KEY` and returns `503 GEMINI_NOT_CONFIGURED` when absent |
-| Searches (Sprint 3) | `POST /api/v1/datasets/{id}/searches` (202, fan-out, optional `Idempotency-Key`), `GET /api/v1/datasets/{id}/searches` (list, filters `status`, `limit`, `offset`), `GET /api/v1/searches/{id}` (aggregated status + per-video results), `POST /api/v1/datasets/{id}/searches/{search_id}/cancel` (200, idempotent once settled), `POST /api/v1/datasets/{id}/searches/{search_id}/retry` (202, re-queues only the failed videos; `409 SEARCH_NOT_RETRYABLE` when none), `GET /api/v1/searches/{id}/candidates` |
+| Searches (Sprint 3) | `POST /api/v1/datasets/{id}/searches` (202, fan-out, optional `Idempotency-Key`), `GET /api/v1/datasets/{id}/searches` (list, filters `status`, `limit`, `offset`), `GET /api/v1/searches/{id}` (aggregated status + per-video results), `POST /api/v1/datasets/{id}/searches/{search_id}/cancel` (200, idempotent once settled), `POST /api/v1/datasets/{id}/searches/{search_id}/retry` (202, re-queues only the failed videos; `409 SEARCH_NOT_RETRYABLE` when none), `GET /api/v1/searches/{id}/candidates` (filters `review_state`, `verdict`; `limit` 1…1000, `offset`) |
 | System | `GET /api/v1/health`, `/api/v1/adapters`, `/api/v1/system/media`, `/api/docs` |
 
 **Session authentication (implemented).** The target contract in §2 uses `/api/auth`; the implementation is
@@ -144,25 +144,27 @@ remains open): when enabled, the **auth, dataset and search** routes reject anon
 The existing project/video/job routes still accept `VLM_API_TOKEN` for anonymous legacy work, but since 2026-11-25
 they also resolve a session principal and enforce the dataset boundary (see "Dataset authorization on the shared
 routes" below); fully migrating them to sessions and signed media URLs is the remaining step (R-18). Refresh
-tokens, password reset and pagination are not implemented yet. Dataset
+tokens and password reset are not implemented yet. Paging is `limit`/`offset` on the search list and
+both candidate listings; no other collection is paged. Dataset
 assignment uses `dataset_memberships`. Dataset videos are uploaded through `POST /api/v1/datasets/{id}/videos`;
 the legacy `/projects/{id}/videos` route remains for existing projects. **Decided (2026-11-20):** the new dataset,
 auth and search routes are added **additively under `/api/v1`** rather than behind `/api/v2`, because they are new
 paths that change no frozen endpoint — §8's "decide in Sprint 3" is resolved in favour of extending `/api/v1`.
 
 Behavioural guarantees of that API (timestamps, unreviewed semantics, error envelope, range streaming) are
-tested by the pytest suite (221 tests on 2026-12-04) and are the part to carry into the new contract.
+tested by the pytest suite (see [TEST_PLAN.md](TEST_PLAN.md) for the current inventory; the four live-Gemini
+tests skip when the provider is unavailable). They are the part to carry into the new contract.
 
 **Client use added 2026-12-07.** The dataset page uses `GET/POST /api/v1/datasets/{id}/members` (`{email}`).
-`GET /api/v1/searches/{id}/candidates` caps `limit` at 1000 and has no `offset`; when a page is full the client
+`GET /api/v1/searches/{id}/candidates` caps `limit` at 1000 and takes `offset`, which the client does not use yet; when a page is full it
 also requests `review_state=unreviewed`, `verdict=true_positive` and `verdict=false_positive`. Review thumbnails
 read `GET /api/v1/candidates/{id}/clip?use=thumbnail` (the query is ignored by the server).
 
-Requested for these screens, **not implemented**:
+Added on the server on 2026-12-08 for these screens, **not yet used by the client**:
 
 | Route | Purpose |
 |---|---|
-| `DELETE /api/v1/datasets/{id}/members/{user_id}` → 204 | Revoke a membership (same role rules as adding) |
+| `DELETE /api/v1/datasets/{id}/members/{user_id}` → 204 | Revoke a membership (a Dataset Administrator may only remove annotators) |
 | `offset` on `GET /api/v1/searches/{id}/candidates` | List every candidate of a very large search |
 | `GET /api/v1/candidates/{id}/thumbnail` → `image/jpeg` | Replace clip downloads in the review list |
 
@@ -289,6 +291,17 @@ key. A pending candidate with a running job protects its output through publicat
 accept `review_state` (`reviewed` / `unreviewed`) and `verdict` (`true_positive` / `false_positive`) together.
 `unreviewed` means "no annotation row", so `review_state=unreviewed&verdict=…` is an empty list, never an error.
 
+**Candidate paging.** Both candidate listings take `limit` (1…1000, default 200) and `offset` (default 0), applied
+after the filters, and order by `video_id`, `start_seconds`, `rank` and finally `id`. The `id` tiebreaker makes the
+order total, so a page boundary inside a tie cannot repeat or skip a row; offsets past the end return `[]`. A caller
+that wants the old "give me everything" behaviour asks for `limit=1000` and pages from there.
+
+**Candidate thumbnails.** `GET /api/v1/candidates/{id}/thumbnail` returns one JPEG frame from the middle of the
+candidate interval (`image/jpeg`, `Cache-Control: private, max-age=86400`, `ETag`). It is extracted per request from
+the source video and never written to storage: a thumbnail file under `clips/` would be collected by the orphan sweep,
+which only keeps keys recorded on a `Candidate` row. A missing candidate or video is `404`, and an extraction failure
+is `404 THUMBNAIL_NOT_AVAILABLE` with `details.error`, never a 500. Authorization matches the clip route.
+
 **Dataset authorization on the shared routes.** The by-id routes inherited from the single-project API
 (`GET/DELETE /api/v1/videos/{id}`, `GET /api/v1/videos/{id}/stream`, `GET /api/v1/jobs`, `GET /api/v1/jobs/{id}`,
 `POST /api/v1/jobs/{id}/retry`, `POST /api/v1/jobs/{id}/cancel`, `GET /api/v1/jobs/{id}/candidates`,
@@ -312,9 +325,17 @@ it is the annotator's job. Note that lazily created annotations (`PUT /candidate
 `reviewer` from the payload; the session identity is not yet written there.
 
 **Exhaustive adapters.** An adapter that reports `exhaustive` (currently `videojev` and `gemini`) returns every event it
-finds: the `max_candidates_per_job` cap does not apply, candidates are ranked by score descending, and zero
-events is a successful job with an empty candidate list (the action does not occur in that video). Other
-adapters keep the cap (earliest 12 by start time) and fail a job that yields no candidates.
+finds: the `max_candidates_per_job` cap does not apply inside the adapter, candidates are ranked by score descending
+by the worker, and zero events is a successful job with an empty candidate list (the action does not occur in that
+video). Other adapters keep the cap (earliest 12 by start time) and fail a job that yields no candidates.
+
+**Boundary diagnostics.** Each candidate-proposal job stores an internal `diagnostics` object (also returned
+additively by `GET /api/v1/jobs/{id}`): `provider_raw_count` (events returned by the model/provider before any
+adapter filter), `adapter_validated_count` (events retained after normalization/duration checks), and
+`worker_ranked_count` (candidates the worker actually ranked and persisted), plus `adapter_batches`,
+`provider_requests`, `exhaustive` and `token_usage` where available. This distinguishes provider omissions from
+adapter drops and worker caps without changing the reviewer-facing candidate contract.
 
 Behavioural guarantees of that API (timestamps, unreviewed semantics, error envelope, range streaming) are
-tested by the pytest suite (221 tests on 2026-12-04) and are the part to carry into the new contract.
+tested by the pytest suite (see [TEST_PLAN.md](TEST_PLAN.md) for the current inventory; the four live-Gemini
+tests skip when the provider is unavailable). They are the part to carry into the new contract.

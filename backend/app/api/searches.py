@@ -616,6 +616,7 @@ def list_search_candidates(
     review_state: Literal["unreviewed", "reviewed"] | None = Query(default=None),
     verdict: Verdict | None = Query(default=None),
     limit: int = Query(default=200, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
 ) -> list[Candidate]:
     search = _search_or_404(session, search_id)
     _require_search_access(session, principal, search)
@@ -636,5 +637,12 @@ def list_search_candidates(
         statement = statement.join(Annotation, Annotation.candidate_id == Candidate.id)
     if verdict is not None:
         statement = statement.where(Annotation.verdict == verdict)
-    statement = statement.order_by(Candidate.video_id, Candidate.start_seconds, Candidate.rank).limit(limit)
+    # ``Candidate.id`` breaks ties so the order is *total*: a page boundary that
+    # falls inside a tie would otherwise repeat or skip rows between requests.
+    statement = statement.order_by(
+        Candidate.video_id,
+        Candidate.start_seconds,
+        Candidate.rank,
+        Candidate.id,
+    ).limit(limit).offset(offset)
     return list(session.scalars(statement))

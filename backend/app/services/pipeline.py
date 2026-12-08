@@ -487,6 +487,55 @@ def _set_progress(session: Session, job: ProcessingJob, value: float) -> None:
     session.commit()
 
 
+def _record_candidate_diagnostics(
+    job: ProcessingJob,
+    adapter: VLMAdapter,
+    proposals: list[Any],
+    created: list[Candidate],
+) -> dict[str, Any]:
+    """Persist boundary counters so a lost event can be attributed to one layer.
+
+    provider_raw_count: events returned by the model/provider before any adapter filter.
+    adapter_validated_count: events retained after normalization/duration checks.
+    worker_ranked_count: candidates the worker actually ranked and persisted.
+    """
+    adapter_diagnostics = getattr(adapter, "last_diagnostics", {})
+    if not isinstance(adapter_diagnostics, dict):
+        adapter_diagnostics = {}
+    provider_raw_count = int(adapter_diagnostics.get("provider_raw_count", len(proposals)) or 0)
+    adapter_validated_count = int(
+        adapter_diagnostics.get("adapter_validated_count", len(proposals)) or 0
+    )
+    worker_ranked_count = len(created)
+    token_usage = adapter_diagnostics.get("token_usage")
+    diagnostics: dict[str, Any] = {
+        "provider_raw_count": provider_raw_count,
+        "adapter_validated_count": adapter_validated_count,
+        "worker_ranked_count": worker_ranked_count,
+        "exhaustive": bool(getattr(adapter, "exhaustive", False)),
+        "adapter_name": getattr(adapter, "name", None),
+        "adapter_batches": adapter_diagnostics.get("adapter_batches"),
+        "provider_requests": adapter_diagnostics.get("provider_requests"),
+        "token_usage": token_usage if isinstance(token_usage, dict) else {},
+    }
+    # Keep the adapter's last diagnostics consistent for callers/tests that inspect it.
+    adapter_diagnostics["worker_ranked_count"] = worker_ranked_count
+    job.diagnostics_json = json.dumps(diagnostics, sort_keys=True, separators=(",", ":"))
+    logger.info(
+        "candidate_proposal_diagnostics job_id=%s adapter=%s provider_raw_count=%d "
+        "adapter_validated_count=%d worker_ranked_count=%d provider_requests=%s token_usage=%s",
+        job.id,
+        diagnostics["adapter_name"],
+        provider_raw_count,
+        adapter_validated_count,
+        worker_ranked_count,
+        diagnostics["provider_requests"],
+        diagnostics["token_usage"],
+        extra={"candidate_diagnostics": diagnostics},
+    )
+    return diagnostics
+
+
 def _run_candidate_job(
     session: Session,
     job: ProcessingJob,
@@ -617,6 +666,7 @@ def _run_candidate_job(
         session.add(candidate)
         created.append(candidate)
     session.flush()
+    _record_candidate_diagnostics(job, adapter, proposals, created)
     _set_progress(session, job, 0.88)
 
     failures = 0

@@ -218,21 +218,22 @@ Index: `(search_id, review_status)` for the review list; `(video_id)`.
 Alembic migrations must be additive first (create new tables), then a data migration for existing rows, then
 drop the old tables. No destructive migration before the team agrees.
 
-## 6. Current implemented schema (verified 2026-11-26)
+## 6. Current implemented schema (verified 2026-12-08)
 
 SQLite `data/vlm_annotate.db`, migrations `0001_initial_schema.py`, `d03f1c4ffd30_auth_and_datasets.py`,
 `e5b9c3d7a2f1_search_and_search_video.py`, `c9f0d3a1b2e4_nullable_processing_job_project.py`,
-`f1a4b8c2d6e9_search_idempotency_key.py` and `b8d2e5a4c9f3_search_request_scope.py`:
+`f1a4b8c2d6e9_search_idempotency_key.py`, `b8d2e5a4c9f3_search_request_scope.py`,
+`c4f7a1e9b2d5_pending_storage_deletions.py` and `a7e3d1c5b9f2_dataset_scoped_exports.py`:
 
 | Table | Purpose |
 |---|---|
 | projects | project container (≈ dataset) |
 | action_definitions | natural-language prompt per project |
 | videos | uploaded source, storage key, checksum, duration, resolution, status; `project_id` now nullable, `dataset_id` nullable FK |
-| processing_jobs | DB queue + provenance (`queued/running/succeeded/failed/canceled`, attempts, idempotency); `project_id` now nullable for dataset searches |
+| processing_jobs | DB queue + provenance (`queued/running/succeeded/failed/canceled`, attempts, idempotency); `project_id` now nullable for dataset searches; `diagnostics_json` stores provider/adapter/worker boundary counts and token usage |
 | candidates | proposal + preview + clip status + score; `search_id` nullable FK |
 | annotations | human decision (`true_positive`/`false_positive`), corrections, reviewer, note |
-| dataset_exports | async ZIP exports (still project-scoped) |
+| dataset_exports | async ZIP exports, scoped to **either** a legacy project (`project_id`) **or** a dataset (`dataset_id`, all of its searches); `ck_export_exactly_one_scope` enforces exactly one |
 | users | global role (`administrator`/`dataset_admin`/`annotator`), password hash, lockout state |
 | invitations | single-use email invitation; only the token hash is stored |
 | user_sessions | opaque bearer session; token hash, expiry and revocation |
@@ -245,22 +246,26 @@ SQLite `data/vlm_annotate.db`, migrations `0001_initial_schema.py`, `d03f1c4ffd3
 Migrations `0002` (`d03f1c4ffd30`) and `0003` (`e5b9c3d7a2f1`) were verified on a fresh SQLite file with
 `alembic upgrade head` and `alembic check` (no pending operations); the API was exercised against that migrated
 schema without `create_all` (bootstrap → login → create dataset). **15 tables total**, migration head is
-`c4f7a1e9b2d5` (migration `0006`/`b8d2e5a4c9f3` adds `searches.request_scope_json`, a NOT NULL `Text` column whose
+`a7e3d1c5b9f2` (migration `0006`/`b8d2e5a4c9f3` adds `searches.request_scope_json`, a NOT NULL `Text` column whose
 server default is `{}` so existing rows keep working; migration `0007`/`c4f7a1e9b2d5` adds `pending_deletions`, the
-durable storage-cleanup queue; run `alembic upgrade head` to apply them). The schema is
+durable storage-cleanup queue; migration `0008`/`a7e3d1c5b9f2` makes `dataset_exports.project_id` nullable,
+adds `dataset_exports.dataset_id` and the `ck_export_exactly_one_scope` check constraint; migration
+`0009`/`d8f2b6c1a9e4` adds `processing_jobs.diagnostics_json` for candidate-boundary telemetry; run
+`alembic upgrade head` to apply them). The schema is
 portable to PostgreSQL but has not been tested there (R-09).
 
 `search_videos` is the join that replaced the "one job per video" view: a `Search` aggregates the status of its
 `SearchVideo` rows, while each row keeps pointing at the underlying `processing_jobs` job that the worker executes.
-Automated tests for this layer live in `backend/tests/test_searches.py` (**59 tests as of 2026-11-27**: fan-out,
+Automated tests for this layer live in `backend/tests/test_searches.py` (**65 tests as of 2026-12-08**: fan-out,
 status aggregation, role + dataset scoping, dataset search listing, `Idempotency-Key` replay and request scope,
 job-lifecycle sync on cancel / reaper / retry / video delete, concurrent completion, concurrent search restart,
 the job / `SearchVideo` / `Search` consistency tests with the `reconcile_search_state` sweep — including the
 conditional repaint and the stale terminal parent — video-deletion atomicity and the job cascade,
-a preflight adapter failure that must not resurrect a canceled job, and search-level cancel / restart). The
+a preflight adapter failure that must not resurrect a canceled job, candidate paging without gaps or duplicates,
+and search-level cancel / restart). The
 durable-cleanup queue (`pending_deletions`) is covered by
-`backend/tests/test_storage_gc.py` (9 tests: an interrupted delete after the commit, the worker sweep, a
+`backend/tests/test_storage_gc.py` (13 tests: an interrupted delete after the commit, the worker sweep, a
 post-delete preview clip, the grace period, engine directories kept by ownership rather than age, and a rolled-back
-delete). The migration head `c4f7a1e9b2d5` is covered
+delete; extended 2026-12-08 with the sweep's in-use checks). The migration head `a7e3d1c5b9f2` is covered
 by the suite only indirectly — the fixtures build the schema with `Base.metadata.create_all` — so applying it to a
 database that predates it remains an explicit `alembic upgrade head`.

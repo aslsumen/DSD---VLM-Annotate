@@ -63,7 +63,7 @@ and export), so a separate engine service is not built.
 
 ## 4. Current implementation vs target (honest status)
 
-| Target concern | Current repository (2026-11-12) |
+| Target concern | Current repository (table written 2026-11-12; the Auth, Export and Tests rows are refreshed to 2026-12-08) |
 |---|---|
 | React SPA | **Exists** (projects, workspace, review) — screens for auth/datasets/searches missing |
 | FastAPI API | **Exists**, but domain is Project/Action, not Dataset/Search |
@@ -71,9 +71,9 @@ and export), so a separate engine service is not built.
 | PostgreSQL | **SQLite**; models are PostgreSQL-portable, no deployment tested |
 | Object storage | **Local filesystem** behind a `StorageBackend` protocol |
 | Detection engine | `mock` adapter is the default (deterministic, labelled); `videojev` adapter runs the VideoJev-4B engine in the worker (opt-in, GPU). Backend tests (fake engine) and engine tests pass; real-model smoke on the 8 GB laptop is pending (2026-11-16). Gemini verify is off in the adapter |
-| Auth | **Optional single bearer token**; no users, roles, invitations, sessions |
-| Export | **ZIP + manifest + CSV + `openlabel.json`** (OpenLABEL 1.0.0); dataset/search-scoped export API (`POST /api/exports`) does not exist yet |
-| Tests | 80 backend + 21 UI + real-ffmpeg smoke (26/26) |
+| Auth | **Optional single bearer token**; no users, roles, invitations, sessions *(as of 2026-11-12 — since 2026-11-19 the backend has users, global roles, invitations and sessions; see `docs/API_CONTRACTS.md`)* |
+| Export | **ZIP + manifest + CSV + `openlabel.json`** (OpenLABEL 1.0.0); a dataset-scoped export API exists since 2026-12-08 (`POST/GET /api/v1/datasets/{id}/exports`, covering every search of a dataset) — a per-search export does not |
+| Tests | 234 backend (233 run, 1 skipped without `GEMINI_API_KEY`) as of 2026-12-08; frontend unit suite = 9 vitest spec files (`npm test` in `frontend/`, quote the number it prints); real-ffmpeg smoke (26/26) |
 
 **Reuse:** media upload/probe/range streaming, clip extraction, job queue semantics, candidate model with
 proposal/preview separation, review API/UX, provenance, error envelope, test harness.

@@ -44,6 +44,10 @@ class ClipExtractor(Protocol):
     def extract(self, source: Path, destination: Path, start: float, end: float) -> None: ...
 
 
+class FrameExtractor(Protocol):
+    def extract_frame(self, source: Path, destination: Path, at: float) -> None: ...
+
+
 def resolve_ffmpeg_binary(explicit: str | None = None) -> str:
     if explicit:
         candidate = Path(explicit)
@@ -150,6 +154,49 @@ class FFmpegClipExtractor:
             tail = (result.stderr or "").strip().splitlines()[-3:]
             raise MediaError("CLIP_EXTRACTION_FAILED", "ffmpeg failed: " + " | ".join(tail))
 
+    def extract_frame(self, source: Path, destination: Path, at: float) -> None:
+        """Write a single downscaled JPEG frame at ``at`` seconds (a thumbnail).
+
+        ``-ss`` goes *before* ``-i`` so ffmpeg seeks on the keyframe index
+        instead of decoding everything up to that point.
+        """
+        moment = round(max(0.0, at), 3)
+        ffmpeg = resolve_ffmpeg_binary(self._ffmpeg)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        command = [
+            ffmpeg,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-ss",
+            f"{moment:.3f}",
+            "-i",
+            str(source),
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=320:-2",
+            "-q:v",
+            "4",
+            "-f",
+            "image2",
+            str(destination),
+        ]
+        try:
+            result = subprocess.run(
+                command, capture_output=True, text=True, timeout=self._timeout, check=False
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise MediaError("THUMBNAIL_TIMEOUT", "thumbnail extraction timed out") from exc
+        except OSError as exc:
+            raise MediaError("FFMPEG_NOT_FOUND", f"could not start ffmpeg: {exc}") from exc
+        if result.returncode != 0 or not destination.exists():
+            tail = (result.stderr or "").strip().splitlines()[-3:]
+            raise MediaError(
+                "THUMBNAIL_EXTRACTION_FAILED", "ffmpeg failed: " + " | ".join(tail)
+            )
+
 
 class UnavailableMediaProbe:
     """Explicit stub used when tests want to bypass ffmpeg."""
@@ -194,6 +241,7 @@ __all__ = [
     "ClipExtractor",
     "FFmpegClipExtractor",
     "FFmpegMediaProbe",
+    "FrameExtractor",
     "MediaError",
     "MediaProbe",
     "UnavailableMediaProbe",

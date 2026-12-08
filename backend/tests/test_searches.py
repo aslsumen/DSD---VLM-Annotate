@@ -2117,4 +2117,151 @@ def test_canceled_search_retry_creates_no_work(client):
     response = client.post(url + "/retry")
     assert response.status_code == 409
     assert response.json()["code"] == "SEARCH_NOT_RETRYABLE"
+
+
+# --------------------------------------------------------------------------- #
+# 10. Candidate listing: offset paging over a total order
+# --------------------------------------------------------------------------- #
+
+
+def _insert_candidates(
+    job_id: int, video_id: int, search_id: int, count: int = 6
+) -> list[int]:
+    """Materialise candidates without running the pipeline (paging only)."""
+    created: list[int] = []
+    with db.SessionLocal() as session:
+        for rank in range(count):
+            candidate = Candidate(
+                job_id=job_id,
+                search_id=search_id,
+                video_id=video_id,
+                start_seconds=float(rank * 10),
+                end_seconds=float(rank * 10 + 4),
+                preview_start_seconds=float(rank * 10),
+                preview_end_seconds=float(rank * 10 + 5),
+                rank=rank,
+                score=0.9 - rank * 0.05,
+                model_notes="",
+            )
+            session.add(candidate)
+            session.flush()
+            created.append(candidate.id)
+        session.commit()
+    return created
+
+
+def _candidate_page(client, search_id: int, **params) -> list[dict]:
+    response = client.get(
+        f"/api/v1/searches/{search_id}/candidates", params=params
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_candidate_list_pages_without_gaps_or_duplicates(client, worker) -> None:
+    dataset = _create_dev_dataset(client, "Paged candidates")
+    video = _upload_dataset_video(client, dataset["id"], "clip.mp4")
+    search = _launch_search(client, dataset["id"])
+    job_id = _job_by_video(search["id"])[video["id"]]
+    expected = _insert_candidates(job_id, video["id"], search["id"], count=6)
+
+    whole = _candidate_page(client, search["id"])
+    assert [row["id"] for row in whole] == expected
+
+    seen: list[int] = []
+    for offset in (0, 2, 4):
+        page = _candidate_page(client, search["id"], limit=2, offset=offset)
+        assert len(page) == 2
+        seen.extend(row["id"] for row in page)
+
+    # Every row exactly once, in the same order as the unpaged read: nothing
+    # repeats at a boundary and nothing is skipped between pages.
+    assert seen == expected
+    assert len(set(seen)) == len(seen)
+
+
+def test_candidate_list_offset_past_the_end_is_empty(client, worker) -> None:
+    dataset = _create_dev_dataset(client, "Past the end")
+    video = _upload_dataset_video(client, dataset["id"], "clip.mp4")
+    search = _launch_search(client, dataset["id"])
+    _insert_candidates(
+        _job_by_video(search["id"])[video["id"]], video["id"], search["id"], count=3
+    )
+
+    assert _candidate_page(client, search["id"], limit=10, offset=999) == []
+
+
+def test_candidate_list_offset_applies_after_filters(client, worker) -> None:
+    dataset = _create_dev_dataset(client, "Filtered paging")
+    video = _upload_dataset_video(client, dataset["id"], "clip.mp4")
+    search = _launch_search(client, dataset["id"])
+    candidates = _insert_candidates(
+        _job_by_video(search["id"])[video["id"]], video["id"], search["id"], count=4
+    )
+
+    # Review the first and third candidate; the reviewed filter must see only those.
+    for candidate_id in (candidates[0], candidates[2]):
+        annotated = client.put(
+            f"/api/v1/candidates/{candidate_id}/annotation",
+            json={"verdict": "true_positive", "reviewer": "ana"},
+        )
+        assert annotated.status_code == 200, annotated.text
+
+    reviewed = _candidate_page(client, search["id"], review_state="reviewed")
+    assert [row["id"] for row in reviewed] == [candidates[0], candidates[2]]
+
+    # offset is applied to the filtered set, not to the unfiltered one.
+    second = _candidate_page(client, search["id"], review_state="reviewed", limit=1, offset=1)
+    assert [row["id"] for row in second] == [candidates[2]]
+
+
+def test_candidate_list_keeps_its_existing_order(client, worker) -> None:
+    """``video_id``, ``start_seconds``, ``rank`` then ``id`` — the documented order.
+
+    Sorting by score instead would silently change what every existing consumer
+    sees. ``(job_id, rank)`` is unique, so a tie on all three leading keys cannot
+    be built out of one job: what this pins down is that ``rank`` breaks a
+    ``start_seconds`` tie and that confidence never influences the result.
+    """
+    dataset = _create_dev_dataset(client, "Order")
+    video = _upload_dataset_video(client, dataset["id"], "clip.mp4")
+    search = _launch_search(client, dataset["id"])
+    candidates = _insert_candidates(
+        _job_by_video(search["id"])[video["id"]], video["id"], search["id"], count=4
+    )
+
+    # Both rows are moved onto the same start so only ``rank`` separates them,
+    # and their scores are crossed so an ordering by confidence comes out
+    # reversed. The bounds move with the start because ``end_seconds >
+    # start_seconds`` is a check constraint, and the ranks are 7 and 8 because
+    # ``(job_id, rank)`` is unique.
+    with db.SessionLocal() as session:
+        pair = list(
+            session.scalars(select(Candidate).where(Candidate.id.in_(candidates[:2])))
+        )
+        ordered = sorted(pair, key=lambda item: item.id)
+        for row, rank, score in zip(ordered, (7, 8), (0.1, 0.95), strict=True):
+            row.start_seconds = 5.0
+            row.end_seconds = 9.0
+            row.preview_start_seconds = 5.0
+            row.preview_end_seconds = 10.0
+            row.rank = rank
+            row.score = score
+        session.commit()
+        expected = [
+            row.id
+            for row in session.scalars(
+                select(Candidate)
+                .where(Candidate.search_id == search["id"])
+                .order_by(
+                    Candidate.video_id,
+                    Candidate.start_seconds,
+                    Candidate.rank,
+                    Candidate.id,
+                )
+            )
+        ]
+
+    assert [row["id"] for row in _candidate_page(client, search["id"])] == expected
+
     assert len(_jobs_for_video(search["videos"][0]["video_id"])) == 1

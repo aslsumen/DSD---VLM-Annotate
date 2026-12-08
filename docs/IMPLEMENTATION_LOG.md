@@ -1224,3 +1224,70 @@ and the Chromium scale step, which fail identically on `main`. Firefox did not s
 
 **Results:** 176 frontend unit tests and the build pass. Chromium and WebKit browser suites pass except REV-3
 (#68). The stale verdict and the invitation step were first reproduced on the previous code. [Evidence](evidence/beta-dataset-ui-20261208.txt)
+
+## 2026-12-08 — Gemini code-review fixes and controlled batching evaluation
+
+- **Exhaustive Gemini selection.** `GeminiAdapter` no longer applies
+  `request.max_candidates` after validation. All validated intervals reach the worker; the
+  worker sorts exhaustive proposals by `(-score, start_seconds)` and only the non-exhaustive
+  path uses the candidate cap. Tests cover 0, 12 and 13 valid events, including a 13th event
+  at t=24 s with confidence 0.99 that must rank first after the worker's score sort.
+- **Boundary telemetry.** Candidate jobs persist an internal `diagnostics_json` object and
+  expose an optional `diagnostics` field on `GET /api/v1/jobs/{id}`. It records
+  `provider_raw_count`, `adapter_validated_count`, `worker_ranked_count`, adapter batches,
+  provider requests and token usage, and is also emitted as the structured
+  `candidate_proposal_diagnostics` INFO log. The field is additive; the reviewer-facing
+  candidate contract is unchanged.
+- **Prompt fidelity.** The prompt-refinement system prompt now forbids adding actors, objects,
+  body parts, mechanisms, completion states or other unstated details in `refined_prompt`;
+  optional details must go in `suggestions`. The UI still requires explicit Apply before a
+  search, and plain prompts remain fully usable.
+- **Controlled evaluation.** `scripts/evaluate_gemini_grounding.py` generates the 54 s
+  synthetic video in the system temporary directory, then compares single-batch and 12 s
+  windowed batching. Result with the available Flash-Lite model (3.6 Flash was returning
+  503/504 during the run): single-batch adapter recall 53.8% (7/13), 1 false positive,
+  8.4 s, 59,396 tokens; windowed 46.2% (6/13), 0 false positives, 38.9 s, 60,320 tokens.
+  Both had 100% adapter retention and zero duplicates. **Recommendation: keep single-batch
+  as the Beta default; windowed batching needs real-footage validation before enabling.**
+  Evidence: `docs/evidence/gemini-controlled-eval-2026-12-08.md`.
+
+## 2026-12-08 — Dataset-scoped exports, candidate paging, thumbnails and membership revocation
+
+**Goal:** the four backend asks raised in frontend review (PR #79) so the reviewer UI can stop loading every
+candidate at once, show a frame per candidate, and manage memberships — plus the dataset export the frontend
+placeholder was hiding.
+
+- **Candidate paging.** `GET /api/v1/searches/{id}/candidates` and `GET /api/v1/projects/{id}/candidates` take
+  `offset` (default 0) alongside the existing `limit` (1…1000, default 200), applied after the filters. The order
+  gained a final `id` tiebreaker (`video_id`, `start_seconds`, `rank`, `id`) so a page boundary inside a tie can
+  neither repeat nor skip a row; offsets past the end return `[]`. Files: `backend/app/api/searches.py`,
+  `backend/app/api/candidates.py`.
+- **Candidate thumbnails.** New `GET /api/v1/candidates/{id}/thumbnail` returns one JPEG frame from the middle of
+  the candidate interval (`image/jpeg`, `Cache-Control: private, max-age=86400`, `ETag`). It is extracted per request
+  and **never written to storage**, because a thumbnail file under `clips/` would be collected by the orphan sweep
+  (which only keeps keys recorded on a `Candidate` row). Extraction failure is `404 THUMBNAIL_NOT_AVAILABLE` with
+  `details.error`, not a 500. Files: `backend/app/api/candidates.py`, `backend/app/services/media.py`,
+  `backend/app/deps.py`.
+- **Dataset-scoped exports.** `POST /datasets/{id}/exports` (202, joins an already-pending export for the same
+  `include_unreviewed` instead of starting a second one), `GET /datasets/{id}/exports`, and the existing
+  `GET/DELETE /exports/{id}` + download re-scoped to dataset access. Migration `0008`/`a7e3d1c5b9f2` makes
+  `dataset_exports.project_id` nullable, adds `dataset_id` and `ck_export_exactly_one_scope`; the downgrade deletes
+  dataset-scoped export rows first because they cannot satisfy the restored `project_id NOT NULL`.
+- **Membership revocation.** `DELETE /datasets/{id}/members/{user_id}` (204) removes the membership and keeps the
+  user's annotations for the audit trail; `404 MEMBER_NOT_FOUND` when they are not a member, and a `dataset_admin`
+  may only revoke an annotator and never themselves (`403 FORBIDDEN`). File: `backend/app/api/datasets.py`.
+- **One migration only** (`a7e3d1c5b9f2`, now the head); paging and thumbnails are pure query/param work.
+- **Tests.** `backend/tests/test_searches.py` grew to 65 functions with four paging tests (offset without gaps or
+  duplicates against the unpaged order, offset past the end, offset after filters, the documented total order);
+  `backend/tests/test_dataset_authz.py` to 18 with the thumbnail matrix and three revocation tests (revoked access,
+  role guard, annotations kept); `backend/tests/test_storage_gc.py` to 13 (the sweep's in-use checks and the
+  reused-id cases); new `backend/tests/test_dataset_export.py` (5).
+- **Verification:** the suite is at **234 collected** (233 run, one skipped without `GEMINI_API_KEY`); the
+  arithmetic is 225 `def test_` functions − 3 parametrised + 6 + 4 + 2 cases. Not re-run for this document.
+
+**Known gaps after this increment:** the SPA consumes the dataset-scoped export routes (its export screen was
+rebuilt on them) but not the other three (it calls `/searches/{id}/candidates?limit=1000` and has no thumbnail
+helper; `fetchMedia` in `frontend/src/lib/api.ts` allowlists media paths and would reject a thumbnail URL until it
+is added; there is no members screen), rerunning a search for newly uploaded videos is still unimplemented (PB-52),
+the candidate lists carry no total count, and reviewer identity is still taken from the request body rather than the
+session.

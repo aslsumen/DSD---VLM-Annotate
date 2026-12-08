@@ -18,6 +18,7 @@ Machine-produced logs support the automated results below. The manual Safari res
 | [Firefox regressions](firefox-regressions-20261203.txt) | Installed Firefox 161.0.1 via geckodriver | Search cancel/retry and idempotency, cross-tab recovery, transient failure and media cleanup |
 | [Beta dataset UI](beta-dataset-ui-20261207.txt) | Vitest, production build, Playwright and pytest | Members, thumbnails and large review queues, with the failures also present on `main` |
 | [PR #79 review changes](beta-dataset-ui-20261208.txt) | Vitest, production build and Playwright (Chromium + WebKit) | Refreshed verdicts, partial candidate loading and the invitation membership step |
+| [Gemini controlled eval](gemini-controlled-eval-2026-12-08.md) | `scripts/evaluate_gemini_grounding.py` | Single-batch vs 12 s windowed batching on a synthetic 54 s video: recall, retention, false positives, boundary error, latency and token use; recommendation to keep single-batch for Beta |
 
 The 3 December 2026 [manual Safari result](../QA_FRONTEND_DATASET_SEARCH_BETA.md#manual-safari-acceptance--3-december-2026) covers 20 videos, four searches, 117 candidates overall and a combined list of 69 candidates. It records tester observations separately from SafariDriver diagnostics.
 

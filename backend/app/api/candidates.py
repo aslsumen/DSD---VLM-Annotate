@@ -1,7 +1,9 @@
-"""Candidate review endpoints: queue, annotation upsert, clip playback."""
+"""Candidate review endpoints: queue, annotation upsert, clip playback and thumbnails."""
 
 from __future__ import annotations
 
+import tempfile
+from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
@@ -9,10 +11,18 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from ..access import enforce_candidate_access
-from ..deps import Principal, get_db, get_optional_principal, get_project_or_404, storage_dep
+from ..deps import (
+    Principal,
+    extractor_dep,
+    get_db,
+    get_optional_principal,
+    get_project_or_404,
+    storage_dep,
+)
 from ..errors import ApiError
 from ..models import Annotation, Candidate, Verdict, Video
 from ..schemas import AnnotationOut, AnnotationUpsert, CandidateOut
+from ..services.media import FrameExtractor, MediaError
 from ..services.storage import LocalStorage
 from ..validation import validate_interval
 from .files import range_file_response
@@ -40,6 +50,7 @@ def list_project_candidates(
     review_state: Literal["unreviewed", "reviewed"] | None = Query(default=None),
     verdict: Verdict | None = Query(default=None),
     limit: int = Query(default=200, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
 ) -> list[Candidate]:
     get_project_or_404(session, project_id)
     statement = (
@@ -63,7 +74,10 @@ def list_project_candidates(
         statement = statement.join(Annotation, Annotation.candidate_id == Candidate.id)
     if verdict is not None:
         statement = statement.where(Annotation.verdict == verdict)
-    statement = statement.order_by(Video.id, Candidate.start_seconds, Candidate.rank).limit(limit)
+    # ``Candidate.id`` breaks ties so the order is total and paging is stable.
+    statement = statement.order_by(
+        Video.id, Candidate.start_seconds, Candidate.rank, Candidate.id
+    ).limit(limit).offset(offset)
     # No dataset guard here: the query is pinned to ``Video.project_id == project_id``,
     # and a dataset video has ``project_id IS NULL``, so dataset rows cannot appear.
     return list(session.scalars(statement))
@@ -158,6 +172,54 @@ def candidate_clip(
         request,
         media_type="video/mp4",
         filename=f"candidate-{candidate.id}.mp4",
+    )
+
+
+@router.get("/candidates/{candidate_id}/thumbnail")
+def candidate_thumbnail(
+    candidate_id: int,
+    principal: Principal = Depends(get_optional_principal),
+    session: Session = Depends(get_db),
+    storage: LocalStorage = Depends(storage_dep),
+    extractor: FrameExtractor = Depends(extractor_dep),
+) -> Response:
+    """One JPEG frame from the middle of the candidate interval.
+
+    Extracted per request and cached by the browser (``Cache-Control``) rather
+    than on disk: a thumbnail file under ``clips/`` would be collected by the
+    orphan sweep, which only keeps keys recorded on a Candidate row.
+    """
+    candidate = _candidate_or_404(session, candidate_id)
+    enforce_candidate_access(session, principal, candidate)
+    video = session.get(Video, candidate.video_id)
+    if video is None:
+        raise ApiError(404, "VIDEO_NOT_FOUND", "the candidate's video no longer exists")
+
+    at = (candidate.start_seconds + candidate.end_seconds) / 2
+    # Duration is always probed before a job runs, so the fallback only guards a
+    # row written outside the normal pipeline.
+    at = min(max(at, 0.0), video.duration_seconds) if video.duration_seconds else max(at, 0.0)
+
+    with tempfile.TemporaryDirectory(prefix="thumb-") as workspace:
+        destination = Path(workspace) / "frame.jpg"
+        try:
+            extractor.extract_frame(storage.path_for(video.storage_key), destination, at)
+        except MediaError as exc:
+            raise ApiError(
+                404,
+                "THUMBNAIL_NOT_AVAILABLE",
+                "no thumbnail could be extracted for this candidate",
+                {"error": exc.code},
+            ) from exc
+        payload = destination.read_bytes()
+
+    return Response(
+        content=payload,
+        media_type="image/jpeg",
+        headers={
+            "Cache-Control": "private, max-age=86400",
+            "ETag": f'"{candidate.id}"',
+        },
     )
 
 
