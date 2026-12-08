@@ -225,7 +225,8 @@
      "export_s": 4.0
     },
     "rtf_no_verify": 2.25,
-    "verify_ratio": 0.0
+    "verify_ratio": 0.0,
+    "prompt_breakdown": "positional: YouCook2 query ids are assigned per video, so sN is the N-th instruction of each recipe, not one prompt"
    },
    "road": {
     "videos": 20,
@@ -372,7 +373,8 @@
      "export_s": 2.8
     },
     "rtf_no_verify": 2.66,
-    "verify_ratio": 0.0
+    "verify_ratio": 0.0,
+    "prompt_breakdown": "by shared prompt"
    }
   },
   "road_tuning_7": {
