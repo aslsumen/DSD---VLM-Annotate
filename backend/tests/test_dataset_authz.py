@@ -600,3 +600,199 @@ def test_job_list_limit_applies_to_visible_rows(auth_client):
     result = auth_client.get("/api/v1/jobs", params={"limit": 1})
     assert result.status_code == 200
     assert [item["id"] for item in result.json()] == [before.json()["id"]], result.text
+
+
+# --------------------------------------------------------------------------- #
+# 5. Candidate thumbnails and membership revocation
+# --------------------------------------------------------------------------- #
+
+
+def test_candidate_thumbnail_returns_a_jpeg(auth_client, auth_app) -> None:
+    admin = bootstrap_admin(auth_client)
+    dataset = _create_dataset(auth_client, admin["access_token"])
+    video = _upload_dataset_video(auth_client, dataset["id"], admin["access_token"])
+    search = _launch_search(auth_client, dataset["id"], admin["access_token"])
+    people = _cast(auth_client, admin, dataset["id"])
+    candidate_id = _insert_candidates(
+        search["videos"][0]["job_id"], video["id"], search["id"], count=1
+    )[0]
+
+    response = auth_client.get(
+        f"/api/v1/candidates/{candidate_id}/thumbnail",
+        headers=_headers(people, "annotator"),
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "image/jpeg"
+    assert response.content.startswith(b"\xff\xd8\xff\xe0")
+    assert "max-age" in response.headers["cache-control"]
+
+    # The frame comes from the middle of the candidate interval (0-4 s here).
+    assert auth_app.state.extractor.frame_calls[-1] == 2.0
+
+
+def test_candidate_thumbnail_is_scoped_to_the_dataset(auth_client) -> None:
+    admin = bootstrap_admin(auth_client)
+    dataset = _create_dataset(auth_client, admin["access_token"])
+    video = _upload_dataset_video(auth_client, dataset["id"], admin["access_token"])
+    search = _launch_search(auth_client, dataset["id"], admin["access_token"])
+    people = _cast(auth_client, admin, dataset["id"])
+    candidate_id = _insert_candidates(
+        search["videos"][0]["job_id"], video["id"], search["id"], count=1
+    )[0]
+    url = f"/api/v1/candidates/{candidate_id}/thumbnail"
+
+    for key in ("dataset_admin", "annotator"):
+        allowed = auth_client.get(url, headers=_headers(people, key))
+        assert allowed.status_code == 200, allowed.text
+
+    outsider = auth_client.get(url, headers=_headers(people, "outsider"))
+    assert outsider.status_code == 404
+    assert outsider.json()["code"] == "CANDIDATE_NOT_FOUND"
+
+    anonymous = auth_client.get(url)
+    assert anonymous.status_code == 401
+    assert anonymous.json()["code"] == "UNAUTHENTICATED"
+
+
+def test_candidate_thumbnail_for_a_missing_candidate_is_404(auth_client) -> None:
+    admin = bootstrap_admin(auth_client)
+    _create_dataset(auth_client, admin["access_token"])
+
+    response = auth_client.get(
+        "/api/v1/candidates/999999/thumbnail", headers=auth_header(admin["access_token"])
+    )
+    assert response.status_code == 404
+    assert response.json()["code"] == "CANDIDATE_NOT_FOUND"
+
+
+def test_candidate_thumbnail_failure_is_reported_not_500(auth_client, auth_app) -> None:
+    admin = bootstrap_admin(auth_client)
+    dataset = _create_dataset(auth_client, admin["access_token"])
+    video = _upload_dataset_video(auth_client, dataset["id"], admin["access_token"])
+    search = _launch_search(auth_client, dataset["id"], admin["access_token"])
+    candidate_id = _insert_candidates(
+        search["videos"][0]["job_id"], video["id"], search["id"], count=1
+    )[0]
+
+    auth_app.state.extractor.fail_frame = True
+    response = auth_client.get(
+        f"/api/v1/candidates/{candidate_id}/thumbnail",
+        headers=auth_header(admin["access_token"]),
+    )
+    assert response.status_code == 404
+    assert response.json()["code"] == "THUMBNAIL_NOT_AVAILABLE"
+    assert response.json()["details"]["error"] == "THUMBNAIL_EXTRACTION_FAILED"
+
+
+def test_remove_member_revokes_access(auth_client) -> None:
+    admin = bootstrap_admin(auth_client)
+    dataset = _create_dataset(auth_client, admin["access_token"])
+    people = _cast(auth_client, admin, dataset["id"])
+    annotator_id = people["annotator"]["user_id"]
+
+    # The annotator can see the dataset before the removal.
+    before = auth_client.get(
+        f"/api/v1/datasets/{dataset['id']}", headers=_headers(people, "annotator")
+    )
+    assert before.status_code == 200
+
+    removed = auth_client.delete(
+        f"/api/v1/datasets/{dataset['id']}/members/{annotator_id}",
+        headers=_headers(people, "dataset_admin"),
+    )
+    assert removed.status_code == 204, removed.text
+
+    after = auth_client.get(
+        f"/api/v1/datasets/{dataset['id']}", headers=_headers(people, "annotator")
+    )
+    assert after.status_code == 404
+    assert after.json()["code"] == "DATASET_NOT_FOUND"
+
+    # A second removal finds nothing to revoke.
+    again = auth_client.delete(
+        f"/api/v1/datasets/{dataset['id']}/members/{annotator_id}",
+        headers=_headers(people, "dataset_admin"),
+    )
+    assert again.status_code == 404
+    assert again.json()["code"] == "MEMBER_NOT_FOUND"
+
+
+def test_remove_member_is_role_guarded(auth_client) -> None:
+    admin = bootstrap_admin(auth_client)
+    dataset = _create_dataset(auth_client, admin["access_token"])
+    people = _cast(auth_client, admin, dataset["id"])
+    url = f"/api/v1/datasets/{dataset['id']}/members"
+    annotator_id = people["annotator"]["user_id"]
+
+    # An annotator may not revoke anyone.
+    refused = auth_client.delete(
+        f"{url}/{annotator_id}", headers=_headers(people, "annotator")
+    )
+    assert refused.status_code == 403
+    assert refused.json()["code"] == "FORBIDDEN"
+
+    # A non-member learns nothing about the dataset.
+    outsider = auth_client.delete(
+        f"{url}/{annotator_id}", headers=_headers(people, "outsider")
+    )
+    assert outsider.status_code == 404
+    assert outsider.json()["code"] == "DATASET_NOT_FOUND"
+
+    # A dataset administrator cannot evict a peer, nor themselves.
+    peer = auth_client.delete(
+        f"{url}/{people['dataset_admin']['user_id']}",
+        headers=_headers(people, "dataset_admin"),
+    )
+    assert peer.status_code == 403
+    assert (
+        auth_client.get(
+            f"/api/v1/datasets/{dataset['id']}", headers=_headers(people, "dataset_admin")
+        ).status_code
+        == 200
+    )
+
+    # A global administrator may remove a dataset administrator…
+    assert (
+        auth_client.delete(
+            f"{url}/{people['dataset_admin']['user_id']}", headers=_headers(people, "admin")
+        ).status_code
+        == 204
+    )
+    # …and an annotator.
+    assert (
+        auth_client.delete(f"{url}/{annotator_id}", headers=_headers(people, "admin")).status_code
+        == 204
+    )
+
+
+def test_remove_member_keeps_the_annotations(auth_client) -> None:
+    """Review history survives revocation: only access goes away."""
+    admin = bootstrap_admin(auth_client)
+    dataset = _create_dataset(auth_client, admin["access_token"])
+    video = _upload_dataset_video(auth_client, dataset["id"], admin["access_token"])
+    search = _launch_search(auth_client, dataset["id"], admin["access_token"])
+    people = _cast(auth_client, admin, dataset["id"])
+    candidate_id = _insert_candidates(
+        search["videos"][0]["job_id"], video["id"], search["id"], count=1
+    )[0]
+
+    written = auth_client.put(
+        f"/api/v1/candidates/{candidate_id}/annotation",
+        json={"verdict": "true_positive", "reviewer": "ana"},
+        headers=_headers(people, "annotator"),
+    )
+    assert written.status_code == 200, written.text
+
+    removed = auth_client.delete(
+        f"/api/v1/datasets/{dataset['id']}/members/{people['annotator']['user_id']}",
+        headers=_headers(people, "dataset_admin"),
+    )
+    assert removed.status_code == 204, removed.text
+
+    assert _annotation_count(candidate_id) == 1
+    kept = auth_client.get(
+        f"/api/v1/candidates/{candidate_id}", headers=_headers(people, "dataset_admin")
+    )
+    assert kept.status_code == 200
+    assert kept.json()["annotation"]["reviewer"] == "ana"
+

@@ -66,10 +66,13 @@ Additional notes:
 | `GET` | `/api/v1/searches/{search_id}` | `get_search` (`backend/app/api/searches.py:401-409`) — **implemented**; returns `SearchDetailOut` with `status`, the five per-status counts and the `SearchVideo` list. |
 | `POST` | `/api/v1/datasets/{dataset_id}/searches/{search_id}/cancel` | `cancel_search` (`backend/app/api/searches.py:411-459`) — **implemented 2026-11-26**; `200`; `require_roles(administrator, dataset_admin)` + `_require_search_access`; cancels every queued/running video through `cancel_job`, so the per-video rows and the aggregate settle as usual; a search that is already settled is returned unchanged instead of failing (the frontend retries this on a flaky connection). |
 | `POST` | `/api/v1/datasets/{dataset_id}/searches/{search_id}/retry` | `retry_search` (`backend/app/api/searches.py:461-539`) — **implemented 2026-11-26, hardened 2026-11-27**; `202`; same role/access guards; re-queues only the failed videos (fresh `ProcessingJob` per video, prompt/params/adapter replayed from the stored request scope); `409 SEARCH_NOT_RETRYABLE` when no video failed. The link is swapped with a compare-and-swap on the current `SearchVideo.job_id`, so two concurrent restarts leave exactly one replacement job; the loser also answers `202` with the already-restarted search, and the superseded job is refused with `409 JOB_SUPERSEDED` by `POST /api/v1/jobs/{id}/retry`. |
-| `GET` | `/api/v1/searches/{search_id}/candidates` | `list_search_candidates` (`backend/app/api/searches.py:541-570`) — **implemented**; optional `review_state` / `verdict` / `limit` filters, combinable (`annotations` is joined at most once, so `review_state` + `verdict` together no longer errors). |
+| `GET` | `/api/v1/searches/{search_id}/candidates` | `list_search_candidates` (`backend/app/api/searches.py:611-648`) — **implemented, paging added 2026-12-08**; optional `review_state` / `verdict` / `limit` (1…1000, default 200) / `offset` (default 0) filters, combinable (`annotations` is joined at most once, so `review_state` + `verdict` together no longer errors); the offset is applied after the filters and the order ends with `Candidate.id`, which makes it total so a page boundary inside a tie can neither repeat nor skip a row. |
 
-**There is no `DELETE /datasets/{id}/members/{user_id}` and no `PUT /users/{user_id}/assignments`** — membership
-is currently add/list only. Those are future work, not present.
+**Membership revocation:** `DELETE /api/v1/datasets/{id}/members/{user_id}` (`remove_member`,
+`backend/app/api/datasets.py:188-227`) — **implemented 2026-12-08**; `204`; `require_roles(administrator,
+dataset_admin)` + `_require_access`; `404 MEMBER_NOT_FOUND` when the user is not a member; a `dataset_admin` may only
+revoke an annotator and may not revoke themselves (`403 FORBIDDEN`); the user's annotations are kept as the audit
+trail. **Still missing:** `PUT /users/{user_id}/assignments` — membership is add/list/revoke only.
 
 ### Project → dataset migration status
 
@@ -85,15 +88,15 @@ is currently add/list only. Those are future work, not present.
 | `GET /api/v1/jobs` (filtered list) | `GET /api/v1/datasets/{dataset_id}/searches` | **Implemented** (`list_searches`, searches.py:373). Filters `status` + `limit`/`offset` paging; returns `SearchOut[]` (counts, no per-video list). |
 | `POST /api/v1/jobs/{job_id}/cancel` (per job) | `POST /api/v1/datasets/{dataset_id}/searches/{search_id}/cancel` | **Implemented 2026-11-26** (`cancel_search`, searches.py:411). One call cancels every queued/running video of the search; the per-job route survives for legacy project work. Idempotent: a settled search is returned with `200` rather than an error. |
 | retry a failed job | `POST /api/v1/datasets/{dataset_id}/searches/{search_id}/retry` | **Implemented 2026-11-26, hardened 2026-11-27** (`retry_search`, searches.py:461). `202`; re-queues only the failed videos with a fresh job per video, replaying the stored prompt/params/adapter; `409 SEARCH_NOT_RETRYABLE` when no video failed. Concurrent restarts are compare-and-swap safe (one replacement per video, both callers get `202`) and a replaced job is refused with `409 JOB_SUPERSEDED` on `POST /jobs/{id}/retry`. |
-| `POST/GET /api/v1/projects/{project_id}/exports` | `POST/GET /api/v1/datasets/{dataset_id}/exports` (and optionally `.../searches/{search_id}/exports`) | **Exports mapping (currently missing).** The `dataset_exports` table is still **project-scoped** (`project_id FK projects.id CASCADE`, `backend/app/models.py:374-396`) despite its name. Target model scopes exports to `dataset_id` + optional `search_id` — the "dataset" column is the migration gap, matching `videos.dataset_id`. See §4 item 4. |
-| `GET/DELETE /api/v1/exports/{export_id}`, `GET /api/v1/exports/{export_id}/download` | unchanged paths, but re-scoped to dataset access control | Export detail/download stay id-based; their *authorization* must become dataset-scoped (`_require_access`) rather than project-scoped. |
+| `POST/GET /api/v1/projects/{project_id}/exports` | `POST/GET /api/v1/datasets/{dataset_id}/exports` | **Implemented 2026-12-08** (`create_dataset_export` `backend/app/api/exports.py:82-121`, `list_dataset_exports` `:124`). `dataset_exports` is now scoped to **either** a legacy project (`project_id`, nullable) **or** a dataset (`dataset_id`), with `ck_export_exactly_one_scope` (migration `0008`/`a7e3d1c5b9f2`). `POST` answers `202` and joins an already-pending export for the same `include_unreviewed` instead of starting a second one; the dataset export covers all searches of the dataset and carries each item's search prompt. `search_id` is still not a scope of its own. |
+| `GET/DELETE /api/v1/exports/{export_id}`, `GET /api/v1/exports/{export_id}/download` | unchanged paths, now authorized against the export's scope | Export detail/download stay id-based, and their authorization follows `project_id` or `dataset_id` (`enforce_job_access`-style checks in `backend/app/api/exports.py`), so a dataset export is reachable only through dataset access. |
 
 Assignment endpoints (target, replacing the old header-based identity — see §3):
 
 | Method | Endpoint | Notes |
 |---|---|---|
 | `POST` | `/api/v1/datasets/{dataset_id}/members` | **Implemented** — `add_member` (datasets.py:145); the grant mechanism (matches the v1.2 "assign users from the dataset or from the user" model). |
-| `DELETE` | `/api/v1/datasets/{dataset_id}/members/{user_id}` | **Not implemented** — future revoke endpoint (natural fit for `uq_dataset_membership`). |
+| `DELETE` | `/api/v1/datasets/{dataset_id}/members/{user_id}` | **Implemented 2026-12-08** — `remove_member` (datasets.py:188); revokes the membership and keeps the annotations (see §2). |
 | `PUT` | `/api/v1/users/{user_id}/assignments` | **Not implemented** — future bulk-replace of a user's dataset set. |
 
 ---
@@ -171,9 +174,10 @@ tables, columns and routes. The `/api/v1` vs `/api/v2` question is settled: the 
 ## 4. Current state & discrepancies noticed in this plan
 
 1. **"56 tests" is a Sprint-2 number.** [API_CONTRACTS.md](API_CONTRACTS.md) §9 says "56 tests at Sprint 2 close".
-   That figure was correct when written and is no longer: as of 2026-11-26 `backend/tests/` defines **154
-   `def test_` functions across 15 files**, and pytest reports **162 collected** (two of the functions are
-   parametrised and expand to 6 and 4 cases). All 162 pass on Windows. Quote the number pytest prints.
+   That figure was correct when written and is no longer: as of 2026-12-08 `backend/tests/` defines **225
+   `def test_` functions across 22 files**, and pytest collects **234** (three of the functions are parametrised
+   and expand to 6, 4 and 2 cases; one is skipped without `GEMINI_API_KEY`, so 233 run). Quote the number pytest
+   prints.
 2. **`/api/v1` was declared frozen — now resolved.** [API_CONTRACTS.md §8](API_CONTRACTS.md) used to say `/api/v1`
    is frozen and the new contract goes behind `/api/v2`. On 2026-11-20 the team decided to extend `/api/v1`
    additively instead (the new dataset/auth/search routes are new paths; no frozen endpoint changes), and
@@ -181,9 +185,11 @@ tables, columns and routes. The `/api/v1` vs `/api/v2` question is settled: the 
 3. **`dataset_assignments` → `dataset_memberships`.** The plan's target table name is wrong: the merged code uses
    `dataset_memberships` (`backend/app/models.py:503`) with no `assigned_by`/`assigned_at`; ownership is expressed
    by `datasets.created_by_id`. The `assigned_by`/`assigned_at` audit fields were dropped.
-4. **Exports are still project-scoped.** `dataset_exports` keeps `project_id FK projects.id` (`backend/app/models.py:374-396`);
-   no dataset/search scoping exists in code or in `backend/app/api/exports.py`. The target is `dataset_id` +
-   optional `search_id` — this is the one mapping row that was missing and is now documented in §2.
+4. **Exports are no longer project-only (resolved 2026-12-08).** `dataset_exports` keeps a nullable
+   `project_id FK projects.id` and gains `dataset_id`, with `ck_export_exactly_one_scope` enforcing exactly one of
+   the two (migration `0008`/`a7e3d1c5b9f2`); `POST/GET /datasets/{id}/exports` exist in
+   `backend/app/api/exports.py`. `search_id` is still not a scope of its own — a dataset export covers every search
+   of the dataset — so that part of the target model remains future work (PB-53).
 5. **"Datasets are name-only" is not yet true in code.** `Dataset.description` exists (`backend/app/models.py:493`)
    and `DatasetCreate` accepts it (`backend/app/schemas.py:336`). Design v1.2 §4.3 removes `description`, but the
    merged code has not dropped it. `use_case` never existed in code. Flag this when the schema is next revised.
@@ -191,18 +197,22 @@ tables, columns and routes. The `/api/v1` vs `/api/v2` question is settled: the 
    (`backend/app/models.py:521-581` plus `request_scope_json` at `:555`, migrations `e5b9c3d7a2f1`,
    `f1a4b8c2d6e9` and `b8d2e5a4c9f3`), with fan-out and read endpoints in `backend/app/api/searches.py` and
    worker synchronisation in `backend/app/services/pipeline.py`. Automated tests were added 2026-11-21,
-   extended 2026-11-24, 2026-11-25, 2026-11-26 and 2026-11-27 in `backend/tests/test_searches.py` (59 tests: fan-out,
+   extended 2026-11-24, 2026-11-25, 2026-11-26, 2026-11-27 and 2026-12-08 in `backend/tests/test_searches.py` (65
+   functions, 66 collected: fan-out,
    status aggregation, role + dataset scoping, dataset search listing, `Idempotency-Key`, job-lifecycle sync on
    cancel / reaper / retry / video delete, concurrent completion and concurrent restart, the job / `SearchVideo` /
    `Search` consistency tests with the `reconcile_search_state` sweep (including the re-checked observation and the
    stale terminal parent), the video-deletion atomicity + job cascade
    tests, the idempotency request-scope + search cancel/restart tests, and a preflight adapter failure that must
    not resurrect a canceled job), plus `backend/tests/test_review_filters.py`
-   (3 tests) for the `review_state` + `verdict` combination, and `backend/tests/test_storage_gc.py` (9 tests) for the
+   (3 tests) for the `review_state` + `verdict` combination, and `backend/tests/test_storage_gc.py` (13 tests) for the
    durable storage-cleanup queue. Not done yet: the "re-run searches on newly added
-   videos" behaviour from v1.2 and dataset-scoped exports. Dataset authorization on the shared legacy routes is
+   videos" behaviour from v1.2. Dataset-scoped exports landed 2026-12-08 (`POST/GET /datasets/{id}/exports`,
+   migration `a7e3d1c5b9f2`, `backend/tests/test_dataset_export.py`, 5 tests). Dataset authorization on the shared
+   legacy routes is
    covered by
-   `backend/tests/test_dataset_authz.py` (9 tests) — see §3.
+   `backend/tests/test_dataset_authz.py` (18 tests: the shared-route matrix, candidate thumbnails and membership
+   revocation) — see §3.
 7. **Deleting a video takes its job history with it.** `Video.jobs` now declares `passive_deletes=True`
    (`backend/app/models.py:220-227`), so the `ondelete="CASCADE"` in `processing_jobs.video_id` actually fires and a
    deleted video's jobs and candidates disappear. That is the DDL's original intent, and it is why

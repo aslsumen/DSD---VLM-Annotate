@@ -68,7 +68,7 @@ Status column: **I** implemented in the current repository · **P** partial · *
 |---|---|---|---|---|
 | DS-1 | Administrator or Dataset Administrator uploads **MP4** videos into a dataset; Annotators cannot upload | Must | CP/CM/CE | **P** (upload works through `POST /datasets/{id}/videos` and now requires `administrator`/`dataset_admin`; MP4-only still not enforced) |
 | DS-2 | Dataset = collection of videos, named after its use case; list of its videos | Must | CM/CE | **P** (`Dataset` entity + `GET /datasets/{id}/videos`; the name is free text and `use_case` was dropped in Design v1.2, so "named after its use case" is a convention, not a field) |
-| DS-3 | User selects a dataset as the target of a search | Must | CM | **I** (a search is created against `dataset_id`; dataset selection exists in the API, UI pending) |
+| DS-3 | User selects a dataset as the target of a search | Must | CM | **I** (a search is created against `dataset_id`; the SPA's new-search screen picks the dataset and runs the prompt over its ready videos) |
 | DS-4 | Accept videos **up to 5 minutes** | Must | CM | **I** (limit is higher) |
 | DS-5 | Accept videos **up to 30 minutes**; longer videos may be split | Should | CP/CM | **P** (limit configured; not validated on real 30-min footage) |
 
@@ -92,7 +92,7 @@ Status column: **I** implemented in the current repository · **P** partial · *
 
 | ID | Requirement | Priority | Source | Status |
 |---|---|---|---|---|
-| REV-1 | Candidate preview: thumbnail and playback at the candidate timestamps | Must | CP/CM | **P** (clips + source player; no thumbnail) |
+| REV-1 | Candidate preview: thumbnail and playback at the candidate timestamps | Must | CP/CM | **I** (playback is the clip + source player; a per-candidate thumbnail route `GET /api/v1/candidates/{id}/thumbnail` was added 2026-12-08 — the UI does not call it yet) |
 | REV-2 | Adjust start/end timestamps | Must | CM | **I** (corrected boundaries) |
 | REV-3 | Accept or reject each candidate | Must | CP/CM | **I** (as true/false positive; vocabulary alignment pending) |
 | REV-4 | Show reviewed/remaining counts | Should | T | **I** |
@@ -101,7 +101,7 @@ Status column: **I** implemented in the current repository · **P** partial · *
 
 | ID | Requirement | Priority | Source | Status |
 |---|---|---|---|---|
-| EXP-1 | Export accepted annotations of a dataset as **JSON** (dataset, video, prompt, start/end), based on the customer's OpenLABEL example; one action may have several intervals; only Admin/Dataset Admin | Must | CM/CE | **P** (project export ZIP contains `openlabel.json`, OpenLABEL 1.0.0, one action per candidate; the dataset-scoped export API `POST /api/exports` does not exist yet) |
+| EXP-1 | Export accepted annotations of a dataset as **JSON** (dataset, video, prompt, start/end), based on the customer's OpenLABEL example; one action may have several intervals; only Admin/Dataset Admin | Must | CM/CE | **I** (project export ZIP contains `openlabel.json`, OpenLABEL 1.0.0, one action per candidate; a dataset-scoped export exists since 2026-12-08 as `POST/GET /api/v1/datasets/{id}/exports` — it covers every search of the dataset and carries each item's search prompt; a per-search scope is still missing) |
 | EXP-2 | Optionally include rejected candidates as negatives | Could | T | **P** (include-unreviewed flag exists; semantics differ) |
 | EXP-3 | Automatic video summary and keyword tags for search/filter; may be included in export | Could (not MVP) | CM/CE | **N** |
 | EXP-4 | Review/edit summary and tags | Could (lowest) | CE-2 | **N** |
@@ -116,10 +116,10 @@ Status column: **I** implemented in the current repository · **P** partial · *
 
 | ID | Requirement | Priority | Source | Status |
 |---|---|---|---|---|
-| USR-1 | Personal account; **sign in with email** (no username, CE-2) | Must | CE/T | **P** (login/session API; UI pending) |
-| USR-2 | Two base roles with the permissions in §2; **roles are global** | Must | CM/CE | **I** (global `administrator`/`dataset_admin`/`annotator` enforced on the auth, dataset, search and — since 2026-11-25 — shared legacy video/job/candidate routes; UI pending) |
+| USR-1 | Personal account; **sign in with email** (no username, CE-2) | Must | CE/T | **I** (login/session API and the SPA's sign-in / invitation-acceptance / forgot-password screens; no mail transport, so an administrator hands the invitation link over manually) |
+| USR-2 | Two base roles with the permissions in §2; **roles are global** | Must | CM/CE | **I** (global `administrator`/`dataset_admin`/`annotator` enforced on the auth, dataset, search and — since 2026-11-25 — shared legacy video/job/candidate routes; the SPA hides actions by role but the server is the authority) |
 | USR-3 | Administrator assigns datasets to any user; users see only assigned datasets | Must | CM/CE | **P** (dataset memberships; annotators filtered) |
-| USR-4 | Dataset Administrator: almost all rights within own datasets; sees all annotators; assigns only within own datasets; **may invite users (CE-2)** | Should | CE-2 | **P** (create dataset + invite annotators; UI pending) |
+| USR-4 | Dataset Administrator: almost all rights within own datasets; sees all annotators; assigns only within own datasets; **may invite users (CE-2)** | Should | CE-2 | **P** (create dataset, membership add/remove and invitations exist in the API; the SPA has no members screen and no role-scoped assign UI) |
 | USR-5 | Administrator (and Dataset Admin) enters email + role; system sends a single-use invitation; person sets password; account created | Must | T/CE-2 | **P** (single-use 48 h token; no mail transport yet) |
 | USR-6 | Password reset by email | Should | T | **N** |
 | USR-7 | Deactivate a user | Should | T | **N** (field exists, no endpoint) |
@@ -134,7 +134,7 @@ Status column: **I** implemented in the current repository · **P** partial · *
 | NFR-4 | Accept HD 720p/1080p | Upload/process 1080p MP4 | Must | **P** (accepted; not enforced/tested) |
 | NFR-5 | Detection quality measured by KPIs defined before testing | KPI report on a labelled set | Must | **N** |
 | NFR-6 | Model replaceable without changing the workflow | Same search with two models | Should | **P** (adapter interface; `mock` and `videojev` adapters, Qwen2.5-VL stub; same search with two real models not tried) |
-| NFR-7 | Candidates from all videos of a dataset in one filterable list | Review ≥ 20 videos from one list | Could | **P** (project-wide list; no pagination) |
+| NFR-7 | Candidates from all videos of a dataset in one filterable list | Review ≥ 20 videos from one list | Could | **I** (one list across every video of a dataset, filterable by review state and verdict, paged with `limit`/`offset` since 2026-12-08; responses carry no total count yet) |
 | NFR-8 | Videos/annotations only on customer-approved infrastructure; external AI only with approval | Deployment review | Must | **P** (local storage; signed media links missing — R-18) |
 | NFR-9 | Failed search shows an error and can be restarted | Simulated model failure | Should | **I** |
 | NFR-10 | Installable by an outsider from the docs | Clean-machine install | Must | **P** (manual exists; no Docker) |
@@ -238,10 +238,10 @@ invitation.
 | Requirement group | Current code | Tests |
 |---|---|---|
 | DS-1/2/3, DS-4/5 | `backend/app/api/videos.py`, `projects.py`; `services/storage.py`, `media.py` | `test_api_videos.py`, smoke |
-| PR-1 | `models.Search`/`SearchVideo`, `api/searches.py` | `test_searches.py` (fan-out, status aggregation, idempotency request scope, cancel/restart) |
+| PR-1 | `models.Search`/`SearchVideo`, `api/searches.py` | `test_searches.py` (fan-out, status aggregation, idempotency request scope, cancel/restart, candidate paging) |
 | DET-2/3/4 | `services/pipeline.py`, `worker.py`, `models.ProcessingJob/Candidate` | `test_flow.py`, `test_worker.py` |
-| REV-1…4 | `api/candidates.py`, `frontend/src/pages/ReviewPage.tsx` | `test_flow.py`, UI E2E report |
-| EXP-1/2 | `services/pipeline.py` (ZIP export) — **needs rewrite to JSON** | `test_flow.py` |
+| REV-1…4 | `api/candidates.py` (incl. `GET /candidates/{id}/thumbnail`), `frontend/src/pages/ReviewPage.tsx` | `test_flow.py`, `test_dataset_authz.py` (thumbnail matrix), UI E2E report |
+| EXP-1/2 | `api/exports.py` (dataset-scoped) + `services/pipeline.py` (ZIP export) — the JSON export still comes from the project ZIP | `test_flow.py`, `test_dataset_export.py` |
 | USR-1…5 | `api/auth.py`, `security.py`, `deps.py`, `models.User/Invitation/UserSession` | `test_auth.py` |
 | DS-1/2/3 (access) | `api/datasets.py`, `app/access.py`, `models.Dataset/DatasetMembership` | `test_datasets.py`, `test_auth.py`, `test_dataset_authz.py` |
 | NFR-8 | generated storage keys, deletion, token | `test_storage.py` |

@@ -173,11 +173,11 @@ frontend/src/
 
 ## Contract limits
 
-- The API has no dataset export, dataset/search delete, or route to add videos to an existing search (DS-7). Create a new search to process the current set of ready videos.
-- The candidate endpoint returns at most 1,000 rows with no offset. Counts are labeled when a response reaches this limit. Dataset cards and history use the candidate and reviewed totals returned by the search list. History also uses its blended progress value.
+- The API has no dataset delete or route to add videos to an existing search (DS-7). Create a new search to process the current set of ready videos. Dataset-scoped export exists (`POST/GET /api/v1/datasets/{id}/exports`) and the export screen uses it.
+- The candidate endpoint pages with `limit` (1…1000, default 200) and `offset`; this client still asks for `?limit=1000` in one shot. Counts are labeled when a response reaches the limit. Dataset cards and history use the candidate and reviewed totals returned by the search list. History also uses its blended progress value.
 - Signed-in playback fetches source or clip bytes with the workspace bearer token and plays a temporary object URL. Review caches the two most recent media URLs. Switching away aborts an unfinished fetch. Eviction or leaving the review workspace releases cached URLs. Large protected files must buffer before playback. Signed, range-capable playback URLs would remove this limitation.
 - The backend accepts edits to saved annotations and does not lock a video to a reviewer across searches. The UI locks saved decisions and recognizes another reviewer in the loaded candidates. Concurrent decisions require server enforcement.
-- Membership grants are available through the dataset API. Membership removal, session refresh and password reset are pending on this base.
+- Membership grants and removal are available through the dataset API (`POST` and `DELETE /api/v1/datasets/{id}/members/{user_id}`); session refresh and password reset are still pending on this base. Candidate thumbnails are available at `GET /api/v1/candidates/{id}/thumbnail`, but `fetchMedia` allowlists media paths, so this client must learn the route before it can show them.
 
 ### Authenticated review regression tests
 

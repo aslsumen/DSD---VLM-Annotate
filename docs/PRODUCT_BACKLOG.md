@@ -20,8 +20,8 @@ not person-hours. Team velocity is unknown until Sprint 2 closes, so all sizing 
 | E8 Course delivery | Backlogs, burndown, decks, reports, acceptance | In progress |
 | E9 Optional | Multi-model, comparison UI, active learning, tracking | Deferred |
 | E10 Accounts and access | Users, **global roles**, invitations, sessions, sign-out, lockout | In progress — MVP Must (users, global roles, invitations, sessions, sign-out and lockout implemented in the API; UI and password reset/deactivation pending) |
-| E11 Dataset and search domain | Dataset entity, assignments, search = one prompt over all videos | In progress — MVP Must (datasets, memberships, searches, per-video fan-out and status aggregation implemented; UI pending) |
-| E12 JSON export (OpenLABEL) | Multi-interval JSON, reviewer provenance, optional negatives | `openlabel.json` in the project export ZIP; dataset-scoped export API not started — MVP Must |
+| E11 Dataset and search domain | Dataset entity, assignments, search = one prompt over all videos | In progress — MVP Must (datasets, memberships, searches, per-video fan-out and status aggregation implemented in the API; the SPA creates datasets, launches searches and reviews their candidates; per-search export scope and rerun-on-new-videos remain) |
+| E12 JSON export (OpenLABEL) | Multi-interval JSON, reviewer provenance, optional negatives | `openlabel.json` in the project export ZIP, plus a dataset-scoped export (`POST/GET /api/v1/datasets/{id}/exports`, 2026-12-08) with an SPA screen; reviewer provenance and optional negatives still partial — MVP Must |
 | E13 Detection engine | Windowed grounding, fusion, flags, clips, VideoJev-4B backend, optional Gemini verify | In progress — MVP Must (engine + `videojev` adapter integrated; real-model smoke and product-footage validation pending) |
 
 ## 2. Backlog items
@@ -77,7 +77,7 @@ not person-hours. Team velocity is unknown until Sprint 2 closes, so all sizing 
 | PB-47 | E10 | Password reset by email | S | 3 | Not started | 4 | USR-6 |
 | PB-48 | E10 | User deactivation | S | 2 | Not started | 4 | USR-7 |
 | PB-49 | E11 | Dataset entity replacing Project (name, use_case, created_by) | M | 5 | Done (API) 2026-11-19 | 3 | DS-1/DS-2; Design v1.2 drops `use_case`, so a dataset is named only |
-| PB-50 | E11 | Dataset assignments (user ↔ dataset) and scoped access checks | M | 5 | Done (API) 2026-11-19/25 | 3 | USR-3/USR-4; assignment is `POST /datasets/{id}/members` (a `DELETE` to revoke a membership does not exist yet) |
+| PB-50 | E11 | Dataset assignments (user ↔ dataset) and scoped access checks | M | 5 | Done (API) 2026-11-19/25 | 3 | USR-3/USR-4; assignment is `POST /datasets/{id}/members`, revocation is `DELETE /datasets/{id}/members/{user_id}` (2026-12-08) |
 | PB-51 | E11 | Search entity: one prompt over all videos, per-video fan-out, status aggregation | M | 8 | Done (API) 2026-11-20/26 | 3 | PR-1, DET-3; includes listing, cancel and restart, and idempotent creation (`request_scope_json`) |
 | PB-52 | E11 | Search history and prompt reuse | C | 3 | Partial (API) 2026-11-24 | 5 | PR-2; a search stores its prompt and the list endpoint returns history, but rerunning a search for newly uploaded videos is not implemented |
 | PB-53 | E12 | OpenLABEL-based JSON export with multiple intervals per action | M | 8 | `openlabel.json` in the project export ZIP (one OpenLABEL action per candidate, grouped by `action_id`); dataset export (all searches of a dataset) via `POST /api/v1/datasets/{id}/exports`, with the search prompt in each item | 4 | EXP-1; schema proposal due 2026-11-17 |
@@ -88,8 +88,8 @@ not person-hours. Team velocity is unknown until Sprint 2 closes, so all sizing 
 | PB-58 | E13 | VideoJev-4B self-hosted backend, low-VRAM profile | M | 13 | In progress | 3–4 | `videojev` adapter integrated 2026-11-16, 8 GB profile `rtx3070.yaml`; real-model smoke on the laptop pending |
 | PB-59 | E13 | Window planning, fusion, hysteresis, completeness flags | M | 8 | Done | 4 | In the engine (`video_grounding/`); SPEC targets checked on held-out long videos 2026-11-22 (PB-70): not met (driving) or not confirmed (cooking), see PB-71; Charades-STA is reference only |
 | PB-60 | E7 | Signed media URLs (fixes R-18) | S | 5 | Not started | 4 | NFR-8 |
-| PB-61 | E11 | Pagination envelopes for datasets/videos/candidates/users | S | 3 | Not started | 4 | NFR-7 |
-| PB-62 | E4 | Thumbnails in the candidate list | C | 2 | Not started | 5 | REV-1 |
+| PB-61 | E11 | Pagination envelopes for datasets/videos/candidates/users | S | 3 | Partial (API) 2026-12-08 | 4 | NFR-7; `limit`/`offset` now on the search list and both candidate listings, but responses are bare lists — no total/count envelope yet, and datasets/videos/users are unpaged |
+| PB-62 | E4 | Thumbnails in the candidate list | C | 2 | Done (API) 2026-12-08 | 5 | REV-1; `GET /api/v1/candidates/{id}/thumbnail` returns one JPEG per request (not stored); the frontend has no thumbnail helper yet |
 | PB-63 | E7 | Docker Compose packaging (API, workers, Postgres, Redis, MinIO, engine) | S | 8 | Not started | 4 | NFR-10 |
 | PB-64 | E11 | Enforce MP4-only and 720p/1080p validation; 5 min Must / 30 min Should | M | 3 | Not started | 3 | DS-4/DS-5, NFR-4 |
 | PB-65 | E13 | KPI measurement harness (recall, R@IoU, complete-clip, boundary adjustment) | M | 5 | In progress | 4 | NFR-5. Engine `eval` CLI covers recall/R@IoU/CCR (Charades-STA is reference only, in-domain for VideoJev; the main benchmark is the held-out long-video set, PB-70); reviewer boundary-adjustment KPI not built |
@@ -121,12 +121,15 @@ not person-hours. Team velocity is unknown until Sprint 2 closes, so all sizing 
 - **Scope pivot:** the customer's latest answers (CE-2) plus Requirements v1.1 make accounts, global roles,
   datasets, searches and OpenLABEL JSON **MVP Must**. The existing project/action slice is a technical
   prototype; PB-43…PB-66 are the real path to the MVP.
-- **Progress (2026-11-26):** PB-43, PB-44, PB-45, PB-49, PB-50 and PB-51 are done in the API (migrations
-  `d03f1c4ffd30` … `b8d2e5a4c9f3`), with RBAC enforced on the auth/dataset/search routes and on the shared legacy
-  video/job/candidate routes, and the suite green at 162 tests. Still open from that block: PB-46's 2 h inactivity
-  window (expiry is absolute `VLM_AUTH_SESSION_HOURS`, 12 h default), PB-52 (rerunning a search for newly uploaded
-  videos), the dataset-scoped export API for PB-53 (`openlabel.json` is in the project export ZIP), plus membership revocation, dataset-scoped exports (`dataset_exports` is
-  still project-scoped) and the frontend cutover.
+- **Progress (2026-12-08):** PB-43, PB-44, PB-45, PB-49, PB-50, PB-51, PB-53 and PB-62 are done in the API
+  (migrations `d03f1c4ffd30` … `a7e3d1c5b9f2`), with RBAC enforced on the auth/dataset/search routes and on the
+  shared legacy video/job/candidate routes, dataset-scoped exports, membership revocation, candidate paging and
+  candidate thumbnails, and the suite at 234 collected tests (233 run, one skipped without `GEMINI_API_KEY`).
+  Still open from that block: PB-46's 2 h inactivity window (expiry is absolute `VLM_AUTH_SESSION_HOURS`, 12 h
+  default), PB-52 (rerunning a search for newly uploaded videos), PB-61 (pagination envelopes — `limit`/`offset`
+  exists but responses carry no total), PB-48/PB-60, the data migration for pre-dataset project rows, and the SPA's
+  use of the newest endpoints (it is cut over to datasets/searches/review/exports but not yet to candidate paging,
+  thumbnails or membership revocation).
 - **Order of work:** authentication and dataset domain first (PB-43…PB-51), then JSON export and the Gemini
   detector (PB-53, PB-57), then the self-hosted engine and KPIs (PB-58…PB-65).
 - **Blocking external inputs:** privacy approval for Gemini (R-20), OpenLABEL example (R-25), 12 GB laptop

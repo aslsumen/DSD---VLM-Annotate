@@ -139,7 +139,7 @@ and evicts the least recently used entries.
 a search keeps the video's features (other searches use them). Deleting the whole features directory is always
 safe: it only costs speed.
 
-**Tests:** 179 backend (pytest; this count is current as of 2026-11-27 and on Windows all 179 pass; on macOS the Windows-path case `test_path_for_rejects_traversal[..\\escape.mp4]` fails, as it does on main), 21 UI (vitest), real-ffmpeg smoke 26/26; adapter tests use a fake engine (`backend/tests/test_videojev.py`), the engine has its own tests (`video_grounding/tests`). The real model ran through the API and worker on the RTX 3070 laptop on 2026-11-22: two videos, two prompts each, with video and project deletes clearing the feature cache (`video_grounding/docs/PERFORMANCE.md`).
+**Tests:** 234 backend (pytest; 233 passed and 1 skipped without `GEMINI_API_KEY`, this count is current as of 2026-12-08 and on Windows all of them pass; on macOS the Windows-path case `test_path_for_rejects_traversal[..\\escape.mp4]` fails, as it does on main), 9 vitest spec files (`npm test` in `frontend/` prints the authoritative count), real-ffmpeg smoke 26/26; adapter tests use a fake engine (`backend/tests/test_videojev.py`), the engine has its own tests (`video_grounding/tests`). The real model ran through the API and worker on the RTX 3070 laptop on 2026-11-22: two videos, two prompts each, with video and project deletes clearing the feature cache (`video_grounding/docs/PERFORMANCE.md`).
 
 ## 4. Gap and migration plan
 
@@ -149,7 +149,7 @@ safe: it only costs speed.
 | Redis + Celery | DB queue | Introduce Celery only if throughput/parallelism demands it; otherwise keep DB queue as a documented simplification (decide Sprint 3) |
 | Object storage | Local FS | Implement `StorageBackend` for S3/MinIO; signed URL issuance belongs to the API |
 | Users/roles/invitations | Bearer token | **Partly done (2026-11-19/25):** `users`, `user_sessions`, `invitations`, global roles and the RBAC guards exist; the shared legacy routes enforce the dataset boundary. Remaining: frontend sign-in screens, password reset and user deactivation (R-18 for signed media) |
-| Dataset/Search domain | Project/Action | **Partly done (2026-11-20/26):** `datasets`, `dataset_memberships`, `searches` and `search_videos` exist alongside the untouched `projects`/`action_definitions`/`processing_jobs`; videos carry a nullable `dataset_id`, candidates a nullable `search_id`. Remaining: the data migration for existing rows, dataset-scoped exports, and the frontend cutover |
+| Dataset/Search domain | Project/Action | **Mostly done (2026-11-20/26, frontend 2026-12-08):** `datasets`, `dataset_memberships`, `searches` and `search_videos` exist alongside the untouched `projects`/`action_definitions`/`processing_jobs`; videos carry a nullable `dataset_id`, candidates a nullable `search_id`. The SPA now creates datasets (name only), lists them, launches searches, reviews and exports by dataset. Remaining: the data migration for existing rows, a per-search export scope, and the SPA's use of the newest backend pieces (candidate paging, thumbnails, membership revocation — it still polls legacy `/jobs/{id}` for per-video progress) |
 | Detection engine | `videojev` adapter in the worker (in-process) | Separate engine service + Gemini backend only if GPU hosting must be split from the worker |
 | JSON export | ZIP/CSV | New async export job writing the schema in Design §9 |
 | Signed media URLs | Token or open | Time-limited signed URLs/cookies so `<video>` works (also fixes R-18) |
