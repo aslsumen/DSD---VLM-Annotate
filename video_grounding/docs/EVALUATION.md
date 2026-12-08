@@ -77,9 +77,9 @@ ROAD per action class (GT counts are small for the last three classes; 12 events
 
 Reading: turning left and right are the only ROAD classes with a large margin over chance. Stop and both lane changes have chance coverage of 82–90%, because their candidates fill most of the video, so near-100% coverage says little; right lane change is below chance. Overtake is +22 points on only 12 events, too few to judge. In cooking, chance coverage is about 21% and the lift is +70 points, the strongest evidence in this baseline that the model places candidates on the right part of the video.
 
-**Tuning set vs untouched set (ROAD).** The 7 tuning videos were used earlier for diagnosis; the other 13 were excluded from that diagnosis, but all 20 ROAD videos were already scored in the 2026-11-22 evaluation, so the 13 are not unseen data. The comparison tests whether the numbers on the diagnosed videos are better than on fresh ones.
+**Tuning set vs non-tuning set (ROAD).** The 7 tuning videos were used earlier for diagnosis; the other 13 were excluded from that diagnosis, but all 20 ROAD videos were already scored in the 2026-11-22 evaluation, so the 13 are not unseen data. The comparison tests whether the numbers on the diagnosed videos are better than on fresh ones.
 
-| Metric | Tuning 7 (96 GT) | Untouched 13 (142 GT) |
+| Metric | Tuning 7 (96 GT) | Non-tuning 13 (142 GT) |
 |---|---|---|
 | Coverage | 89.6% [83.7%, 95.7%] | 89.4% [84.5%, 93.9%] |
 | Chance coverage | 67.5% [61.9%, 75.1%] | 67.1% [62.4%, 71.9%] |
@@ -88,7 +88,7 @@ Reading: turning left and right are the only ROAD classes with a large margin ov
 | In-clip rate | 88.5% [82.5%, 95.8%] | 85.9% [79.0%, 92.1%] |
 | Event recall, IoU ≥ 0.3 | 43.8% [33.7%, 58.7%] | 50.0% [39.3%, 61.6%] |
 
-Coverage, chance, lift and review load agree within 0.5 point on both subsets, and the untouched set is not worse on IoU recall (50.0% vs 43.8%). With 7 and 13 videos, differences below roughly 10 points are inside the CIs.
+Coverage, chance, lift and review load agree within 0.5 point on both subsets, and the non-tuning set is not worse on IoU recall (50.0% vs 43.8%). With 7 and 13 videos, differences below roughly 10 points are inside the CIs.
 
 **Speed (batch compute, not product latency).** Seconds of scan + refine compute per prompt per minute of video, from each unit's `timings` (excludes model loading and export) divided by Σ prompts × video minutes:
 

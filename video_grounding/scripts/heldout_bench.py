@@ -6,7 +6,7 @@ data; overlap with either set is unverified). Every video is run on its own (no 
   select DIR YC_JSON ROAD_DIR   # build DIR/heldout_{youcook2,road}.json from the annotation files
   prep SEL_DIR OUT              # download + normalise videos into OUT/{yc,road}/<video>/
   score OUT [RUN] [--selection SEL_DIR] [--only IDS_FILE]  # KPIs with 95% CIs for a complete selection;
-                                # --only: score just the video ids listed (one per line), e.g. a tuning/untouched split
+                                # --only: score just the video ids listed (one per line), e.g. a tuning/non-tuning split
 
 Cooking: validation-split videos in the pinned HF mirror, shuffled with SEED and taken until about TARGET
 events; prompts are that video's steps plus 3 steps from other recipes (absent prompts). Driving: every ROAD
