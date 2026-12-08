@@ -95,7 +95,12 @@ At start-up the app verifies the session or anonymously checks access to `GET /a
 - **First administrator**: created with `POST /auth/bootstrap` and
   `VLM_BOOTSTRAP_TOKEN` (see the installation manual); there is no UI for it.
 - **Roles**: Administrators and Dataset Administrators see Export and Users,
-  create datasets, upload and launch searches. Annotators only review.
+  create datasets, upload, manage members and launch searches. Annotators only review.
+- **Dataset members** (dataset page): `GET`/`POST /datasets/{id}/members`.
+  Administrators get account suggestions from `GET /auth/users`; Dataset
+  Administrators type the email and can add Annotators only. An unknown email
+  offers an invitation. Accepting an invitation creates the account but grants no
+  dataset: add the person afterwards. Removing a member has no API route yet.
 
 ## Native dataset and search routes
 
@@ -105,7 +110,7 @@ Dataset Administrators and Annotators see their memberships. The server checks e
 | Screen | Requests and behavior |
 | --- | --- |
 | `#/` | List and create datasets. Cards summarize videos, searches and returned review decisions. |
-| `#/workspace/datasets/:id` | Read the dataset, list/upload videos, delete a video, and read paginated search history. Deleting a video also removes its associated reviews. |
+| `#/workspace/datasets/:id` | Read the dataset, list/upload videos, delete a video, and read paginated search history. Deleting a video also removes its associated reviews. Managers also see **Members**: list, add an existing account by email, or invite a new one. |
 | `#/workspace/datasets/:id/searches/new` | Submit one prompt and optional title to `POST /datasets/{id}/searches`. A retry after a lost response uses the same body and idempotency key. |
 | `#/workspace/datasets/:id/searches/:searchId` | Poll `GET /searches/{id}` after each previous load settles. The parent supplies the state and counts. Its linked jobs supply model, progress and errors. Managers can cancel active work and retry failed jobs. Canceled jobs are terminal on this backend. |
 | `#/workspace/datasets/:id/searches/:searchId/review` | Read candidates from the selected search and save decisions through `PUT /candidates/{id}/annotation`. |
@@ -119,6 +124,11 @@ Legacy project links and pre-cutover dataset/search bookmarks open the dataset l
 - One list with the candidates of every video of the search, filtered by status
   (All, Unreviewed, Accepted, Rejected) with counts, the number of videos, and a
   sort by confidence or time. There is no filter by video (NFR-7).
+- Each row shows a **thumbnail** (REV-1): the frame at the middle of the model
+  proposal, decoded in the browser from the protected preview clip. Only rows near
+  the screen are read, two at a time. A row keeps its time placeholder when the
+  clip was not generated or cannot be decoded. Corrected bounds change the time
+  label, not the picture.
 - The **full video** plays from the selected candidate's start; the reviewer can
   move before and after it (REV-1). **Proposal preview** plays the stored interval shown above the
   player. The bounds editor identifies the original model interval and the annotation to save.
@@ -147,7 +157,8 @@ Shortcuts are disabled while typing in a field.
 | `npm run dev` | Vite dev server on port 5173 with the `/api` proxy |
 | `npm run build` | `tsc --noEmit` (strict type check), then `vite build` → `dist/` |
 | `npm run preview` | Serve the built app on port 4173 with the same `/api` proxy |
-| `npm run test` | `vitest run` — formatting, routing and search/review logic |
+| `npm run test` | `vitest run` — formatting, routing, search/review, members, thumbnails and candidate paging |
+| `npm run test:browser` | Build, then the end-to-end suites against a real API with the mock model |
 
 ## Project layout
 
@@ -161,11 +172,16 @@ frontend/src/
     api.ts                typed fetch/XHR client, ApiError, session token
     session.tsx           sign-in state (signed in / development / signed out)
     search.ts             job progress and review helpers
+    members.ts            invitation and membership rules
+    thumbnails.ts         preview-clip frame extraction, queue and cache
     router.ts             hash routes
     format.ts, hooks.ts   formatting, data loading and stored preferences
   components/
     ui.tsx                icons, frames, chips, notices, dialog, toast
     Shell.tsx             sidebar layout, theme toggle, sign out
+    MembersPanel.tsx      dataset members on the dataset page
+    InviteDialog.tsx      invitation form, shared with the Users page
+    CandidateThumbnail.tsx  lazy picture of a review list row
   pages/
     AuthPages.tsx  DatasetsPage.tsx  DatasetPage.tsx  NewSearchPage.tsx
     SearchPage.tsx  ReviewPage.tsx  ExportPage.tsx  UsersPage.tsx
@@ -174,10 +190,11 @@ frontend/src/
 ## Contract limits
 
 - The API has no dataset delete or route to add videos to an existing search (DS-7). Create a new search to process the current set of ready videos. Dataset-scoped export exists (`POST/GET /api/v1/datasets/{id}/exports`) and the export screen uses it.
-- The candidate endpoint pages with `limit` (1…1000, default 200) and `offset`; this client still asks for `?limit=1000` in one shot. Counts are labeled when a response reaches the limit. Dataset cards and history use the candidate and reviewed totals returned by the search list. History also uses its blended progress value.
+- The candidate endpoint pages with `limit` (1…1000, default 200) and `offset`; this client does not use `offset` yet. When the first response is full, the client also reads each review status, reaching up to 1,000 unreviewed, accepted and rejected candidates. Past that, the review screen shows how many are loaded and **Load more** brings in the next unreviewed ones as earlier ones are decided. More than 1,000 accepted (or rejected) candidates in one search cannot all be listed until this client uses `offset`. Dataset cards and history use the candidate and reviewed totals returned by the search list. History also uses its blended progress value.
 - Signed-in playback fetches source or clip bytes with the workspace bearer token and plays a temporary object URL. Review caches the two most recent media URLs. Switching away aborts an unfinished fetch. Eviction or leaving the review workspace releases cached URLs. Large protected files must buffer before playback. Signed, range-capable playback URLs would remove this limitation.
 - The backend accepts edits to saved annotations and does not lock a video to a reviewer across searches. The UI locks saved decisions and recognizes another reviewer in the loaded candidates. Concurrent decisions require server enforcement.
-- Membership grants and removal are available through the dataset API (`POST` and `DELETE /api/v1/datasets/{id}/members/{user_id}`); session refresh and password reset are still pending on this base. Candidate thumbnails are available at `GET /api/v1/candidates/{id}/thumbnail`, but `fetchMedia` allowlists media paths, so this client must learn the route before it can show them.
+- Thumbnails download each visible preview clip. `GET /api/v1/candidates/{id}/thumbnail` returns a lighter image, but this client does not call it yet.
+- Membership can be removed through the API but not from the UI, and pending invitations cannot be listed. Session refresh and password reset are pending on this base.
 
 ### Authenticated review regression tests
 
@@ -192,6 +209,9 @@ npx playwright install chromium webkit
 npm run test:browser
 ENGINE=webkit npm run test:browser
 ```
+
+`node qa/integration.cjs --dataset-ui` runs only the members, invitation,
+thumbnail and large-queue checks (after `npm run build`).
 
 On Windows use `.venv/Scripts/python.exe` for the installation step. The runner
 also accepts an absolute `VLM_PYTHON` path. Set `CHROME_CHANNEL=chrome` to run

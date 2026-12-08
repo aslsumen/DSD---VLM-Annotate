@@ -1,5 +1,27 @@
 # Release Notes
 
+## Unreleased — Beta: dataset members, candidate thumbnails, large queues (2026-12-07)
+
+### Added
+
+- **Members** section on the dataset page: list, add by email, invite (USR-3, USR-4, USR-5). The invitation
+  link is delivered by hand; there is no mail transport.
+- **Candidate thumbnails** in the review list, with a time placeholder as fallback (REV-1, QA-002).
+
+### Changed
+
+- Searches with more than 1,000 candidates are read per review status, with a **Load more** action. If one of
+  those requests fails, the first 1,000 stay available and the screen offers **Retry**.
+- The Users page points to the dataset page for membership.
+
+### Known limitations
+
+- Memberships can be removed through the API, not from the dataset page.
+- Password reset and session refresh are not integrated: their API is not on `main`.
+- Thumbnails download preview clips; the image route is not used yet.
+- More than 1,000 accepted or rejected candidates in one search cannot all be listed (`offset` is not used yet).
+- Preview playback includes context around the candidate interval (REV-1 partial).
+
 ## Unreleased — `feat/datasets-searches` (2026-11-26)
 
 Development snapshot; not a course release. The dataset/search domain and session authentication are implemented
@@ -43,11 +65,11 @@ dataset-scoped exports (2026-12-08); candidate paging, thumbnails and membership
   export exists since 2026-12-08 (`POST/GET /api/v1/datasets/{id}/exports`, covering every search of a dataset) and
   the SPA has an export screen for it; there is no per-search export scope.
 - A dataset membership can now be revoked (`DELETE /api/v1/datasets/{id}/members/{user_id}`, 2026-12-08); the
-  `PATCH` route in the target contract still does not exist, and the SPA has no members screen at all (membership
-  is managed through the API).
+  `PATCH` route in the target contract still does not exist, and the dataset page adds members but cannot remove them
+  yet.
 - Candidate listings accept `limit`/`offset` and there is a per-candidate thumbnail route
-  (`GET /api/v1/candidates/{id}/thumbnail`); the SPA still requests `?limit=1000` in one go and shows no
-  thumbnails (its `fetchMedia` allowlist would also reject the thumbnail path today).
+  (`GET /api/v1/candidates/{id}/thumbnail`); the SPA does not use `offset` yet, and its thumbnails come from
+  preview clips (its `fetchMedia` allowlist would reject the thumbnail path today).
 - Rerunning an existing search for newly uploaded videos is not implemented.
 - Password reset and user deactivation are not implemented.
 - Protected media playback still needs signed URLs (R-18): a browser `<video>` element cannot send a bearer token.

@@ -44,6 +44,7 @@ video_grounding/.venv/
 # ---- Internal planning material (not part of the deliverable) ----
 VLM_Annotate_Weekly_Prompts_UPDATED/
 VLM_Annotate_12_Week_Prompt_Roadmap_UPDATED.md
+VLM_Annotate_Beta_Work_Distribution_and_Action_Plan_*.pdf
 
 # ---- Agent/editor scratch ----
 .audit-tmp/

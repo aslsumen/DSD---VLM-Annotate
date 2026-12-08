@@ -1185,6 +1185,46 @@ The four manual Safari passes and non-blocking filter reset apply to
   `models/` directory. Real VideoJev inference remains **not confirmed** in this
   environment; live Gemini verification is confirmed above.
 
+## 2026-12-07 — Dataset members, candidate thumbnails and large review queues
+
+**Goal:** Beta frontend items for dataset and account screens (QA-002, USR-3, queues past the API limit).
+
+**Changed:** `frontend/src` (`MembersPanel`, `InviteDialog`, `CandidateThumbnail`, `lib/members.ts`,
+`lib/thumbnails.ts`, `api.searchCandidates`, review/search/dataset/users pages), `frontend/qa/dataset-ui.cjs`.
+No backend change. Review conflict rules are untouched.
+
+**Decisions:**
+- Thumbnails are decoded in the browser from preview clips because no frame route exists. One cache per review
+  screen, so pictures are dropped with the session.
+- The picture shows the model proposal, which the clip always contains; corrected bounds stay in the label.
+- The 1,000-row limit is worked around with the existing status filters instead of waiting for an `offset`.
+
+**Open items / blockers:**
+- Membership removal: no `DELETE` route.
+- Password reset / session refresh: `feat/auth-refresh-reset` is not merged; no UI built against it.
+- Invitation delivery (manual link) and expected queue size need Product confirmation.
+- Retail Safari / mobile checks of thumbnails not run.
+
+**Results:** 161 frontend unit tests and the build pass; Chromium and WebKit browser suites pass except REV-3
+and the Chromium scale step, which fail identically on `main`. Firefox did not start locally.
+[Evidence](evidence/beta-dataset-ui-20261207.txt)
+
+## 2026-12-08 — PR #79 review changes
+
+**Changed:**
+- A decision saved on the review screen now overrides loaded rows only until a load that started after it, so
+  **Load more** shows the server state (including a decision cleared elsewhere).
+- A server or network failure of a supplemental candidate request keeps the rows already read and offers
+  **Retry**; access errors still fail the load. A response body cut off mid-download is reported as a network
+  error, and an interrupted error response keeps its HTTP status.
+- The invitation's "add this person" step is shown only for roles that need a dataset membership.
+- REV-1 is marked partial: preview playback extends beyond the candidate interval (existing behaviour).
+
+**Limitation:** a refresh that fails partially lists only the rows it received until **Retry** succeeds.
+
+**Results:** 176 frontend unit tests and the build pass. Chromium and WebKit browser suites pass except REV-3
+(#68). The stale verdict and the invitation step were first reproduced on the previous code. [Evidence](evidence/beta-dataset-ui-20261208.txt)
+
 ## 2026-12-08 — Gemini code-review fixes and controlled batching evaluation
 
 - **Exhaustive Gemini selection.** `GeminiAdapter` no longer applies

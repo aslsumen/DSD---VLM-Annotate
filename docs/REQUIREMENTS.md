@@ -92,7 +92,7 @@ Status column: **I** implemented in the current repository · **P** partial · *
 
 | ID | Requirement | Priority | Source | Status |
 |---|---|---|---|---|
-| REV-1 | Candidate preview: thumbnail and playback at the candidate timestamps | Must | CP/CM | **I** (playback is the clip + source player; a per-candidate thumbnail route `GET /api/v1/candidates/{id}/thumbnail` was added 2026-12-08 — the UI does not call it yet) |
+| REV-1 | Candidate preview: thumbnail and playback at the candidate timestamps | Must | CP/CM | **P** (thumbnail decoded from the preview clip, the server thumbnail route added 2026-12-08 is not used yet, clips + source player; playback is not limited to the candidate interval: the preview clip adds context around it) |
 | REV-2 | Adjust start/end timestamps | Must | CM | **I** (corrected boundaries) |
 | REV-3 | Accept or reject each candidate | Must | CP/CM | **I** (as true/false positive; vocabulary alignment pending) |
 | REV-4 | Show reviewed/remaining counts | Should | T | **I** |
@@ -118,9 +118,9 @@ Status column: **I** implemented in the current repository · **P** partial · *
 |---|---|---|---|---|
 | USR-1 | Personal account; **sign in with email** (no username, CE-2) | Must | CE/T | **I** (login/session API and the SPA's sign-in / invitation-acceptance / forgot-password screens; no mail transport, so an administrator hands the invitation link over manually) |
 | USR-2 | Two base roles with the permissions in §2; **roles are global** | Must | CM/CE | **I** (global `administrator`/`dataset_admin`/`annotator` enforced on the auth, dataset, search and — since 2026-11-25 — shared legacy video/job/candidate routes; the SPA hides actions by role but the server is the authority) |
-| USR-3 | Administrator assigns datasets to any user; users see only assigned datasets | Must | CM/CE | **P** (dataset memberships; annotators filtered) |
-| USR-4 | Dataset Administrator: almost all rights within own datasets; sees all annotators; assigns only within own datasets; **may invite users (CE-2)** | Should | CE-2 | **P** (create dataset, membership add/remove and invitations exist in the API; the SPA has no members screen and no role-scoped assign UI) |
-| USR-5 | Administrator (and Dataset Admin) enters email + role; system sends a single-use invitation; person sets password; account created | Must | T/CE-2 | **P** (single-use 48 h token; no mail transport yet) |
+| USR-3 | Administrator assigns datasets to any user; users see only assigned datasets | Must | CM/CE | **P** (assign from the dataset page; annotators filtered; removal in the API only) |
+| USR-4 | Dataset Administrator: almost all rights within own datasets; sees all annotators; assigns only within own datasets; **may invite users (CE-2)** | Should | CE-2 | **P** (create dataset, invite and add annotators in the UI; removal in the API only) |
+| USR-5 | Administrator (and Dataset Admin) enters email + role; system sends a single-use invitation; person sets password; account created | Must | T/CE-2 | **P** (single-use 48 h token, invite and accept in the UI; no mail transport yet) |
 | USR-6 | Password reset by email | Should | T | **N** |
 | USR-7 | Deactivate a user | Should | T | **N** (field exists, no endpoint) |
 

@@ -234,8 +234,9 @@ See [MODEL_EVALUATION.md](docs/MODEL_EVALUATION.md).
 Accounts, global roles, invitations, sessions, datasets, memberships (including revocation), searches (fan-out,
 aggregated status, history, cancel and restart, idempotent creation), dataset-scoped exports, candidate paging and
 thumbnails, and dataset authorization on the shared legacy routes are implemented in the backend and covered by the
-suite (234 tests as of 2026-12-08). The frontend is cut over to datasets, searches, review and dataset exports; it
-does not yet use candidate paging, the thumbnail route or membership revocation. The project export ZIP contains
+suite (234 tests as of 2026-12-08). The frontend is cut over to datasets, searches, review and dataset exports, adds
+dataset members and shows thumbnails decoded from preview clips; it does not yet use candidate `offset` paging, the
+thumbnail route or membership revocation. The project export ZIP contains
 `openlabel.json` (OpenLABEL 1.0.0, see
 [docs/DATASET_FORMAT.md](docs/DATASET_FORMAT.md)). Rerunning a search for newly
 uploaded videos, signed media URLs (R-18) and the remaining account self-service (password reset, user

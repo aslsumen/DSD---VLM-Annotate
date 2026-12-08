@@ -174,6 +174,32 @@ export function canManage(role: UserRole): boolean {
   return role === "administrator" || role === "dataset_admin";
 }
 
+/** A decision saved on this screen, and when, on the same clock as the loads. */
+export interface SavedReview {
+  candidate: Candidate;
+  at: number;
+}
+
+/**
+ * Loaded rows with the decisions saved since that load started. A later load
+ * reflects the server, including changes made elsewhere, so it wins.
+ */
+export function withSavedReviews(
+  loaded: Candidate[],
+  saved: Record<number, SavedReview>,
+  loadStartedAt: number,
+): Candidate[] {
+  return loaded.map((candidate) => {
+    const review = saved[candidate.id];
+    return review && review.at > loadStartedAt ? review.candidate : candidate;
+  });
+}
+
+/** Candidates the server holds for a search but did not return (API page limit). */
+export function hiddenCandidates(search: { candidates_total: number }, loaded: unknown[]): number {
+  return Math.max(0, search.candidates_total - loaded.length);
+}
+
 export const ROLE_LABEL: Record<UserRole, string> = {
   administrator: "Administrator",
   dataset_admin: "Dataset Administrator",
