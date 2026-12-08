@@ -15,6 +15,7 @@ Key invariants (see docs/DATABASE_SCHEMA.md):
 from __future__ import annotations
 
 import enum
+import json
 from datetime import UTC, datetime
 from typing import Any
 
@@ -266,6 +267,10 @@ class ProcessingJob(Base):
     adapter_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     adapter_version: Mapped[str | None] = mapped_column(String(50), nullable=True)
     params_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    # Internal execution trace: provider/adapter/worker boundary counts and token usage.
+    diagnostics_json: Mapped[str] = mapped_column(
+        Text, nullable=False, default="{}", server_default="{}"
+    )
 
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
@@ -280,6 +285,14 @@ class ProcessingJob(Base):
     candidates: Mapped[list[Candidate]] = relationship(
         back_populates="job", cascade="all, delete-orphan", passive_deletes=True
     )
+
+    @property
+    def diagnostics(self) -> dict[str, Any]:
+        try:
+            value = json.loads(self.diagnostics_json or "{}")
+        except (TypeError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
 
 
 class Candidate(Base):

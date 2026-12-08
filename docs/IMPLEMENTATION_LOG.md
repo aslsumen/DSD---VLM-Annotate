@@ -1184,3 +1184,29 @@ The four manual Safari passes and non-blocking filter reset apply to
   footage or keys are committed; the failed download stayed under the ignored
   `models/` directory. Real VideoJev inference remains **not confirmed** in this
   environment; live Gemini verification is confirmed above.
+
+## 2026-12-08 — Gemini code-review fixes and controlled batching evaluation
+
+- **Exhaustive Gemini selection.** `GeminiAdapter` no longer applies
+  `request.max_candidates` after validation. All validated intervals reach the worker; the
+  worker sorts exhaustive proposals by `(-score, start_seconds)` and only the non-exhaustive
+  path uses the candidate cap. Tests cover 0, 12 and 13 valid events, including a 13th event
+  at t=24 s with confidence 0.99 that must rank first after the worker's score sort.
+- **Boundary telemetry.** Candidate jobs persist an internal `diagnostics_json` object and
+  expose an optional `diagnostics` field on `GET /api/v1/jobs/{id}`. It records
+  `provider_raw_count`, `adapter_validated_count`, `worker_ranked_count`, adapter batches,
+  provider requests and token usage, and is also emitted as the structured
+  `candidate_proposal_diagnostics` INFO log. The field is additive; the reviewer-facing
+  candidate contract is unchanged.
+- **Prompt fidelity.** The prompt-refinement system prompt now forbids adding actors, objects,
+  body parts, mechanisms, completion states or other unstated details in `refined_prompt`;
+  optional details must go in `suggestions`. The UI still requires explicit Apply before a
+  search, and plain prompts remain fully usable.
+- **Controlled evaluation.** `scripts/evaluate_gemini_grounding.py` generates the 54 s
+  synthetic video in the system temporary directory, then compares single-batch and 12 s
+  windowed batching. Result with the available Flash-Lite model (3.6 Flash was returning
+  503/504 during the run): single-batch adapter recall 53.8% (7/13), 1 false positive,
+  8.4 s, 59,396 tokens; windowed 46.2% (6/13), 0 false positives, 38.9 s, 60,320 tokens.
+  Both had 100% adapter retention and zero duplicates. **Recommendation: keep single-batch
+  as the Beta default; windowed batching needs real-footage validation before enabling.**
+  Evidence: `docs/evidence/gemini-controlled-eval-2026-12-08.md`.

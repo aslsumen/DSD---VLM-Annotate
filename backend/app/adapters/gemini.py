@@ -94,6 +94,7 @@ class GeminiAdapter:
         frames_per_request: int = 600,
         max_frames: int = 3600,
         max_request_bytes: int = 12 * 1024 * 1024,
+        window_seconds: float | None = None,
         client_factory: Callable[[], Any] | None = None,
         frame_extractor: Callable[[Path, float, float, int, int], list[tuple[float, bytes]]] | None = None,
     ) -> None:
@@ -105,6 +106,7 @@ class GeminiAdapter:
         self.frames_per_request = max(1, frames_per_request)
         self.max_frames = max(1, max_frames)
         self.max_request_bytes = max(1, max_request_bytes)
+        self.window_seconds = None if window_seconds is None else max(0.1, window_seconds)
         self._client_factory = client_factory
         self._frame_extractor = frame_extractor
         self.version = f"gemini-{model}"
@@ -112,6 +114,9 @@ class GeminiAdapter:
         self.last_usage: dict[str, int] = {}
         self.last_requests = 0
         self._effective_fps = self.frame_fps
+        self.last_diagnostics: dict[str, Any] = {}
+        self.last_provider_events: list[dict[str, Any]] = []
+        self.last_validated_intervals: list[ProposedInterval] = []
 
     def is_available(self) -> bool:
         if not self._api_key:
@@ -194,14 +199,19 @@ class GeminiAdapter:
         )
 
     def _batches(self, frames: list[tuple[float, bytes]]) -> list[list[tuple[float, bytes]]]:
-        """Bound both frame count and inline payload size per request."""
+        """Bound frame count, inline payload size and optional time windows."""
         batches: list[list[tuple[float, bytes]]] = []
         current: list[tuple[float, bytes]] = []
         size = 0
         for frame in frames:
             frame_size = len(frame[1])
             if current and (
-                len(current) >= self.frames_per_request or size + frame_size > self.max_request_bytes
+                len(current) >= self.frames_per_request
+                or size + frame_size > self.max_request_bytes
+                or (
+                    self.window_seconds is not None
+                    and frame[0] - current[0][0] >= self.window_seconds
+                )
             ):
                 batches.append(current)
                 current, size = [], 0
@@ -244,17 +254,29 @@ class GeminiAdapter:
         client = self._client()
         self.last_usage = {}
         self.last_requests = 0
+        self.last_diagnostics = {
+            "provider_raw_count": 0,
+            "adapter_validated_count": 0,
+            "worker_ranked_count": 0,
+            "adapter_batches": 0,
+            "provider_requests": 0,
+        }
+        self.last_provider_events = []
+        self.last_validated_intervals = []
         try:
             frames = self._frames(request)
             if not frames:
                 raise InvalidProposal("Gemini adapter could not extract any video frame.")
             events: list[dict[str, Any]] = []
+            batches = self._batches(frames)
+            self.last_diagnostics["adapter_batches"] = len(batches)
             processed = 0
-            for batch in self._batches(frames):
+            for batch in batches:
                 if request.progress:
                     request.progress(min(0.9, processed / max(len(frames), 1)))
                 parsed, usage = self._generate_batch(client, genai_types, batch, request.action_text)
                 events.extend(parsed)
+                self.last_diagnostics["provider_raw_count"] += len(parsed)
                 self.last_requests += 1
                 for key, value in usage.items():
                     self.last_usage[key] = self.last_usage.get(key, 0) + value
@@ -295,5 +317,15 @@ class GeminiAdapter:
                 )
             )
         intervals.sort(key=lambda item: (item.start_seconds, item.end_seconds))
-        # Exhaustive adapters may return every event, but a runaway list is not useful.
-        return intervals[: max(1, request.max_candidates)]
+        self.last_provider_events = events
+        self.last_validated_intervals = intervals
+        self.last_diagnostics.update(
+            {
+                "adapter_validated_count": len(intervals),
+                "provider_requests": self.last_requests,
+                "token_usage": dict(self.last_usage),
+            }
+        )
+        # Exhaustive by contract: every validated interval goes to the worker.
+        # Ranking (by confidence) and any cap belong to the worker/non-exhaustive path.
+        return intervals

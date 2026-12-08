@@ -16,6 +16,7 @@ Machine-produced logs support the automated results below. The manual Safari res
 | [Retail browsers](retail-browsers-20261203.txt) | Edge Playwright channel, Firefox geckodriver and SafariDriver | Retail browser integration and initial WebDriver availability |
 | [Native WebDriver](native-webdriver-20261203.txt) | Firefox geckodriver and SafariDriver diagnostics | Firefox manager/reviewer workflows and Safari session-creation timeout before app navigation |
 | [Firefox regressions](firefox-regressions-20261203.txt) | Installed Firefox 161.0.1 via geckodriver | Search cancel/retry and idempotency, cross-tab recovery, transient failure and media cleanup |
+| [Gemini controlled eval](gemini-controlled-eval-2026-12-08.md) | `scripts/evaluate_gemini_grounding.py` | Single-batch vs 12 s windowed batching on a synthetic 54 s video: recall, retention, false positives, boundary error, latency and token use; recommendation to keep single-batch for Beta |
 
 The 3 December 2026 [manual Safari result](../QA_FRONTEND_DATASET_SEARCH_BETA.md#manual-safari-acceptance--3-december-2026) covers 20 videos, four searches, 117 candidates overall and a combined list of 69 candidates. It records tester observations separately from SafariDriver diagnostics.
 
