@@ -113,12 +113,12 @@ def test_review_load_is_union_over_all_prompts(tmp_path):
 
 
 def test_review_load_multi_video_unit(tmp_path):
-    # videos a [0,60) and b [60,100); an event starting in a is clipped at 60, charged to a
+    # videos a [0,60) and b [60,100); an event crossing 60 is split, each piece charged to its own video
     rows = _rows(tmp_path, [("q", 10, 20)], [("q", 50, 80), ("q", 70, 90)],
                  offsets={"a": 0.0, "b": 60.0})
     ra, rb = rows
-    assert (ra["cand_sec"], ra["denom_sec"], rb["cand_sec"], rb["denom_sec"]) == (10.0, 60.0, 20.0, 40.0)
-    assert _bench()._kpis(rows)["review_load"] == 0.3
+    assert (ra["cand_sec"], ra["denom_sec"], rb["cand_sec"], rb["denom_sec"]) == (10.0, 60.0, 30.0, 40.0)
+    assert _bench()._kpis(rows)["review_load"] == 0.4
 
 
 def test_chance_is_zero_without_candidates_and_one_for_full_cover(tmp_path):
@@ -161,6 +161,29 @@ def test_chance_multi_video_unit_shifts_inside_own_video(tmp_path):
     # videos a [0,60) and b [60,100); 10 s candidate in b, 2 s GT in b: window 10 s of b's 40 s -> 0.25
     ra, rb = _rows(tmp_path, [("q", 70, 72, "b")], [("q", 60, 70)], offsets={"a": 0.0, "b": 60.0})
     assert ra["chance_covered"] == 0.0 and rb["chance_covered"] == pytest.approx(0.25, abs=1e-4)
+
+
+def test_cross_video_candidate_is_split_consistently(tmp_path):
+    # a [0,60), b [60,100); candidate 50-80, GT 62-66 in b: 10 s in a + 20 s in b
+    rows = _rows(tmp_path, [("q", 62, 66, "b")], [("q", 50, 80)], offsets={"a": 0.0, "b": 60.0})
+    k = _bench()._kpis(rows)
+    assert k["coverage"] == 1.0
+    assert k["coverage_chance"] == pytest.approx(0.5, abs=1e-4)
+    assert k["coverage_lift"] == pytest.approx(0.5, abs=1e-4)
+    assert k["review_load"] == pytest.approx(0.3)
+
+
+def test_yc_prompt_breakdown_is_labelled_positional(tmp_path):
+    sel = tmp_path / "selection"
+    sel.mkdir()
+    (sel / "heldout_youcook2.json").write_text(json.dumps({"videos": [{"id": "a"}, {"id": "b"}]}))
+    (sel / "heldout_road.json").write_text(json.dumps({"videos": []}))
+    out = tmp_path / "out"
+    _unit(out, "yc", "a", [("s0", 10, 20)], ["s0"], [("s0", 0, 50)])
+    _unit(out, "yc", "b", [("s0", 10, 20)], ["s0"], [("s0", 0, 50)])
+    r = _bench().score(out, selection=sel)["yc"]
+    assert r["coverage_by_prompt"] == {"s0": "2/2"}
+    assert r["prompt_breakdown"].startswith("positional")
 
 
 def test_only_restricts_scoring_to_listed_ids(tmp_path):

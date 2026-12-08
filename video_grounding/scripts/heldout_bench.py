@@ -191,11 +191,14 @@ def _outcomes(d: Path, evs: list[dict], duration: float) -> list[dict]:
     for e in evs:
         v = video_of(e["event_start_sec"])
         per[v]["present_events" if e["query_id"] in present else "absent_events"] += 1
-        lo, hi = max(offsets[v], 0.0), ends[v]  # an event is charged to the video it starts in, clipped to it
-        cs, ce = max(e["event_start_sec"], lo), min(e["event_end_sec"], hi)
-        spans.setdefault((v, e["query_id"]), []).append((cs, ce))
-        if ce > cs:
-            cands.setdefault((v, e["query_id"]), []).append((cs - lo, ce - lo))
+        # a candidate is split at video boundaries; each piece is charged to the video it lies in
+        for pv, po in offsets.items():
+            lo, hi = max(po, 0.0), ends[pv]
+            cs, ce = max(e["event_start_sec"], lo), min(e["event_end_sec"], hi)
+            if ce > cs or (pv == v and e["event_end_sec"] <= e["event_start_sec"]):
+                spans.setdefault((pv, e["query_id"]), []).append((cs, ce))
+                if ce > cs:
+                    cands.setdefault((pv, e["query_id"]), []).append((cs - lo, ce - lo))
     for (v, _), sp in spans.items():
         per[v]["cand_sec"] += _union_len(sp)
     for q in present:
@@ -303,6 +306,8 @@ def score(out: Path, run: str = "run", *, selection: Path = _DEFAULT_SELECTION, 
         res[dom] = {"videos": len(before), "missing_units": [], "video_hours": round(sec / 3600, 2),
                     "before_verify": _ci(before), "after_verify": _ci(after),
                     "recall_by_prompt_before_verify": {q: f"{h}/{g}" for q, (g, h, _, _) in sorted(byq.items())},
+                    "prompt_breakdown": ("positional: YouCook2 query ids are assigned per video, so sN is the N-th instruction "
+                                         "of each recipe, not one prompt" if dom == "yc" else "by shared prompt"),
                     "coverage_by_prompt": {q: f"{c}/{g}" for q, (g, _, c, _) in sorted(byq.items())},
                     "coverage_chance_by_prompt": {q: round(ch / g, 3) for q, (g, _, _, ch) in sorted(byq.items())},
                     "timing_s": {k: round(v, 1) for k, v in tim.items()},
