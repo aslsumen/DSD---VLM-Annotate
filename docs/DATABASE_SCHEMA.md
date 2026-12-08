@@ -229,7 +229,7 @@ SQLite `data/vlm_annotate.db`, migrations `0001_initial_schema.py`, `d03f1c4ffd3
 | projects | project container (≈ dataset) |
 | action_definitions | natural-language prompt per project |
 | videos | uploaded source, storage key, checksum, duration, resolution, status; `project_id` now nullable, `dataset_id` nullable FK |
-| processing_jobs | DB queue + provenance (`queued/running/succeeded/failed/canceled`, attempts, idempotency); `project_id` now nullable for dataset searches |
+| processing_jobs | DB queue + provenance (`queued/running/succeeded/failed/canceled`, attempts, idempotency); `project_id` now nullable for dataset searches; `diagnostics_json` stores provider/adapter/worker boundary counts and token usage |
 | candidates | proposal + preview + clip status + score; `search_id` nullable FK |
 | annotations | human decision (`true_positive`/`false_positive`), corrections, reviewer, note |
 | dataset_exports | async ZIP exports (still project-scoped) |
@@ -247,7 +247,9 @@ Migrations `0002` (`d03f1c4ffd30`) and `0003` (`e5b9c3d7a2f1`) were verified on 
 schema without `create_all` (bootstrap → login → create dataset). **15 tables total**, migration head is
 `c4f7a1e9b2d5` (migration `0006`/`b8d2e5a4c9f3` adds `searches.request_scope_json`, a NOT NULL `Text` column whose
 server default is `{}` so existing rows keep working; migration `0007`/`c4f7a1e9b2d5` adds `pending_deletions`, the
-durable storage-cleanup queue; run `alembic upgrade head` to apply them). The schema is
+durable storage-cleanup queue; migration `0008`/`a7e3d1c5b9f2` adds dataset-scoped exports; migration
+`0009`/`d8f2b6c1a9e4` adds `processing_jobs.diagnostics_json` for candidate-boundary telemetry; run
+`alembic upgrade head` to apply them). The schema is
 portable to PostgreSQL but has not been tested there (R-09).
 
 `search_videos` is the join that replaced the "one job per video" view: a `Search` aggregates the status of its

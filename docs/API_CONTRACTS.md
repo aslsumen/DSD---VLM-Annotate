@@ -151,7 +151,8 @@ auth and search routes are added **additively under `/api/v1`** rather than behi
 paths that change no frozen endpoint — §8's "decide in Sprint 3" is resolved in favour of extending `/api/v1`.
 
 Behavioural guarantees of that API (timestamps, unreviewed semantics, error envelope, range streaming) are
-tested by the pytest suite (221 tests on 2026-12-04) and are the part to carry into the new contract.
+tested by the pytest suite (233 tests collected on 2026-12-08; the four live-Gemini tests skip when the
+provider is unavailable) and are the part to carry into the new contract.
 
 **Job cancel and lost workers.** `POST /api/v1/jobs/{id}/cancel` works on `queued` and `running` jobs; a running
 worker stops at its next progress tick and its result is discarded. A running job whose worker stops
@@ -299,9 +300,17 @@ it is the annotator's job. Note that lazily created annotations (`PUT /candidate
 `reviewer` from the payload; the session identity is not yet written there.
 
 **Exhaustive adapters.** An adapter that reports `exhaustive` (currently `videojev` and `gemini`) returns every event it
-finds: the `max_candidates_per_job` cap does not apply, candidates are ranked by score descending, and zero
-events is a successful job with an empty candidate list (the action does not occur in that video). Other
-adapters keep the cap (earliest 12 by start time) and fail a job that yields no candidates.
+finds: the `max_candidates_per_job` cap does not apply inside the adapter, candidates are ranked by score descending
+by the worker, and zero events is a successful job with an empty candidate list (the action does not occur in that
+video). Other adapters keep the cap (earliest 12 by start time) and fail a job that yields no candidates.
+
+**Boundary diagnostics.** Each candidate-proposal job stores an internal `diagnostics` object (also returned
+additively by `GET /api/v1/jobs/{id}`): `provider_raw_count` (events returned by the model/provider before any
+adapter filter), `adapter_validated_count` (events retained after normalization/duration checks), and
+`worker_ranked_count` (candidates the worker actually ranked and persisted), plus `adapter_batches`,
+`provider_requests`, `exhaustive` and `token_usage` where available. This distinguishes provider omissions from
+adapter drops and worker caps without changing the reviewer-facing candidate contract.
 
 Behavioural guarantees of that API (timestamps, unreviewed semantics, error envelope, range streaming) are
-tested by the pytest suite (221 tests on 2026-12-04) and are the part to carry into the new contract.
+tested by the pytest suite (233 tests collected on 2026-12-08; the four live-Gemini tests skip when the
+provider is unavailable) and are the part to carry into the new contract.
