@@ -44,7 +44,9 @@ The same checks exercise the timeline legend in both themes, upload guidance
 results. The search detail can distinguish canceled jobs from worker failures.
 History has only a combined count. For the demo, use preassigned accounts and
 one reviewer per video. Membership management, server review finality (#68),
-native dataset export (#69), and candidate thumbnails (QA-002) remain open.
+native dataset export (#69), and candidate thumbnails (QA-002) remain open on
+the frontend side; the backend half of membership revocation, dataset export and
+thumbnails landed on 2026-12-08.
 [Local verification](evidence/frontend-review-ux-20261203.txt)
 
 ### Manual Safari acceptance, combined build
@@ -156,7 +158,7 @@ Checked both November 30 QA PDFs, the repository QA records, and GitHub issue se
 | ID or observation | Status and disposition |
 |---|---|
 | QA-001 · Upload guidance | **Open, copy/policy.** The stated resolutions are narrower than supported uploads. Align the upload guidance with the agreed ingest contract. |
-| QA-002 · Thumbnails | **Open, backend/media and frontend.** Candidate thumbnails remain unavailable. REV-1 coverage requires representative frames and a fallback. |
+| QA-002 · Thumbnails | **Open, frontend only (backend done 2026-12-08).** `GET /api/v1/candidates/{id}/thumbnail` returns one JPEG frame from the middle of the candidate interval, extracted per request and never stored (a file under `clips/` would be swept as an orphan), and it is authorized like every other candidate route. REV-1 still needs the review grid to call it with a time-label fallback, and `fetchMedia`'s URL allowlist must accept the new path first. |
 | QA-003 · Interval validation feedback | **Open, frontend UX.** Invalid intervals cannot be submitted. Feedback first appears on a decision attempt. Surface it at edit time and keep the save guard. |
 | QA-004 · Filter synchronization | **Resolved.** Manual Safari confirmed that detail and selection follow the empty and populated filters. Automated regression evidence also covers hidden decision prevention. |
 | QA-005 · Proposal preview and reviewed bounds | **Open, clarify media semantics.** In manual Safari, correcting a candidate from **24.776–62.312 s** to **30–45 s** left an approximately **39-second** Clip preview. Full-video seeking followed the correction. Clip mode presents the stored proposal preview. Corrected bounds describe the final annotation. Label that distinction and agree how to provide a final reviewed clip. The manual check concerns the in-app player. Existing legacy ZIP evidence separately shows proposal bytes alongside corrected metadata. |

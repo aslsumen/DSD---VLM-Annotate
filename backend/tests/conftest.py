@@ -48,7 +48,9 @@ class FakeProbe:
 class FakeExtractor:
     def __init__(self) -> None:
         self.calls: list[tuple[float, float]] = []
+        self.frame_calls: list[float] = []
         self.fail = False
+        self.fail_frame = False
 
     def extract(self, source: Path, destination: Path, start: float, end: float) -> None:
         self.calls.append((start, end))
@@ -56,6 +58,13 @@ class FakeExtractor:
             raise MediaError("CLIP_EXTRACTION_FAILED", "synthetic extractor failure")
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"fake-clip" * 16)
+
+    def extract_frame(self, source: Path, destination: Path, at: float) -> None:
+        self.frame_calls.append(at)
+        if self.fail_frame:
+            raise MediaError("THUMBNAIL_EXTRACTION_FAILED", "synthetic thumbnail failure")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(b"\xff\xd8\xff\xe0" + b"fake-frame" * 8 + b"\xff\xd9")
 
 
 @pytest.fixture(scope="session")

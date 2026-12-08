@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, File, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Request, Response, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -183,6 +183,48 @@ def add_member(
         role=user.role,
         created_at=membership.created_at,
     )
+
+
+@router.delete(
+    "/{dataset_id}/members/{user_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def remove_member(
+    dataset_id: int,
+    user_id: int,
+    principal: Principal = Depends(
+        require_roles(UserRole.administrator, UserRole.dataset_admin)
+    ),
+    session: Session = Depends(get_db),
+) -> Response:
+    """Revoke a membership. The user's annotations are kept for the audit trail."""
+    dataset = _get_dataset_or_404(session, dataset_id)
+    _require_access(session, principal, dataset)
+
+    membership = session.scalar(
+        select(DatasetMembership).where(
+            DatasetMembership.dataset_id == dataset.id,
+            DatasetMembership.user_id == user_id,
+        )
+    )
+    if membership is None:
+        raise ApiError(
+            404, "MEMBER_NOT_FOUND", "the user is not a member of this dataset"
+        )
+
+    if principal.role == UserRole.dataset_admin:
+        target = session.get(User, user_id)
+        caller_id = principal.user.id if principal.user is not None else None
+        if user_id == caller_id or target is None or target.role != UserRole.annotator:
+            raise ApiError(
+                403,
+                "FORBIDDEN",
+                "dataset administrators can only remove annotators",
+            )
+
+    session.delete(membership)
+    session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post(

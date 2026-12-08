@@ -124,10 +124,10 @@ The API accepts such jobs without the engine; a worker without it fails the job 
 
 ```powershell
 # Windows
-.\.venv\Scripts\python.exe -m pytest backend -q                 # 204 tests
+.\.venv\Scripts\python.exe -m pytest backend -q                 # 234 tests
 .\.venv\Scripts\python.exe -m ruff check backend\app backend\tests
 .\.venv\Scripts\python.exe scripts\smoke_e2e.py                 # real ffmpeg, 26/26 checks
-cd frontend; npm run build; npm test                            # 104 tests
+cd frontend; npm run build; npm test                            # frontend unit suite (9 spec files)
 ```
 
 Known local failure (verified 2026-11-30, Windows): `test_cli_and_paths.py::test_relative_paths_resolve_against_repo_root_not_cwd`
@@ -185,11 +185,12 @@ backend/
     services/          storage, media (ffmpeg), pipeline (queue/export)
     adapters/          VLMAdapter boundary: mock, videojev (real), Qwen2.5-VL (stub)
   alembic/             database migrations (initial schema verified)
-  tests/               204 pytest tests (incl. search fan-out / status / scoping / listing / idempotency,
+  tests/               234 pytest tests (incl. search fan-out / status / scoping / listing / idempotency,
                        job-lifecycle sync on cancel / reaper / retry / video delete, review-filter combinations,
                        concurrent search completion and restart, dataset authorization on the shared legacy routes,
                        job/SearchVideo/Search consistency and the reconcile sweep, video deletion atomicity and
-                       durable storage cleanup, idempotency request scope and search-level cancel / restart)
+                       durable storage cleanup, idempotency request scope and search-level cancel / restart,
+                       dataset-scoped exports, candidate paging and thumbnails, membership revocation)
 frontend/              React + TypeScript + Vite UI
 video_grounding/       zero-shot grounding engine (VideoJev-4B), see video_grounding/README.md
 presentations/         versioned decks (PPTX + editable Markdown source)
@@ -230,11 +231,13 @@ Sprint 3 is in progress (2026-11-16 → 2026-11-29; Alpha gate 29 Nov). `main` c
 Held-out long-video recall was 0.86 for cooking and 0.47 for driving. Charades-STA serves as an in-domain reference.
 See [MODEL_EVALUATION.md](docs/MODEL_EVALUATION.md).
 
-Accounts, global roles, invitations, sessions, datasets, memberships, searches (fan-out, aggregated status,
-history, cancel and restart, idempotent creation) and dataset authorization on the shared legacy routes are
-implemented in the backend and covered by the suite (204 tests as of 2026-11-30); the frontend has not been cut
-over yet. The project export ZIP contains `openlabel.json` (OpenLABEL 1.0.0, see
-[docs/DATASET_FORMAT.md](docs/DATASET_FORMAT.md)). Dataset-scoped exports (`POST /api/exports`), membership revocation, rerunning a search for newly
+Accounts, global roles, invitations, sessions, datasets, memberships (including revocation), searches (fan-out,
+aggregated status, history, cancel and restart, idempotent creation), dataset-scoped exports, candidate paging and
+thumbnails, and dataset authorization on the shared legacy routes are implemented in the backend and covered by the
+suite (234 tests as of 2026-12-08). The frontend is cut over to datasets, searches, review and dataset exports; it
+does not yet use candidate paging, the thumbnail route or membership revocation. The project export ZIP contains
+`openlabel.json` (OpenLABEL 1.0.0, see
+[docs/DATASET_FORMAT.md](docs/DATASET_FORMAT.md)). Rerunning a search for newly
 uploaded videos, signed media URLs (R-18) and the remaining account self-service (password reset, user
 deactivation) are still Sprint 3/4 scope.
 

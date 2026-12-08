@@ -3,7 +3,8 @@
 ## Unreleased — `feat/datasets-searches` (2026-11-26)
 
 Development snapshot; not a course release. The dataset/search domain and session authentication are implemented
-in the backend alongside the untouched project/action slice. The UI has **not** been cut over yet.
+in the backend alongside the untouched project/action slice. The SPA is cut over to datasets, searches, review and
+dataset-scoped exports (2026-12-08); candidate paging, thumbnails and membership revocation are API-only for now.
 
 ### Added
 
@@ -38,13 +39,21 @@ in the backend alongside the untouched project/action slice. The UI has **not** 
 
 ### Known limitations
 
-- The project export ZIP contains `openlabel.json` (OpenLABEL 1.0.0, see DATASET_FORMAT.md); the dataset/search-scoped export API (`POST /api/exports`) does not exist yet (`dataset_exports` is still project-scoped).
-- A dataset membership cannot be revoked (no `DELETE /datasets/{id}/members`) and the `PATCH` route in the target
-  contract does not exist.
+- The project export ZIP contains `openlabel.json` (OpenLABEL 1.0.0, see DATASET_FORMAT.md). A dataset-scoped
+  export exists since 2026-12-08 (`POST/GET /api/v1/datasets/{id}/exports`, covering every search of a dataset) and
+  the SPA has an export screen for it; there is no per-search export scope.
+- A dataset membership can now be revoked (`DELETE /api/v1/datasets/{id}/members/{user_id}`, 2026-12-08); the
+  `PATCH` route in the target contract still does not exist, and the SPA has no members screen at all (membership
+  is managed through the API).
+- Candidate listings accept `limit`/`offset` and there is a per-candidate thumbnail route
+  (`GET /api/v1/candidates/{id}/thumbnail`); the SPA still requests `?limit=1000` in one go and shows no
+  thumbnails (its `fetchMedia` allowlist would also reject the thumbnail path today).
 - Rerunning an existing search for newly uploaded videos is not implemented.
 - Password reset and user deactivation are not implemented.
 - Protected media playback still needs signed URLs (R-18): a browser `<video>` element cannot send a bearer token.
-- The frontend still drives projects and action definitions.
+- The frontend no longer drives projects and action definitions: it creates datasets (name only), launches searches,
+  reviews and exports by dataset. The legacy project/action routes remain in the API for the existing rows and for the
+  `videojev` batch workflow, and old `#/projects/:id` links redirect to the dataset screens.
 
 ## Unreleased — `backend` branch (2026-11-16)
 
