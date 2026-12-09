@@ -190,11 +190,11 @@ frontend/src/
 ## Contract limits
 
 - The API has no dataset delete or route to add videos to an existing search (DS-7). Create a new search to process the current set of ready videos. Dataset-scoped export exists (`POST/GET /api/v1/datasets/{id}/exports`) and the export screen uses it.
-- The candidate endpoint pages with `limit` (1…1000, default 200) and `offset`; this client does not use `offset` yet. When the first response is full, the client also reads each review status, reaching up to 1,000 unreviewed, accepted and rejected candidates. Past that, the review screen shows how many are loaded and **Load more** brings in the next unreviewed ones as earlier ones are decided. More than 1,000 accepted (or rejected) candidates in one search cannot all be listed until this client uses `offset`. Dataset cards and history use the candidate and reviewed totals returned by the search list. History also uses its blended progress value.
+- The candidate endpoint pages with `limit` (1…1000, default 200) and `offset`. The client reads pages of 1,000 until one is incomplete, so every candidate is listed. If a later page fails on the server or network side, the rows already read stay available with **Retry**. Dataset cards and history use the candidate and reviewed totals returned by the search list. History also uses its blended progress value.
 - Signed-in playback fetches source or clip bytes with the workspace bearer token and plays a temporary object URL. Review caches the two most recent media URLs. Switching away aborts an unfinished fetch. Eviction or leaving the review workspace releases cached URLs. Large protected files must buffer before playback. Signed, range-capable playback URLs would remove this limitation.
 - The backend accepts edits to saved annotations and does not lock a video to a reviewer across searches. The UI locks saved decisions and recognizes another reviewer in the loaded candidates. Concurrent decisions require server enforcement.
-- Thumbnails download each visible preview clip. `GET /api/v1/candidates/{id}/thumbnail` returns a lighter image, but this client does not call it yet.
-- Membership can be removed through the API but not from the UI, and pending invitations cannot be listed. Session refresh and password reset are pending on this base.
+- Thumbnails come from `GET /api/v1/candidates/{id}/thumbnail` (one JPEG, extracted per request by the server), at most four at a time and only for rows near the screen.
+- Members can be added and removed; pending invitations cannot be listed. Session refresh and password reset are pending on this base.
 
 ### Authenticated review regression tests
 

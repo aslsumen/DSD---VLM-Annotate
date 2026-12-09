@@ -140,15 +140,11 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
 
       {hidden > 0 && (
         <Notice tone={partialError ? "warning" : undefined}>
-          {candidates.length} of {total} candidates are loaded. The review status counts cover the loaded ones.
-          {partialError ? (
-            <>
-              {" "}The others could not be loaded.{" "}
-              <button type="button" className="btn btn-secondary btn-sm" disabled={data.loading} onClick={data.reload}>
-                Retry
-              </button>
-            </>
-          ) : null}
+          {candidates.length} of {total} candidates are loaded. The review status counts cover the loaded ones.{" "}
+          {partialError ? "The others could not be loaded. " : "The search found more after this page was loaded. "}
+          <button type="button" className="btn btn-secondary btn-sm" disabled={data.loading} onClick={data.reload}>
+            {partialError ? "Retry" : "Refresh"}
+          </button>
         </Notice>
       )}
       <Frame className="status-frame">

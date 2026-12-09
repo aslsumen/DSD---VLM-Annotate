@@ -1,5 +1,26 @@
 # Release Notes
 
+## Unreleased — Beta: member removal, server thumbnails, full candidate paging (2026-12-09)
+
+### Added
+
+- **Remove** a member from the dataset page, after a confirmation (USR-3, USR-4). Administrators can remove anyone;
+  Dataset Administrators can remove Annotators only, never themselves. The person's review decisions are kept.
+
+### Changed
+
+- Thumbnails come from `GET /api/v1/candidates/{id}/thumbnail` (a small JPEG made by the server) instead of
+  downloading and decoding each preview clip. A candidate whose preview clip failed still gets a picture.
+- The review screen and search page list **every** candidate, read in pages of 1,000 with `offset`. **Load more**
+  is gone, and the limit of 1,000 accepted or rejected candidates per search no longer applies. If a later page
+  fails, the pages already read stay available with **Retry**.
+
+### Known limitations
+
+- Password reset and session refresh are not integrated: their API is not on `main`.
+- Pending invitations cannot be listed or revoked.
+- Preview playback includes context around the candidate interval (REV-1 partial).
+
 ## Unreleased — Beta: dataset members, candidate thumbnails, large queues (2026-12-07)
 
 ### Added
@@ -16,17 +37,17 @@
 
 ### Known limitations
 
-- Memberships can be removed through the API, not from the dataset page.
+- Memberships could only be removed through the API (fixed 2026-12-09).
 - Password reset and session refresh are not integrated: their API is not on `main`.
-- Thumbnails download preview clips; the image route is not used yet.
-- More than 1,000 accepted or rejected candidates in one search cannot all be listed (`offset` is not used yet).
+- Thumbnails downloaded preview clips (replaced by the image route 2026-12-09).
+- More than 1,000 accepted or rejected candidates in one search could not all be listed (fixed 2026-12-09).
 - Preview playback includes context around the candidate interval (REV-1 partial).
 
 ## Unreleased — `feat/datasets-searches` (2026-11-26)
 
 Development snapshot; not a course release. The dataset/search domain and session authentication are implemented
 in the backend alongside the untouched project/action slice. The SPA is cut over to datasets, searches, review and
-dataset-scoped exports (2026-12-08); candidate paging, thumbnails and membership revocation are API-only for now.
+dataset-scoped exports (2026-12-08); since 2026-12-09 it also uses candidate paging, thumbnails and membership revocation.
 
 ### Added
 
@@ -65,11 +86,9 @@ dataset-scoped exports (2026-12-08); candidate paging, thumbnails and membership
   export exists since 2026-12-08 (`POST/GET /api/v1/datasets/{id}/exports`, covering every search of a dataset) and
   the SPA has an export screen for it; there is no per-search export scope.
 - A dataset membership can now be revoked (`DELETE /api/v1/datasets/{id}/members/{user_id}`, 2026-12-08); the
-  `PATCH` route in the target contract still does not exist, and the dataset page adds members but cannot remove them
-  yet.
+  `PATCH` route in the target contract still does not exist, and the dataset page adds and removes members (2026-12-09).
 - Candidate listings accept `limit`/`offset` and there is a per-candidate thumbnail route
-  (`GET /api/v1/candidates/{id}/thumbnail`); the SPA does not use `offset` yet, and its thumbnails come from
-  preview clips (its `fetchMedia` allowlist would reject the thumbnail path today).
+  (`GET /api/v1/candidates/{id}/thumbnail`); the SPA uses both since 2026-12-09.
 - Rerunning an existing search for newly uploaded videos is not implemented.
 - Password reset and user deactivation are not implemented.
 - Protected media playback still needs signed URLs (R-18): a browser `<video>` element cannot send a bearer token.

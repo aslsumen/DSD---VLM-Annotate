@@ -195,7 +195,7 @@ export function withSavedReviews(
   });
 }
 
-/** Candidates the server holds for a search but did not return (API page limit). */
+/** Candidates the server counts for a search but the list lacks (a failed page, or rows added since). */
 export function hiddenCandidates(search: { candidates_total: number }, loaded: unknown[]): number {
   return Math.max(0, search.candidates_total - loaded.length);
 }

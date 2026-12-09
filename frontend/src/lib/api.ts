@@ -33,7 +33,7 @@ export const API_BASE = "/api/v1";
 // Holds the session token returned by POST /auth/login (or a deployment-wide
 // VLM_API_TOKEN in older setups). Sent as `Authorization: Bearer <token>`.
 export const TOKEN_STORAGE_KEY = "vlm-annotate.api-token";
-/** Largest `limit` accepted by `GET /searches/{id}/candidates`, which has no offset. */
+/** Largest `limit` accepted by `GET /searches/{id}/candidates`; larger searches are read with `offset`. */
 export const CANDIDATE_PAGE_LIMIT = 1000;
 
 export class ApiError extends Error {
@@ -312,6 +312,10 @@ export function candidateClipUrl(candidateId: number): string {
   return `${API_BASE}/candidates/${candidateId}/clip`;
 }
 
+export function candidateThumbnailUrl(candidateId: number): string {
+  return `${API_BASE}/candidates/${candidateId}/thumbnail`;
+}
+
 // --------------------------------------------------------------------------- //
 // Endpoints
 // --------------------------------------------------------------------------- //
@@ -358,36 +362,34 @@ export const api = {
     request<SearchDetail>(`/datasets/${datasetId}/searches/${id}/${operation}`, { method: "POST" }),
 
   /**
-   * Candidates of a search. The route returns at most 1,000 rows and has no
-   * offset, so a full page is completed with one request per review status. That
-   * reaches up to 1,000 unreviewed, accepted and rejected candidates each, and
-   * reviewing brings the next unreviewed ones within reach. When one of those
-   * requests fails on the server or network side, the rows already read are
+   * Every candidate of a search, read in pages of 1,000 with `offset`. The server
+   * orders rows by (video, start, rank, id), so pages neither repeat nor skip a row;
+   * rows are still deduplicated in case the search adds one between two pages. When
+   * a later page fails on the server or network side, the rows already read are
    * returned with the failure in `partialError`.
    */
   async searchCandidates(
     id: number,
     signal?: AbortSignal,
   ): Promise<{ candidates: Candidate[]; partialError: ApiError | null }> {
-    const page = (filter: string) =>
-      request<Candidate[]>(`/searches/${id}/candidates?limit=${CANDIDATE_PAGE_LIMIT}${filter}`, { signal });
-    const first = await page("");
-    if (first.length < CANDIDATE_PAGE_LIMIT) return { candidates: first, partialError: null };
-    let partialError: ApiError | null = null;
-    const rest = await Promise.all(
-      ["&review_state=unreviewed", "&verdict=true_positive", "&verdict=false_positive"].map((filter) =>
-        page(filter).catch((failure: unknown) => {
-          // Cancellation and access errors (401, 403, 404) still fail the whole load.
-          if (!(failure instanceof ApiError) || (failure.status !== 0 && failure.status < 500)) throw failure;
-          partialError = failure;
-          return [];
-        })),
-    );
-    const byId = new Map([first, ...rest].flat().map((candidate) => [candidate.id, candidate]));
-    const candidates = [...byId.values()].sort(
-      (a, b) => a.video_id - b.video_id || a.start_seconds - b.start_seconds || a.rank - b.rank,
-    );
-    return { candidates, partialError: partialError as ApiError | null };
+    const byId = new Map<number, Candidate>();
+    for (let offset = 0; ; offset += CANDIDATE_PAGE_LIMIT) {
+      let page: Candidate[];
+      try {
+        page = await request<Candidate[]>(
+          `/searches/${id}/candidates?limit=${CANDIDATE_PAGE_LIMIT}&offset=${offset}`,
+          { signal },
+        );
+      } catch (failure) {
+        // The first page, cancellation and access errors (401, 403, 404) fail the whole load.
+        if (offset === 0 || !(failure instanceof ApiError) || (failure.status !== 0 && failure.status < 500)) {
+          throw failure;
+        }
+        return { candidates: [...byId.values()], partialError: failure };
+      }
+      for (const candidate of page) byId.set(candidate.id, candidate);
+      if (page.length < CANDIDATE_PAGE_LIMIT) return { candidates: [...byId.values()], partialError: null };
+    }
   },
 
   listMembers: (datasetId: number, signal?: AbortSignal) =>
@@ -395,6 +397,9 @@ export const api = {
 
   addMember: (datasetId: number, email: string) =>
     request<DatasetMember>(`/datasets/${datasetId}/members`, { method: "POST", body: { email } }),
+
+  removeMember: (datasetId: number, userId: number) =>
+    request<void>(`/datasets/${datasetId}/members/${userId}`, { method: "DELETE" }),
 
   listVideos: (datasetId: number, signal?: AbortSignal) =>
     request<Video[]>(`/datasets/${datasetId}/videos`, { signal }),
@@ -567,7 +572,7 @@ export async function fetchMedia(path: string, localSignal: AbortSignal): Promis
   const url = URL.canParse(path, origin) ? new URL(path, origin) : null;
   if (!url || !["http:", "https:"].includes(url.protocol) || url.origin !== origin ||
       url.username || url.password || !url.pathname.startsWith(API_BASE + "/") ||
-      !/^\/(?:videos\/\d+\/stream|candidates\/\d+\/clip|exports\/\d+\/download)$/.test(url.pathname.slice(API_BASE.length))) {
+      !/^\/(?:videos\/\d+\/stream|candidates\/\d+\/(?:clip|thumbnail)|exports\/\d+\/download)$/.test(url.pathname.slice(API_BASE.length))) {
     throw new ApiError(0, "INVALID_MEDIA_URL", "The requested media address is invalid.");
   }
   const { token, signal } = workspaceRequest(localSignal);

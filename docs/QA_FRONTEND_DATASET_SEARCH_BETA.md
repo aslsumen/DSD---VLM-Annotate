@@ -4,6 +4,17 @@ After merging `origin/main` at `f882588` into the OBS-001 branch, Vitest and `@v
 
 The full npm audit dropped from two critical and one moderate finding to zero. The production-only audit remained at zero. A clean `npm ci` passed with Node 22.23.2 and npm 10.9.8. All 176 tests across 12 files passed, followed by successful TypeScript and Vite 7.3.7 production build checks. Earlier OBS-001 entries below record prior builds.
 
+# Dataset UI update — 9 December 2026
+
+| Item | Status |
+|---|---|
+| USR-3 · Membership UI | **Implemented.** List, add, invite and remove, for the roles the API allows. |
+| QA-002 · Thumbnails | **Implemented** with the server thumbnail route and a time fallback. Retail Safari and mobile not checked. |
+| Queues past 1,000 candidates | **Fixed**: every candidate is listed through `offset` paging. |
+| Password reset / refresh UI | **Blocked** until the API is merged. |
+
+192 frontend unit tests and the build pass. Chromium and WebKit: integration, dataset UI, review UX and session recovery pass; one WebKit integration run of four timed out (see evidence). [Evidence](evidence/beta-dataset-ui-20261209.txt)
+
 # Dataset UI update — 7 December 2026
 
 | Item | Status |

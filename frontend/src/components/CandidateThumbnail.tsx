@@ -16,7 +16,6 @@ export function CandidateThumbnail({
   const element = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
   const [url, setUrl] = useState(() => store.peek(candidate.id));
-  const available = candidate.clip_status === "ready";
 
   useEffect(() => {
     if (!element.current || typeof IntersectionObserver === "undefined") {
@@ -31,7 +30,8 @@ export function CandidateThumbnail({
   }, []);
 
   useEffect(() => {
-    if (!available || !visible || url !== undefined) return;
+    // The frame comes from the source video, so it does not wait for the preview clip.
+    if (!visible || url !== undefined) return;
     const controller = new AbortController();
     store.load(candidate, controller.signal).then(
       (result) => {
@@ -42,17 +42,16 @@ export function CandidateThumbnail({
     return () => controller.abort();
     // A candidate's proposal and clip never change under the same id.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [candidate.id, available, visible, url, store]);
+  }, [candidate.id, visible, url, store]);
 
-  const picture = available ? url : null;
   return (
     <span
       ref={element}
       className="cand__thumb"
       aria-hidden="true"
-      data-thumb={picture ? "ready" : picture === null ? "fallback" : "loading"}
+      data-thumb={url ? "ready" : url === null ? "fallback" : "loading"}
     >
-      {picture ? <img src={picture} alt="" /> : null}
+      {url ? <img src={url} alt="" onError={() => setUrl(null)} /> : null}
       <span className="cand__time">{label}</span>
     </span>
   );

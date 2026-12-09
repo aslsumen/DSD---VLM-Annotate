@@ -2,12 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Candidate } from "../types";
 import { setWorkspaceSession } from "./api";
-import { coverCrop, createThumbnailStore, extractClipFrame, thumbnailOffset } from "./thumbnails";
+import { createThumbnailStore, fetchThumbnail } from "./thumbnails";
 
 const candidate = (id: number) => ({ id }) as Candidate;
-const bounds = (start: number, end: number, from: number, to: number) => ({
-  start_seconds: start, end_seconds: end, preview_start_seconds: from, preview_end_seconds: to,
-});
 
 /** An extractor whose reads settle when the test says so. */
 function manual() {
@@ -24,40 +21,6 @@ function manual() {
 }
 const turn = () => new Promise((resolve) => setTimeout(resolve, 0));
 const live = () => new AbortController().signal;
-
-describe("thumbnailOffset", () => {
-  it("takes the middle of the proposal, relative to the clip", () => {
-    expect(thumbnailOffset(bounds(10, 14, 9.5, 14.5))).toBe(2.5);
-  });
-
-  it("works for a clip cut at the start of the video", () => {
-    expect(thumbnailOffset(bounds(0, 1, 0, 1.5))).toBe(0.5);
-  });
-
-  it("stays inside the clip for inconsistent bounds", () => {
-    expect(thumbnailOffset(bounds(1, 2, 5, 9))).toBe(0);
-    expect(thumbnailOffset(bounds(20, 30, 5, 9))).toBe(4);
-    expect(thumbnailOffset(bounds(1, 2, 5, 5))).toBe(0);
-  });
-});
-
-describe("coverCrop", () => {
-  it("trims the sides of a wider frame", () => {
-    const crop = coverCrop(2000, 500);
-    expect(crop.height).toBeCloseTo(500);
-    expect(crop.width).toBeCloseTo(857.14, 1);
-    expect(crop.x).toBeCloseTo(571.43, 1);
-    expect(crop.y).toBeCloseTo(0);
-  });
-
-  it("trims the top and bottom of a portrait frame", () => {
-    const crop = coverCrop(720, 1280);
-    expect(crop.x).toBeCloseTo(0);
-    expect(crop.width).toBeCloseTo(720);
-    expect(crop.height).toBeCloseTo(420);
-    expect(crop.y).toBeCloseTo(430);
-  });
-});
 
 describe("createThumbnailStore", () => {
   it("runs at most `concurrency` reads, in request order", async () => {
@@ -149,20 +112,54 @@ describe("createThumbnailStore", () => {
   });
 });
 
-describe("extractClipFrame", () => {
+describe("fetchThumbnail", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     setWorkspaceSession("");
   });
 
-  it("reads the protected clip route, marked as a thumbnail read", async () => {
-    const fetch = vi.fn(async (_url: string) =>
-      new Response(JSON.stringify({ code: "CLIP_NOT_AVAILABLE", message: "none" }), { status: 404 }));
+  function serve(response: () => Response) {
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => response());
     vi.stubGlobal("fetch", fetch);
     vi.stubGlobal("window", { location: { origin: "http://app.test" } });
-    setWorkspaceSession("");
-    await expect(extractClipFrame(candidate(12), live())).rejects.toMatchObject({ code: "CLIP_NOT_AVAILABLE" });
-    expect(fetch.mock.calls[0][0]).toBe("http://app.test/api/v1/candidates/12/clip?use=thumbnail");
+    return fetch;
+  }
+  const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9]);
+
+  // The bearer header itself is covered with the other protected media in sessionLifecycle.test.ts.
+  it("reads the protected thumbnail route", async () => {
+    const fetch = serve(() => new Response(jpeg, { headers: { "Content-Type": "image/jpeg" } }));
+    await fetchThumbnail(candidate(12), live());
+    expect(fetch.mock.calls[0][0]).toBe("http://app.test/api/v1/candidates/12/thumbnail");
+  });
+
+  it("returns the JPEG as a data URL, byte for byte", async () => {
+    serve(() => new Response(jpeg, { headers: { "Content-Type": "image/jpeg" } }));
+    const url = await fetchThumbnail(candidate(1), live());
+    expect(url.startsWith("data:image/jpeg;base64,")).toBe(true);
+    expect(Uint8Array.from(atob(url.split(",")[1]), (c) => c.charCodeAt(0))).toEqual(jpeg);
+  });
+
+  it("encodes pictures larger than one conversion chunk", async () => {
+    const big = Uint8Array.from({ length: 100_000 }, (_, i) => i % 251);
+    serve(() => new Response(big, { headers: { "Content-Type": "image/jpeg" } }));
+    const url = await fetchThumbnail(candidate(1), live());
+    expect(Uint8Array.from(atob(url.split(",")[1]), (c) => c.charCodeAt(0))).toEqual(big);
+  });
+
+  it("reports a frame the server could not extract", async () => {
+    serve(() => new Response(JSON.stringify({ code: "THUMBNAIL_NOT_AVAILABLE", message: "none" }), { status: 404 }));
+    await expect(fetchThumbnail(candidate(1), live())).rejects.toMatchObject({ code: "THUMBNAIL_NOT_AVAILABLE" });
+  });
+
+  it("refuses a response that is not an image", async () => {
+    serve(() => new Response("<html></html>", { headers: { "Content-Type": "text/html" } }));
+    await expect(fetchThumbnail(candidate(1), live())).rejects.toThrow("not an image");
+  });
+
+  it("falls back to the placeholder through the store when the route fails", async () => {
+    serve(() => new Response(JSON.stringify({ code: "THUMBNAIL_NOT_AVAILABLE", message: "none" }), { status: 404 }));
+    await expect(createThumbnailStore().load(candidate(1), live())).resolves.toBeNull();
   });
 });
 
@@ -172,7 +169,7 @@ describe("page reload", () => {
     vi.unstubAllGlobals();
   });
 
-  it("starts no clip read while the page is closing, and resumes if it stays", async () => {
+  it("starts no thumbnail read while the page is closing, and resumes if it stays", async () => {
     vi.useFakeTimers();
     vi.resetModules();
     const listeners = new Map<string, () => void>();
@@ -185,10 +182,10 @@ describe("page reload", () => {
     });
     const fresh = await import("./thumbnails");
     listeners.get("beforeunload")!();
-    await expect(fresh.extractClipFrame(candidate(1), live())).rejects.toMatchObject({ name: "AbortError" });
+    await expect(fresh.fetchThumbnail(candidate(1), live())).rejects.toMatchObject({ name: "AbortError" });
     expect(fetch).not.toHaveBeenCalled();
     vi.advanceTimersByTime(3_000);
-    await expect(fresh.extractClipFrame(candidate(1), live())).rejects.toMatchObject({ status: 404 });
+    await expect(fresh.fetchThumbnail(candidate(1), live())).rejects.toMatchObject({ status: 404 });
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 });

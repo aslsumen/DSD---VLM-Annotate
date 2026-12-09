@@ -1,4 +1,4 @@
-// Dataset members, invitation, candidate thumbnails and large queues against a real API.
+// Dataset members (add, invite, remove), candidate thumbnails and large queues against a real API.
 const assert = require('node:assert/strict');
 
 exports.runDatasetUi = async function runDatasetUi({
@@ -8,12 +8,13 @@ exports.runDatasetUi = async function runDatasetUi({
   const fixture = await freshFixture();
   const base = '/datasets/' + fixture.id;
   const thumbs = p => p.locator('.cand-list .cand__thumb');
-  const thumbRequest = url => url.endsWith('/clip?use=thumbnail');
+  const thumbRequest = url => /\/candidates\/\d+\/thumbnail$/.test(url);
   const members = async () => (await s.json('get', base + '/members', 200, admin)).map(m => m.email);
   const field = p => p.locator('#member-email');
   const addButton = p => p.getByRole('button', {name: 'Add member', exact: true});
   const memberRow = (p, text) => p.locator('.members tbody tr').filter({hasText: text});
   const dialog = p => p.getByRole('dialog');
+  const removeButton = (p, name) => p.getByRole('button', {name: 'Remove ' + name, exact: true});
   async function invite(email, role) {
     const created = await s.json('post', '/auth/invitations', 201, {...admin, data: {email, role}});
     await s.call('post', '/auth/accept-invitation', 201, {data: {token: created.token, full_name: 'QA ' + email.split('@')[0], password}});
@@ -80,8 +81,28 @@ exports.runDatasetUi = async function runDatasetUi({
       await guest.getByRole('link', {name: new RegExp(fixture.name)}).first().waitFor();
     });
     assert.ok((await members()).includes(newcomer));
+
+    // Removal asks first, keeps the row on Cancel, and revokes access on confirmation.
+    await removeButton(p, 'New Comer').click();
+    await dialog(p).getByText('The review decisions they saved are kept.', {exact: false}).waitFor();
+    await dialog(p).getByRole('button', {name: 'Cancel'}).click();
+    await dialog(p).waitFor({state: 'detached'});
+    assert.ok((await members()).includes(newcomer));
+    await removeButton(p, 'New Comer').click();
+    await dialog(p).getByRole('button', {name: 'Remove member'}).click();
+    await p.getByText('New Comer was removed from this dataset.', {exact: false}).waitFor();
+    await memberRow(p, newcomer).waitFor({state: 'detached'});
+    assert.ok(!(await members()).includes(newcomer));
+
+    // Someone else removed the member first: the list catches up instead of failing.
+    const spareMember = (await s.json('get', base + '/members', 200, admin)).find(m => m.email === spare);
+    await s.call('delete', base + '/members/' + spareMember.user_id, 204, admin);
+    await removeButton(p, spareMember.full_name).click();
+    await dialog(p).getByRole('button', {name: 'Remove member'}).click();
+    await p.getByText(spareMember.full_name + ' is no longer a member of this dataset.').waitFor();
+    await memberRow(p, spare).waitFor({state: 'detached'});
   });
-  console.log('PASS administrator adds a member, invites an unknown account and assigns it after acceptance');
+  console.log('PASS administrator adds, invites, assigns after acceptance and removes members');
 
   // Dataset Administrator: own dataset only, Annotators only, no account listing.
   const manager = 'ui-manager@example.test';
@@ -96,7 +117,7 @@ exports.runDatasetUi = async function runDatasetUi({
     p.on('request', q => { if (q.url().endsWith('/auth/users')) listings.push(q.url()); });
     await open(s, p, fixture.hash, await login(s, manager));
     await memberRow(p, manager).waitFor();
-    await p.getByText('You can add Annotators.', {exact: false}).waitFor();
+    await p.getByText('You can add and remove Annotators.', {exact: false}).waitFor();
     await field(p).fill(peer);
     await addButton(p).click();
     await p.getByRole('alert').getByText('Dataset Administrators can only add Annotators.').waitFor();
@@ -111,9 +132,21 @@ exports.runDatasetUi = async function runDatasetUi({
     await p.keyboard.press('Escape');
     await dialog(p).waitFor({state: 'detached'});
     assert.deepEqual(listings, []);
+
+    // No Remove button on their own row; Annotator rows have one.
+    assert.equal(await memberRow(p, manager).getByRole('button', {name: /^Remove/}).count(), 0);
+    assert.equal(await memberRow(p, emailB).getByRole('button', {name: /^Remove/}).count(), 1);
+    const helperName = 'QA ' + helper.split('@')[0];
+    await removeButton(p, helperName).click();
+    await dialog(p).getByRole('button', {name: 'Remove member'}).click();
+    await memberRow(p, helper).waitFor({state: 'detached'});
   });
   assert.ok(!(await members()).includes(peer));
-  console.log('PASS dataset administrator is limited to Annotators and never lists accounts');
+  assert.ok(!(await members()).includes(helper));
+  // The server enforces the same rule as the hidden button.
+  const self = (await s.json('get', base + '/members', 200, admin)).find(m => m.email === manager);
+  await s.call('delete', base + '/members/' + self.user_id, 403, {headers: auth(await login(s, manager))});
+  console.log('PASS dataset administrator adds and removes Annotators only, and never lists accounts');
 
   // Annotator: no membership management.
   await context(async (_, p) => {
@@ -127,9 +160,9 @@ exports.runDatasetUi = async function runDatasetUi({
   });
   console.log('PASS annotator sees no member controls');
 
-  // Thumbnails come from the protected clips and carry a real picture.
+  // Thumbnails come from the protected thumbnail route and carry a real picture.
   const candidates = await s.json('get', '/searches/' + fixture.searchId + '/candidates', 200, admin);
-  assert.ok(candidates.length >= 2 && candidates.every(c => c.clip_status === 'ready'));
+  assert.ok(candidates.length >= 2);
   const token = await login(s, emailB);
   await context(async (_, p) => {
     const requests = [];
@@ -150,10 +183,12 @@ exports.runDatasetUi = async function runDatasetUi({
     })));
     assert.equal(pictures.length, candidates.length);
     for (const picture of pictures) {
-      assert.deepEqual([picture.jpeg, picture.width, picture.height], [true, 144, 84]);
+      // The server scales frames to 320 px wide.
+      assert.deepEqual([picture.jpeg, picture.width], [true, 320]);
+      assert.ok(picture.height > 0);
       assert.ok(picture.colours > 8, 'frame of the test pattern is not blank: ' + picture.colours);
     }
-    assert.equal(requests.length, candidates.length, 'one clip read per candidate');
+    assert.equal(requests.length, candidates.length, 'one thumbnail read per candidate');
     assert.ok(requests.every(header => header === 'Bearer ' + token));
     // Selecting, filtering and sorting reuse the pictures.
     await p.getByRole('button', {name: 'Time', exact: true}).click();
@@ -164,11 +199,15 @@ exports.runDatasetUi = async function runDatasetUi({
     // The row keeps its time label over the picture.
     assert.match(await thumbs(p).first().innerText(), /^\d+:\d\d/);
   });
+  // A non-member gets no picture (404 hides that the candidate exists).
+  const outsider = 'ui-outsider@example.test';
+  await invite(outsider, 'annotator');
+  await s.call('get', '/candidates/' + candidates[0].id + '/thumbnail', 404, {headers: auth(await login(s, outsider))});
   console.log('PASS protected candidate thumbnails render once per candidate');
 
-  // Load more shows what the server holds, even for a decision saved on this screen.
+  // Refresh shows what the server holds, even for a decision saved on this screen.
   await context(async (_, p) => {
-    // Only the reported total is faked, so that Load more is offered on a small queue.
+    // Only the reported total is faked, so that Refresh is offered on a small queue.
     await p.route(url => url.pathname.endsWith('/searches/' + fixture.searchId), async route => {
       const response = await route.fetch();
       const body = await response.json();
@@ -187,19 +226,20 @@ exports.runDatasetUi = async function runDatasetUi({
     // The same account clears the decision elsewhere (another tab).
     await s.call('delete', '/candidates/' + id + '/annotation', 204, {headers: auth(token)});
     const reloaded = p.waitForResponse(r => r.url().includes('/searches/' + fixture.searchId + '/candidates'));
-    await p.getByRole('button', {name: 'Load more'}).click();
+    await p.getByRole('button', {name: 'Refresh', exact: true}).click();
     await reloaded;
     await p.getByText(/0 of \d+ reviewed/).waitFor();
     assert.deepEqual(await counts(), {accepted: before.accepted - 1, unreviewed: before.unreviewed + 1, reviewed: before.reviewed - 1});
     await p.getByRole('tab', {name: /Unreviewed/}).click();
     assert.equal(await p.locator('.cand-list li').count(), candidates.length);
   });
-  console.log('PASS Load more replaces a decision saved earlier with the server state');
+  console.log('PASS Refresh replaces a decision saved earlier with the server state');
 
-  // Fallback: unreadable clip, broken bytes, and a clip the server never produced.
+  // Fallback: no frame, broken bytes, or a reply that is not an image.
   for (const [label, reply] of [
-    ['missing', {status: 404, contentType: 'application/json', body: '{"code":"CLIP_NOT_AVAILABLE","message":"none"}'}],
-    ['corrupt', {status: 200, contentType: 'video/mp4', body: 'not a video'}],
+    ['missing', {status: 404, contentType: 'application/json', body: '{"code":"THUMBNAIL_NOT_AVAILABLE","message":"none"}'}],
+    ['corrupt', {status: 200, contentType: 'image/jpeg', body: 'not a jpeg'}],
+    ['not an image', {status: 200, contentType: 'text/html', body: '<html></html>'}],
   ]) {
     await context(async (_, p) => {
       await p.route(url => thumbRequest(url.href), route => route.fulfill(reply));
@@ -214,16 +254,13 @@ exports.runDatasetUi = async function runDatasetUi({
       await p.waitForFunction(() => document.querySelector('video')?.readyState >= 1);
     });
   }
+  // The frame is read from the source video, so a failed preview clip still gets one.
   await run(python, ['-c', 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("update candidates set clip_status=\'failed\' where search_id=?",(sys.argv[2],)); c.commit()', s.db, String(fixture.searchId)]);
   await context(async (_, p) => {
-    let requests = 0;
-    p.on('request', q => { if (thumbRequest(q.url())) requests++; });
     await open(s, p, fixture.review, token);
-    await p.locator('#review-note').waitFor();
-    assert.equal(await p.locator('.cand__thumb[data-thumb="fallback"]').count(), candidates.length);
-    assert.equal(requests, 0);
+    await p.waitForFunction(n => [...document.querySelectorAll('.cand__thumb[data-thumb="ready"]')].length === n, candidates.length, {timeout: 20_000});
   });
-  console.log('PASS thumbnail fallback for a missing, corrupt or never generated clip');
+  console.log('PASS thumbnail fallback for a missing, corrupt or non-image reply; failed clips still get a picture');
 
   // A queue larger than one API page stays reachable.
   const large = await freshFixture();
@@ -241,32 +278,30 @@ c.commit()
 `, s.db, String(large.searchId), String(total)]);
   await context(async (_, p) => {
     let thumbnailReads = 0;
-    p.on('request', q => { if (thumbRequest(q.url())) thumbnailReads++; });
+    const pages = [];
+    p.on('request', q => {
+      if (thumbRequest(q.url())) thumbnailReads++;
+      if (q.url().includes('/searches/' + large.searchId + '/candidates')) pages.push(new URL(q.url()).searchParams.get('offset'));
+    });
     await open(s, p, large.search, await login(s));
     await p.getByText(total + ' candidates in 1 video').waitFor();
-    await p.getByText('1000 of ' + total + ' candidates are loaded.', {exact: false}).waitFor();
+    assert.equal(await p.getByText('candidates are loaded', {exact: false}).count(), 0);
     await p.goto(s.base + '/' + large.review);
-    const notice = p.getByText(`Showing 1000 of ${total} candidates`);
-    await notice.waitFor({timeout: 20_000});
+    await p.locator('#review-note').waitFor({timeout: 20_000});
+    await p.waitForFunction(n => document.querySelectorAll('.cand-list li').length === n, total, {timeout: 20_000});
+    assert.equal(await p.getByText(/Showing \d+ of/).count(), 0);
+    await p.getByText(`0 of ${total} reviewed`).waitFor();
     await p.locator('.cand__thumb[data-thumb="ready"]').first().waitFor({timeout: 20_000});
     assert.ok(thumbnailReads > 0 && thumbnailReads < 60, 'only rows near the screen are read: ' + thumbnailReads);
-    // Review the first rows, then load the ones that were out of reach.
-    const first = await s.json('get', '/searches/' + large.searchId + '/candidates?limit=5', 200, admin);
-    for (const candidate of first) {
-      await s.call('put', '/candidates/' + candidate.id + '/annotation', 200, {...admin, data: {verdict: 'true_positive'}});
-    }
-    await p.getByRole('button', {name: 'Load more'}).click();
-    await notice.waitFor({state: 'detached', timeout: 20_000});
-    assert.equal(await p.locator('.cand-list li').count(), total);
-    await p.getByText(`5 of ${total} reviewed`).waitFor();
+    // Two pages per load (search page, then review page), each with offsets 0 and 1000.
+    assert.deepEqual(pages, ['0', '1000', '0', '1000']);
   });
-  console.log('PASS candidates beyond the 1,000-row API page are reachable');
+  console.log('PASS every candidate of a queue larger than one API page is listed');
 
-  // A failing status request keeps the first page and says what is missing.
-  await run(python, ['-c', 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("delete from annotations where candidate_id in (select id from candidates where search_id=?)",(sys.argv[2],)); c.commit()', s.db, String(large.searchId)]);
+  // A failing later page keeps the first one and says what is missing.
   await context(async (_, p) => {
-    const supplemental = url => url.pathname.endsWith('/candidates') && (url.searchParams.has('review_state') || url.searchParams.has('verdict'));
-    await p.route(supplemental, route => route.fulfill({status: 500, json: {code: 'INTERNAL', message: 'boom'}}));
+    const secondPage = url => url.pathname.endsWith('/candidates') && url.searchParams.get('offset') === '1000';
+    await p.route(secondPage, route => route.fulfill({status: 500, json: {code: 'INTERNAL', message: 'boom'}}));
     await open(s, p, large.search, await login(s));
     await p.getByText('The others could not be loaded.', {exact: false}).waitFor({timeout: 20_000});
     await p.goto(s.base + '/' + large.review);
@@ -274,9 +309,10 @@ c.commit()
     await p.getByText('The other candidates could not be loaded', {exact: false}).waitFor();
     assert.equal(await p.locator('.cand-list li').count(), 1000);
     await p.locator('#review-note').waitFor();
-    await p.unroute(supplemental);
+    await p.unroute(secondPage);
     await p.getByRole('button', {name: 'Retry', exact: true}).click();
     await p.getByText('The other candidates could not be loaded', {exact: false}).waitFor({state: 'detached', timeout: 20_000});
+    assert.equal(await p.locator('.cand-list li').count(), total);
   });
-  console.log('PASS a failing supplemental request keeps the first page and is reported');
+  console.log('PASS a failing later page keeps the first one and is reported');
 };

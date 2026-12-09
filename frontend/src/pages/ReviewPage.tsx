@@ -478,9 +478,9 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
         >
           {partialError
             ? `The other candidates could not be loaded (${partialError.message}). The ones shown can be reviewed. `
-            : "The counts above cover the loaded candidates. Review some, then load the next ones. "}
+            : "The search found more candidates after this list was loaded. "}
           <button type="button" className="btn btn-secondary btn-sm" disabled={data.loading} onClick={data.reload}>
-            {data.loading ? "Loading…" : partialError ? "Retry" : "Load more"}
+            {data.loading ? "Loading…" : partialError ? "Retry" : "Refresh"}
           </button>
         </Notice>
       )}

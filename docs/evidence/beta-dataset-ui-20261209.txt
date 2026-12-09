@@ -1,0 +1,37 @@
+Member removal, server thumbnails and offset paging — 9 December 2026
+Branch feat/beta-members-thumbnails-paging on main 520cbb1 (uncommitted at the time of the run).
+macOS arm64, Node 26.11.1, npm 11.20.0, Vitest 4.1.12, Playwright 1.62.1, mock model, temporary SQLite.
+
+== npm test
+ Test Files  12 passed (12)
+      Tests  192 passed (192)
+
+== npm run build
+✓ built in 430ms
+
+== ENGINE=webkit node qa/integration.cjs (integration + dataset UI, last of three passing reruns)
+BROWSER webkit 26.5 darwin arm64
+PASS reauthentication, pending save, SQLite and OpenLABEL
+PASS draft recovered after 503; cross-tab logout and account replacement discarded prior drafts
+PASS pending upload canceled on heartbeat 503
+PASS dataset administrator membership, two uploads, native search history, cancel/retry, protected source/clip and deletion
+PASS unedited Accept and Reject at video end
+PASS annotator can review assigned candidates and cannot manage or export
+PASS administrator adds, invites, assigns after acceptance and removes members
+PASS dataset administrator adds and removes Annotators only, and never lists accounts
+PASS annotator sees no member controls
+PASS protected candidate thumbnails render once per candidate
+PASS Refresh replaces a decision saved earlier with the server state
+PASS thumbnail fallback for a missing, corrupt or non-image reply; failed clips still get a picture
+PASS every candidate of a queue larger than one API page is listed
+PASS a failing later page keeps the first one and is reported
+
+Other runs, exit code and PASS count:
+- chromium qa/integration.cjs --dataset-ui: exit 0, 8 PASS
+- webkit qa/integration.cjs --dataset-ui: exit 0, 8 PASS
+- chromium qa/integration.cjs: exit 0, 14 PASS
+- chromium / webkit qa/integration.cjs --review-ux: exit 0, 5 PASS each
+- chromium / webkit qa/session-recovery.mjs: exit 0, 4 PASS each
+- webkit qa/integration.cjs: first run exit 1 after 10 PASS (Playwright TimeoutError; the log was overwritten), then three reruns exit 0 with 14 PASS
+
+Not run: --beta suite, scale fixture, Firefox, physical devices, backend suite (no backend change).

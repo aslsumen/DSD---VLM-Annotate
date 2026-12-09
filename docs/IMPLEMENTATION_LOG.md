@@ -1291,3 +1291,32 @@ helper; `fetchMedia` in `frontend/src/lib/api.ts` allowlists media paths and wou
 is added; there is no members screen), rerunning a search for newly uploaded videos is still unimplemented (PB-52),
 the candidate lists carry no total count, and reviewer identity is still taken from the request body rather than the
 session.
+
+## 2026-12-09 — Member removal, server thumbnails and full candidate paging
+
+**Goal:** use the three routes added on 2026-12-08 (PR #81) in the dataset and review screens (USR-3, USR-4, QA-002,
+large queues).
+
+**Changed:** `frontend/src` (`api.searchCandidates`, `api.removeMember`, `candidateThumbnailUrl`, `fetchMedia`
+allowlist, `lib/thumbnails.ts`, `lib/members.ts`, `MembersPanel`, `CandidateThumbnail`, review and search page
+banners), `frontend/qa/dataset-ui.cjs`. No backend change.
+
+**Decisions:**
+- Candidates are read in pages of 1,000 with `offset` until a page is incomplete, as `listSearches` already does,
+  because the listing has no total. Rows are deduplicated by id in case the search adds one between two pages.
+  This replaces the per-status reads and **Load more**.
+- A failure of a later page on the server or network side keeps the rows already read (with **Retry**); the first
+  page, access errors and cancellation still fail the load, as before.
+- Thumbnails are kept as data URLs (no release needed) in the per-screen store; four reads at a time because each
+  one runs ffmpeg on the server. The frame comes from the source video, so the clip status no longer matters.
+- The **Remove** button follows the API rules: Administrators remove anyone; Dataset Administrators remove Annotators
+  only and never themselves. A member already removed elsewhere (`404 MEMBER_NOT_FOUND`) reloads the list with a note.
+
+**Open items / blockers:**
+- Password reset / session refresh: `feat/auth-refresh-reset` has no PR yet; the reset token is not delivered
+  outside the server log, which needs a product decision.
+- Pending invitations cannot be listed or revoked.
+
+**Results:** 192 frontend unit tests and the build pass. Chromium and WebKit: dataset UI (8), integration (14),
+review UX (5) and session recovery (4) pass; one WebKit integration run of four timed out and passed on the three
+reruns. [Evidence](evidence/beta-dataset-ui-20261209.txt)
