@@ -334,6 +334,14 @@ class Candidate(Base):
     )
     clip_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
+    #: Monotonic validator for this candidate's review history.  Bumped by every
+    #: save and clear and returned as the ``ETag``; an integer survives a clock
+    #: that repeats and distinguishes the lifetimes of a re-created decision,
+    #: which a timestamp cannot (docs/REVIEW_API_CONTRACT.md §5.1).
+    review_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
 
     job: Mapped[ProcessingJob] = relationship(back_populates="candidates")
@@ -375,7 +383,15 @@ class Annotation(Base):
     corrected_start_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
     corrected_end_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
     note: Mapped[str] = mapped_column(Text, nullable=False, default="")
-    reviewer: Mapped[str] = mapped_column(String(100), nullable=False, default="anonymous")
+    reviewer: Mapped[str] = mapped_column(String(200), nullable=False, default="anonymous")
+    #: The authenticated user who saved the current decision.  ``NULL`` for rows
+    #: written before accounts existed, which the authorization matrix treats as
+    #: unowned (docs/REVIEW_API_CONTRACT.md §4).  ``SET NULL`` on user deletion so
+    #: a reviewed decision is never deleted along with its author, and a reused
+    #: account id can never inherit somebody else's decisions.
+    reviewer_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime, default=utcnow, onupdate=utcnow, nullable=False
