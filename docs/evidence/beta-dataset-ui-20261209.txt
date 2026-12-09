@@ -46,3 +46,13 @@ commit 6c8c9b5 and pass on the fix.
 - chromium / webkit qa/integration.cjs --review-ux: exit 0, 5 PASS each
 - chromium / webkit qa/session-recovery.mjs: exit 0, 4 PASS each
 Not rerun after the fixes: full webkit qa/integration.cjs (its dataset UI part ran above).
+
+== Second review (same day): failing reread, unknown total on the search page
+npm test: 12 files, 204 tests passed. npm run build: passed.
+The four new reread tests (503, 500, network failure on the first page of a new read; list that keeps changing keeps
+every row) fail on commit e22d746 and pass on the fix.
+- chromium qa/integration.cjs --dataset-ui: exit 0, 11 PASS (adds "a new read that fails keeps the candidates already
+  read" and "a list that keeps changing gives the known count and offers Retry")
+- webkit qa/integration.cjs --dataset-ui: exit 0, 11 PASS
+- chromium qa/integration.cjs: exit 0, 17 PASS
+Not rerun in this round: review UX and session recovery (ReviewPage unchanged), full webkit qa/integration.cjs.

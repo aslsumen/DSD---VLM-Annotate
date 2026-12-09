@@ -118,8 +118,56 @@ describe("searchCandidates paging", () => {
     }));
     const result = await api.searchCandidates(3);
     expect(result.partialError).toMatchObject({ code: "CANDIDATES_CHANGED" });
-    expect(result.candidates.length).toBeGreaterThan(CANDIDATE_PAGE_LIMIT);
+    // The rows of every read are kept, once each: every original row and the added ones that were read.
+    const ids = result.candidates.map((candidate) => candidate.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toEqual(expect.arrayContaining([...rows(CANDIDATE_PAGE_LIMIT + 10).map((c) => c.id), 100_000, 100_001]));
     expect(requests).toHaveLength(2 * CANDIDATE_READ_ATTEMPTS);
+  });
+
+  /** A row added after the first page, then `reread` answers the first page of the new read. */
+  function overlapThen(reread: () => Response) {
+    const data = rows(CANDIDATE_PAGE_LIMIT + 5);
+    const added = { ...data[0], id: 9999, start_seconds: -1 } as Candidate;
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      requests.push(input);
+      if (requests.length === 3) return reread();
+      const offset = Number(new URL(input, "http://api.test").searchParams.get("offset"));
+      const current = requests.length === 1 ? data : [added, ...data];
+      return new Response(JSON.stringify(current.slice(offset, offset + CANDIDATE_PAGE_LIMIT)));
+    }));
+    return { data, requests };
+  }
+
+  it.each([503, 500])("keeps the rows read before a new read whose first page answers %i", async (status) => {
+    const { data, requests } = overlapThen(apiFailure(status));
+    const result = await api.searchCandidates(3);
+    expect(requests).toEqual([url(0), url(1000), url(0)]);
+    // Every row of the interrupted read, in server order: nothing that was shown is lost.
+    expect(result.candidates.map((candidate) => candidate.id)).toEqual(data.map((candidate) => candidate.id));
+    expect(result.partialError).toMatchObject({ status, code: "BOOM" });
+  });
+
+  it("keeps the rows read before a new read that cannot reach the server", async () => {
+    overlapThen(() => { throw new TypeError("offline"); });
+    const result = await api.searchCandidates(3);
+    expect(result.candidates).toHaveLength(CANDIDATE_PAGE_LIMIT + 5);
+    expect(result.partialError).toMatchObject({ status: 0 });
+  });
+
+  it.each([401, 403, 404])("still fails as a whole when a new read answers %i", async (status) => {
+    overlapThen(apiFailure(status));
+    await expect(api.searchCandidates(3)).rejects.toMatchObject({ status });
+  });
+
+  it("still stops at a cancellation during a new read", async () => {
+    const controller = new AbortController();
+    overlapThen(() => {
+      controller.abort();
+      return controller.signal.throwIfAborted() as never;
+    });
+    await expect(api.searchCandidates(3, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
   });
 
   it.each([500, 503])("keeps the pages already read when a later page answers %i", async (status) => {

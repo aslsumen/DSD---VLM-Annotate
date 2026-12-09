@@ -1331,3 +1331,13 @@ reruns. [Evidence](evidence/beta-dataset-ui-20261209.txt)
   measured in review).
 - Results: 197 unit tests and the build pass; dataset UI (9) in Chromium and WebKit, integration (15) in Chromium,
   review UX (5) and session recovery (4) in both. The new paging tests fail on the previous code.
+
+**Second review (same day):**
+- A new read that failed on its first page emptied the review list: the rows of the interrupted read were dropped and
+  any failure at offset 0 was treated as the initial load failing. The rows of earlier reads are now kept and returned
+  with the failure (5xx, network); access errors and cancellation still fail the load. A read that completes stands
+  alone, since rows from earlier reads may have been deleted since.
+- When the list changed during every read, the search page showed "N of N candidates are loaded" next to "some may be
+  missing". It now gives the known count only.
+- Results: 204 unit tests and the build pass (the four new reread tests fail on `e22d746`); dataset UI (11) in Chromium
+  and WebKit, integration (17) in Chromium.

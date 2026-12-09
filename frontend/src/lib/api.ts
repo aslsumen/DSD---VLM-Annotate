@@ -368,17 +368,21 @@ export const api = {
    * orders rows by (video, start, rank, id). A row inserted before the offset while
    * the pages are read shifts the later ones, so a row seen twice means the list
    * changed and one row may be missing: the read starts over, a few times at most,
-   * then reports `CANDIDATES_CHANGED`. When a later page fails on the server or
-   * network side, the rows already read are returned with the failure in
-   * `partialError`.
+   * then reports `CANDIDATES_CHANGED`. When a page after the very first one fails on
+   * the server or network side, including the first page of a new read, the rows
+   * already read are kept and the failure is returned in `partialError`.
    */
   async searchCandidates(
     id: number,
     signal?: AbortSignal,
   ): Promise<{ candidates: Candidate[]; partialError: ApiError | null }> {
-    let byId = new Map<number, Candidate>();
+    // Rows from the reads that were interrupted by a change, kept in case a later read fails.
+    const earlier = new Map<number, Candidate>();
+    let read = new Map<number, Candidate>();
+    const kept = () => serverOrder([...new Map([...earlier, ...read]).values()]);
     for (let attempt = 0; attempt < CANDIDATE_READ_ATTEMPTS; attempt += 1) {
-      byId = new Map();
+      for (const [key, candidate] of read) earlier.set(key, candidate);
+      read = new Map();
       let changed = false;
       for (let offset = 0; !changed; offset += CANDIDATE_PAGE_LIMIT) {
         let page: Candidate[];
@@ -388,21 +392,23 @@ export const api = {
             { signal },
           );
         } catch (failure) {
-          // The first page, cancellation and access errors (401, 403, 404) fail the whole load.
-          if (offset === 0 || !(failure instanceof ApiError) || (failure.status !== 0 && failure.status < 500)) {
+          // Nothing read yet, cancellation and access errors (401, 403, 404) fail the whole load.
+          const nothingRead = attempt === 0 && offset === 0;
+          if (nothingRead || !(failure instanceof ApiError) || (failure.status !== 0 && failure.status < 500)) {
             throw failure;
           }
-          return { candidates: [...byId.values()], partialError: failure };
+          return { candidates: kept(), partialError: failure };
         }
         for (const candidate of page) {
-          if (byId.has(candidate.id)) changed = true;
-          byId.set(candidate.id, candidate);
+          if (read.has(candidate.id)) changed = true;
+          read.set(candidate.id, candidate);
         }
-        if (!changed && page.length < CANDIDATE_PAGE_LIMIT) return { candidates: [...byId.values()], partialError: null };
+        // A complete read stands alone: rows from earlier reads may have been deleted since.
+        if (!changed && page.length < CANDIDATE_PAGE_LIMIT) return { candidates: [...read.values()], partialError: null };
       }
     }
     return {
-      candidates: [...byId.values()],
+      candidates: kept(),
       partialError: new ApiError(
         0,
         "CANDIDATES_CHANGED",
@@ -621,6 +627,12 @@ export async function downloadExport(exportId: number, filename: string): Promis
   anchor.click();
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+/** The candidate listing order: (video, start, rank, id). */
+function serverOrder(candidates: Candidate[]): Candidate[] {
+  return candidates.sort((a, b) =>
+    a.video_id - b.video_id || a.start_seconds - b.start_seconds || a.rank - b.rank || a.id - b.id);
 }
 
 export function isApiError(value: unknown): value is ApiError {

@@ -140,7 +140,9 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
 
       {(hidden > 0 || partialError) && (
         <Notice tone={partialError ? "warning" : undefined}>
-          {candidates.length} of {total} candidates are loaded. The review status counts cover the loaded ones.{" "}
+          {/* The total is unknown when the list changed while it loaded: give only the known count. */}
+          {hidden > 0 ? `${candidates.length} of ${total} candidates are loaded.` : `${candidates.length} candidates are loaded.`}{" "}
+          The review status counts cover the loaded ones.{" "}
           {partialError ? `${partialLoadMessage(partialError)} ` : "The search found more after this page was loaded. "}
           <button type="button" className="btn btn-secondary btn-sm" disabled={data.loading} onClick={data.reload}>
             {partialError ? "Retry" : "Refresh"}

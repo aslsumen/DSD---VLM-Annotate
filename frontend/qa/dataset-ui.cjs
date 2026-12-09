@@ -358,4 +358,57 @@ c.commit()
   const listed = await s.json('get', '/searches/' + large.searchId + '/candidates?limit=1000&offset=1000', 200, admin);
   assert.equal(listed.length, total + 1 - 1000);
   console.log('PASS a candidate added between two pages is listed');
+
+  // Same as above, then the new read fails: the rows already read stay on screen.
+  const insertFirst = () => run(python, ['-c', `
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+cols = [r[1] for r in c.execute("pragma table_info(candidates)") if r[1] != "id"]
+row = dict(zip(cols, c.execute("select %s from candidates where search_id=? order by video_id, start_seconds, rank, id limit 1" % ",".join(cols), (sys.argv[2],)).fetchone()))
+row["rank"] = c.execute("select min(rank) from candidates where search_id=?", (sys.argv[2],)).fetchone()[0] - 1
+c.execute("insert into candidates (%s) values (%s)" % (",".join(cols), ",".join("?" * len(cols))), [row[k] for k in cols])
+c.commit()
+`, s.db, String(large.searchId)]);
+  const candidatePage = url => url.pathname.endsWith('/searches/' + large.searchId + '/candidates');
+  const searchTotal = async () => (await s.json('get', '/searches/' + large.searchId, 200, admin)).candidates_total;
+  await context(async (_, p) => {
+    const before = await searchTotal();
+    const offsets = [];
+    await p.route(candidatePage, async route => {
+      const offset = new URL(route.request().url()).searchParams.get('offset');
+      offsets.push(offset);
+      if (offsets.length === 2) await insertFirst();
+      if (offsets.length === 3) return route.fulfill({status: 503, json: {code: 'UNAVAILABLE', message: 'busy'}});
+      await route.continue();
+    });
+    await open(s, p, large.review, await login(s));
+    await p.getByText('The other candidates could not be loaded (busy)', {exact: false}).waitFor({timeout: 20_000});
+    assert.deepEqual(offsets, ['0', '1000', '0']);
+    assert.equal(await p.locator('.cand-list li').count(), before);
+    await p.locator('#review-note').waitFor();
+    await p.unroute(candidatePage);
+    await p.getByRole('button', {name: 'Retry', exact: true}).click();
+    await p.waitForFunction(n => document.querySelectorAll('.cand-list li').length === n, before + 1, {timeout: 20_000});
+  });
+  console.log('PASS a new read that fails keeps the candidates already read');
+
+  // A list that changes during every read: known count only, a warning and Retry.
+  await context(async (_, p) => {
+    await p.route(candidatePage, async route => {
+      if (new URL(route.request().url()).searchParams.get('offset') === '1000') await insertFirst();
+      await route.continue();
+    });
+    await open(s, p, large.search, await login(s));
+    const notice = p.getByText('candidates are loaded.', {exact: false});
+    await notice.waitFor({timeout: 20_000});
+    const text = await notice.innerText();
+    assert.match(text, /^\d+ candidates are loaded\./, text);
+    await p.getByText('The search added candidates while the list was loading', {exact: false}).waitFor();
+    await p.getByRole('button', {name: 'Retry', exact: true}).waitFor();
+    await p.unroute(candidatePage);
+    await p.goto(s.base + '/' + large.review);
+    await p.locator('#review-note').waitFor({timeout: 20_000});
+    await p.waitForFunction(n => document.querySelectorAll('.cand-list li').length === n, await searchTotal(), {timeout: 20_000});
+  });
+  console.log('PASS a list that keeps changing gives the known count and offers Retry');
 };

@@ -13,7 +13,7 @@ The full npm audit dropped from two critical and one moderate finding to zero. T
 | Queues past 1,000 candidates | **Fixed**: every candidate is listed through `offset` paging. |
 | Password reset / refresh UI | **Blocked** until the API is merged. |
 
-197 frontend unit tests and the build pass after the review fixes (overlapping pages, Administrator removal wording, reviewer lookup). Chromium and WebKit: dataset UI, review UX and session recovery pass; one earlier WebKit integration run of four timed out (see evidence). [Evidence](evidence/beta-dataset-ui-20261209.txt)
+204 frontend unit tests and the build pass after two review rounds (overlapping pages and failing rereads, Administrator removal wording, reviewer lookup, unknown total). Chromium and WebKit: dataset UI, review UX and session recovery pass; one earlier WebKit integration run of four timed out (see evidence). [Evidence](evidence/beta-dataset-ui-20261209.txt)
 
 # Dataset UI update — 7 December 2026
 
