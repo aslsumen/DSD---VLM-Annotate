@@ -128,18 +128,23 @@ A client that already holds a decision sends it back with the write:
 
 ```
 PUT /api/v1/candidates/42/annotation
-If-Match: "2026-12-08T10:14:33.882041Z"
+If-Match: "7"
 ```
 
-The value is the `ETag` returned by the previous save or read — a canonical form of
-`annotation.updated_at`, independent of how the JSON renders the datetime. The server applies the
-update as a compare-and-swap inside the transaction:
+The value is the `ETag` returned by the previous save or read: `candidates.review_version`, a counter
+bumped by every save and every clear. A counter is used instead of a timestamp because a clock can
+repeat or move backwards, and because a decision that is cleared and re-created must not hand the new
+version the old one's token.
+
+The server claims the next version with a conditional bump and writes the decision in the same
+transaction:
 
 ```sql
-UPDATE annotations SET ... WHERE id = :id AND updated_at = :expected_updated_at
+UPDATE candidates SET review_version = review_version + 1
+WHERE id = :id AND review_version = :expected
 ```
 
-If the row was changed in between, the statement matches nothing:
+If the version moved in between, the bump matches nothing and the request answers `412` (below).
 
 - **`412 REVIEW_STALE_WRITE`**, with `details.current` holding the annotation that won.
 - The losing write changes nothing. The first decision and its interval remain intact.
@@ -216,9 +221,13 @@ history, so this is the recommendation.
 
 - **`payload.reviewer`** stays in `AnnotationUpsert` for one release and is ignored when a session
   exists. Removing it from the schema is a separate change once the UI no longer sends it.
-- **Migration**: `annotations.reviewer_user_id` is nullable, so existing rows keep working. A one-off
-  backfill can match the stored `reviewer` text against `users.full_name` / `users.email` where the
-  match is unique; anything ambiguous stays `NULL` and becomes "unowned" (§4).
+- **Migration**: two revisions. `e7c1a4d9b2f6` adds `annotations.reviewer_user_id`; `f3c8b1a6d4e2`
+  attaches the `users.id` foreign key, widens `annotations.reviewer` to 200 characters and adds
+  `candidates.review_version`. They are split on purpose: the first one may already be applied to a
+  database, and rewriting a revision alembic has recorded would make it skip the new work. Existing
+  rows keep `NULL` as the owner. A one-off backfill can match the stored `reviewer` text against
+  `users.full_name` / `users.email` where the match is unique; anything ambiguous stays `NULL` and
+  becomes "unowned" (§4).
 - **Legacy project-owned candidates** keep their current open behaviour until the legacy path is
   retired; this contract does not widen or narrow it.
 - **No change** to the candidate listing filters, the read authorization, the export schema (Tariq,
