@@ -328,6 +328,8 @@ async function reviewCache(s, ctx, p, project) {
   await p.waitForFunction(() => window.heldClipSignal.aborted);
   await clip.click();
   await ready();
+  // Thumbnail decoding holds its own short-lived URL; measure the player cache once rows have settled.
+  await p.waitForFunction(() => !document.querySelector('.cand__thumb[data-thumb="loading"]'));
   assert.equal(await p.evaluate(() => liveReviewUrls.size),2);
   await note(p).fill('Cache expiry draft');
   await expire(s,admin);
@@ -370,7 +372,7 @@ async function tabDrafts(s,ctx,p,project) {
   await open(s,other,'#/users');
   await head(other,'Users').waitFor();
   await p.getByLabel('Video timeline legend').waitFor();
-  await other.getByText(/Dataset membership is managed through the dataset API/).waitFor();
+  await other.getByText(/Open a dataset to add members/).waitFor();
   const replacementToken = await login(s);
   const verified = p.waitForResponse(r => r.url() === url && r.request().headers().authorization === 'Bearer ' + replacementToken);
   await storage(other,replacementToken);
@@ -649,6 +651,9 @@ async function annotatorAccess(s,p,fixture) {
         await context(s, (_,p)=>datasetLifecycle(s,p,project));
         return;
       }
+      const datasetUi = () => require('./dataset-ui.cjs').runDatasetUi({server:s, context:use => context(s,use),
+        freshFixture:() => makeFixtures(s), open, login, uiLogin, auth, head, run, python, password:secret, emailA, emailB});
+      if (process.argv.includes('--dataset-ui')) return datasetUi();
       if (process.argv.includes('--beta')) {
         const { runBeta } = require('./beta.cjs');
         await runBeta({server:s, fixture:project, admin:await login(s), annotator:await login(s,emailB),
@@ -666,6 +671,7 @@ async function annotatorAccess(s,p,fixture) {
       console.log('PASS unedited Accept and Reject at video end');
       const assigned = await makeFixtures(s);
       await context(s, (_,p)=>annotatorAccess(s,p,assigned));
+      await datasetUi();
     });
   } finally {
     await browser?.close();

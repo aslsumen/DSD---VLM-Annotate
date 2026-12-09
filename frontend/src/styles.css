@@ -1483,6 +1483,40 @@ a.dataset-card:hover {
   color: #d4d4d7;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+  position: relative;
+  overflow: hidden;
+}
+.cand__thumb img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.cand__time {
+  position: relative;
+  line-height: 1.2;
+}
+.cand__thumb[data-thumb="ready"] .cand__time {
+  padding: 0 3px;
+  background: rgb(0 0 0 / 65%);
+  color: #fff;
+}
+.members__form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+.members__email {
+  flex: 1 1 260px;
+  max-width: 420px;
+}
+.members .field-error {
+  flex-wrap: wrap;
+}
+.members {
+  margin-top: 28px;
 }
 .cand__body {
   flex: 1;

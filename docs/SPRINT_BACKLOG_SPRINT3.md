@@ -177,9 +177,9 @@ plus `GET/DELETE /exports/{id}` and download re-scoped to datasets — migration
 `DELETE /datasets/{id}/members/{user_id}` (204, annotations kept). Tests: `test_dataset_export.py` (5),
 `test_searches.py` +4 paging (65 functions/66 collected), `test_dataset_authz.py` at 18, `test_storage_gc.py` at 13 —
 **234 collected (233 run, 1 skipped without `GEMINI_API_KEY`)**, not yet run for this document. Frontend side: the
-export screen was rebuilt on the dataset-scoped routes; paging, thumbnails and revocation are still unused
-(`searchCandidates` is `?limit=1000`, there is no thumbnail helper and `fetchMedia` allowlists media URLs, so it must
-learn the new path; there is no members screen).
+export screen was rebuilt on the dataset-scoped routes; `offset` paging, the thumbnail route and revocation are still unused
+(`searchCandidates` is `?limit=1000`, thumbnails come from preview clips and `fetchMedia` allowlists media URLs, so it must
+learn the new path; the members screen cannot remove yet).
 
 **Total committed:** ~99 SP. **This is likely more than the team can absorb in two weeks without capacity
 data** (R-22). Triage proposal: S3-01…S3-07 and S3-14 are the minimum; S3-08…S3-13 can slip into Sprint 4 if

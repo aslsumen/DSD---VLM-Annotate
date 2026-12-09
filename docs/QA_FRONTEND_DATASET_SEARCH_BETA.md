@@ -1,8 +1,24 @@
-# OBS-001 frontend dependency remediation — 8 December 2026
+# OBS-001 frontend dependency remediation — 9 December 2026
 
-On the OBS-001 branch based on `e6716af`, Vitest and `@vitest/mocker` moved from 3.2.7 to 4.1.12. The installed tree no longer contains `tinypool` (previously 1.1.1). This addresses the affected versions in Dependabot alerts #1–#5 locally. GitHub alert closure is pending a Dependabot scan of the updated default branch.
+After merging `origin/main` at `f882588` into the OBS-001 branch, Vitest and `@vitest/mocker` moved from 3.2.7 to 4.1.12. The installed tree no longer contains `tinypool` (previously 1.1.1). This addresses the affected versions in Dependabot alerts #1–#5 locally. GitHub alert closure is pending a Dependabot scan of the updated default branch.
 
-The full npm audit dropped from two critical and one moderate finding to zero. The production-only audit remained at zero. A clean `npm ci` passed with Node 22.23.2 and npm 10.9.8. All 123 tests across nine files passed, followed by successful TypeScript and Vite 7.3.7 production build checks. Earlier OBS-001 entries below record prior builds.
+The full npm audit dropped from two critical and one moderate finding to zero. The production-only audit remained at zero. A clean `npm ci` passed with Node 22.23.2 and npm 10.9.8. All 176 tests across 12 files passed, followed by successful TypeScript and Vite 7.3.7 production build checks. Earlier OBS-001 entries below record prior builds.
+
+# Dataset UI update — 7 December 2026
+
+| Item | Status |
+|---|---|
+| QA-002 · Thumbnails | **Implemented**, with fallback. Retail Safari and mobile not checked. |
+| USR-3 · Membership UI | **Partly implemented.** List, add and invite work for the roles the API allows. Removal is blocked: no API route. |
+| Users page copy | **Fixed.** |
+| Queues past 1,000 candidates | **Mitigated** per review status; a server `offset` is still needed beyond 1,000 per status. |
+| Password reset / refresh UI | **Blocked** until the API is merged. |
+
+161 frontend unit tests passed; Chromium and WebKit browser suites passed apart from the failures already present on `main`. Firefox did not run. [Evidence](evidence/beta-dataset-ui-20261207.txt)
+
+8 December, after the PR #79 review: stale verdicts after **Load more** and the loss of the first page on a failed supplemental request are fixed; REV-1 stays partial because preview playback extends beyond the candidate interval. 176 unit tests passed. [Evidence](evidence/beta-dataset-ui-20261208.txt)
+
+Later sections that list these items as open describe the 3–5 December baselines.
 
 # Current review behavior — 5 December 2026
 

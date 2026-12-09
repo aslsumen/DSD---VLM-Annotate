@@ -155,6 +155,19 @@ Behavioural guarantees of that API (timestamps, unreviewed semantics, error enve
 tested by the pytest suite (see [TEST_PLAN.md](TEST_PLAN.md) for the current inventory; the four live-Gemini
 tests skip when the provider is unavailable). They are the part to carry into the new contract.
 
+**Client use added 2026-12-07.** The dataset page uses `GET/POST /api/v1/datasets/{id}/members` (`{email}`).
+`GET /api/v1/searches/{id}/candidates` caps `limit` at 1000 and takes `offset`, which the client does not use yet; when a page is full it
+also requests `review_state=unreviewed`, `verdict=true_positive` and `verdict=false_positive`. Review thumbnails
+read `GET /api/v1/candidates/{id}/clip?use=thumbnail` (the query is ignored by the server).
+
+Added on the server on 2026-12-08 for these screens, **not yet used by the client**:
+
+| Route | Purpose |
+|---|---|
+| `DELETE /api/v1/datasets/{id}/members/{user_id}` → 204 | Revoke a membership (a Dataset Administrator may only remove annotators) |
+| `offset` on `GET /api/v1/searches/{id}/candidates` | List every candidate of a very large search |
+| `GET /api/v1/candidates/{id}/thumbnail` → `image/jpeg` | Replace clip downloads in the review list |
+
 **Job cancel and lost workers.** `POST /api/v1/jobs/{id}/cancel` works on `queued` and `running` jobs; a running
 worker stops at its next progress tick and its result is discarded. A running job whose worker stops
 heart-beating is requeued with `error_code=WORKER_LOST` (status `queued`, attempts kept), or set to `failed`

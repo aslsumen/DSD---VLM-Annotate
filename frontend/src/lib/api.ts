@@ -15,6 +15,7 @@ import type {
   AnnotationInput,
   Candidate,
   DatasetExport,
+  DatasetMember,
   ExportCreated,
   Health,
   InvitationCreated,
@@ -32,6 +33,8 @@ export const API_BASE = "/api/v1";
 // Holds the session token returned by POST /auth/login (or a deployment-wide
 // VLM_API_TOKEN in older setups). Sent as `Authorization: Bearer <token>`.
 export const TOKEN_STORAGE_KEY = "vlm-annotate.api-token";
+/** Largest `limit` accepted by `GET /searches/{id}/candidates`, which has no offset. */
+export const CANDIDATE_PAGE_LIMIT = 1000;
 
 export class ApiError extends Error {
   readonly status: number;
@@ -213,7 +216,12 @@ async function parseResponse<T>(response: Response): Promise<T> {
   if (response.status === 204) {
     return undefined as unknown as T;
   }
-  const text = await response.text();
+  const text = await response.text().catch((failure: unknown) => {
+    if (!(failure instanceof TypeError)) throw failure;
+    if (response.ok) throw networkError();
+    // The headers still identify the HTTP error when the body is interrupted.
+    return "";
+  });
   const parsed = parseJson(text);
   if (!response.ok) {
     const body = toErrorBody(parsed.value);
@@ -349,8 +357,44 @@ export const api = {
   changeSearch: (datasetId: number, id: number, operation: "cancel" | "retry") =>
     request<SearchDetail>(`/datasets/${datasetId}/searches/${id}/${operation}`, { method: "POST" }),
 
-  searchCandidates: (id: number, signal?: AbortSignal) =>
-    request<Candidate[]>(`/searches/${id}/candidates?limit=1000`, { signal }),
+  /**
+   * Candidates of a search. The route returns at most 1,000 rows and has no
+   * offset, so a full page is completed with one request per review status. That
+   * reaches up to 1,000 unreviewed, accepted and rejected candidates each, and
+   * reviewing brings the next unreviewed ones within reach. When one of those
+   * requests fails on the server or network side, the rows already read are
+   * returned with the failure in `partialError`.
+   */
+  async searchCandidates(
+    id: number,
+    signal?: AbortSignal,
+  ): Promise<{ candidates: Candidate[]; partialError: ApiError | null }> {
+    const page = (filter: string) =>
+      request<Candidate[]>(`/searches/${id}/candidates?limit=${CANDIDATE_PAGE_LIMIT}${filter}`, { signal });
+    const first = await page("");
+    if (first.length < CANDIDATE_PAGE_LIMIT) return { candidates: first, partialError: null };
+    let partialError: ApiError | null = null;
+    const rest = await Promise.all(
+      ["&review_state=unreviewed", "&verdict=true_positive", "&verdict=false_positive"].map((filter) =>
+        page(filter).catch((failure: unknown) => {
+          // Cancellation and access errors (401, 403, 404) still fail the whole load.
+          if (!(failure instanceof ApiError) || (failure.status !== 0 && failure.status < 500)) throw failure;
+          partialError = failure;
+          return [];
+        })),
+    );
+    const byId = new Map([first, ...rest].flat().map((candidate) => [candidate.id, candidate]));
+    const candidates = [...byId.values()].sort(
+      (a, b) => a.video_id - b.video_id || a.start_seconds - b.start_seconds || a.rank - b.rank,
+    );
+    return { candidates, partialError: partialError as ApiError | null };
+  },
+
+  listMembers: (datasetId: number, signal?: AbortSignal) =>
+    request<DatasetMember[]>(`/datasets/${datasetId}/members`, { signal }),
+
+  addMember: (datasetId: number, email: string) =>
+    request<DatasetMember>(`/datasets/${datasetId}/members`, { method: "POST", body: { email } }),
 
   listVideos: (datasetId: number, signal?: AbortSignal) =>
     request<Video[]>(`/datasets/${datasetId}/videos`, { signal }),

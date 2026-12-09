@@ -16,6 +16,7 @@
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 
+import { CandidateThumbnail } from "../components/CandidateThumbnail";
 import {
   AriaLive,
   Dialog,
@@ -33,13 +34,17 @@ import { useApiData, useStoredBoolean, useStoredString } from "../lib/hooks";
 import {
   countReview,
   finalBounds,
+  hiddenCandidates,
   reviewStatus,
   summarizeSearch,
   videoReviewer,
+  withSavedReviews,
   type ReviewStatus,
+  type SavedReview,
 } from "../lib/search";
 import { moveReviewBound, reviewInterval, reviewSeconds } from "../lib/reviewBounds";
 import { useSession, type ReviewDraft } from "../lib/session";
+import { createThumbnailStore } from "../lib/thumbnails";
 import type { Candidate, Video } from "../types";
 
 type Filter = "all" | ReviewStatus;
@@ -75,9 +80,14 @@ function isTyping(target: EventTarget | null): boolean {
 
 export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchId: number }) {
   const session = useSession();
-  const data = useApiData((signal) => loadSearch(datasetId, searchId, signal), [datasetId, searchId]);
+  // Orders loads and saves, so that a refresh replaces the decisions saved before it.
+  const clock = useRef(0);
+  const data = useApiData(async (signal) => {
+    const startedAt = ++clock.current;
+    return { ...(await loadSearch(datasetId, searchId, signal)), startedAt };
+  }, [datasetId, searchId]);
 
-  const [saved, setSaved] = useState<Record<number, Candidate>>({});
+  const [saved, setSaved] = useState<Record<number, SavedReview>>({});
   const [filter, setFilter] = useState<Filter>("all");
   const [sort, setSort] = useState<Sort>("confidence");
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -92,6 +102,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   const [autoAdvance, setAutoAdvance] = useStoredBoolean("vlm-annotate.auto-advance", true);
   const [openReviewer, setOpenReviewer] = useStoredString("vlm-annotate.reviewer", "");
 
+  const [thumbnails] = useState(() => createThumbnailStore());
   const videoRef = useRef<HTMLVideoElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
   const dragging = useRef<"start" | "end" | null>(null);
@@ -100,7 +111,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   const reviewer = session.user ? session.reviewerName : openReviewer.trim() || "anonymous";
 
   const candidates = useMemo(
-    () => (data.data?.candidates ?? []).map((candidate) => saved[candidate.id] ?? candidate),
+    () => (data.data ? withSavedReviews(data.data.candidates, saved, data.data.startedAt) : []),
     [data.data, saved],
   );
   const videoById = useMemo(
@@ -249,13 +260,18 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   function nextUnreviewed(fromId = selected?.id) {
     const index = visible.findIndex((candidate) => candidate.id === fromId);
     const after = [...visible.slice(index + 1), ...visible.slice(0, Math.max(0, index))];
-    const next = after.find((candidate) => !candidate.annotation && !saved[candidate.id]?.annotation);
+    const next = after.find((candidate) => !candidate.annotation);
     if (next) select(next);
   }
 
   function moveBound(which: "start" | "end", seconds: number) {
     const value = moveReviewBound(seconds, duration);
     editDraft(which === "start" ? { startText: String(value) } : { endText: String(value) });
+  }
+
+  function keepSaved(candidate: Candidate) {
+    const review = { candidate, at: ++clock.current };
+    setSaved((current) => ({ ...current, [candidate.id]: review }));
   }
 
   async function decide(verdict: "true_positive" | "false_positive") {
@@ -271,13 +287,12 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
         reviewer,
       });
       if (drafts.get(draftKey(selected.id)) === draft) drafts.delete(draftKey(selected.id));
-      const merged = withAnnotation(selected, result.annotation);
-      setSaved((current) => ({ ...current, [selected.id]: merged }));
+      keepSaved(withAnnotation(selected, result.annotation));
       setLive(`Candidate ${verdict === "true_positive" ? "accepted" : "rejected"}.`);
       if (autoAdvance) {
         const index = visible.findIndex((candidate) => candidate.id === selected.id);
         const after = [...visible.slice(index + 1), ...visible.slice(0, index)];
-        const next = after.find((candidate) => candidate.id !== selected.id && !(saved[candidate.id] ?? candidate).annotation);
+        const next = after.find((candidate) => candidate.id !== selected.id && !candidate.annotation);
         if (next) setSelectedId((current) => current === selected.id ? next.id : current);
       }
     } catch (failure) {
@@ -295,8 +310,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
     try {
       await api.deleteAnnotation(selected.id);
       drafts.delete(draftKey(selected.id));
-      const merged = withAnnotation(selected, null);
-      setSaved((current) => ({ ...current, [selected.id]: merged }));
+      keepSaved(withAnnotation(selected, null));
       setLive("Decision cleared. Candidate is unreviewed again.");
     } catch (failure) {
       setSaveError({ id: selected.id, error: toApiError(failure) });
@@ -408,9 +422,10 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
     );
   }
 
-  const { dataset, search, jobs } = data.data;
+  const { dataset, search, jobs, partialError } = data.data;
   const adapters = summarizeSearch(jobs).adapters;
   const reviewed = counts.accepted + counts.rejected;
+  const hidden = hiddenCandidates(search, candidates);
   const sameVideo = selected ? candidates.filter((candidate) => candidate.video_id === selected.video_id) : [];
   const adjusted =
     selected &&
@@ -456,7 +471,20 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
         </button>
       </header>
 
-      {candidates.length === 1000 && <Notice>Showing the first 1,000 candidates returned by the server.</Notice>}
+      {hidden > 0 && (
+        <Notice
+          tone={partialError ? "warning" : undefined}
+          title={`Showing ${candidates.length} of ${search.candidates_total} candidates`}
+        >
+          {partialError
+            ? `The other candidates could not be loaded (${partialError.message}). The ones shown can be reviewed. `
+            : "The counts above cover the loaded candidates. Review some, then load the next ones. "}
+          <button type="button" className="btn btn-secondary btn-sm" disabled={data.loading} onClick={data.reload}>
+            {data.loading ? "Loading…" : partialError ? "Retry" : "Load more"}
+          </button>
+        </Notice>
+      )}
+      {data.error ? <ErrorNotice error={data.error} onRetry={data.reload} title="Refresh failed" /> : null}
       {adapters.includes("mock") ? (
         <div className="banner-mock" role="status">
           <strong>Mock candidates.</strong> This search used the mock model: no video pixels were analysed, so
@@ -518,9 +546,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                     aria-current={candidate.id === selectedId ? "true" : undefined}
                     onClick={() => select(candidate)}
                   >
-                    <span className="cand__thumb" aria-hidden="true">
-                      {formatClock(bounds.start)}
-                    </span>
+                    <CandidateThumbnail candidate={candidate} store={thumbnails} label={formatClock(bounds.start)} />
                     <span className="cand__body">
                       <span className="cand__line">
                         <span className="truncate">{video?.original_filename ?? `Video ${candidate.video_id}`}</span>
@@ -564,7 +590,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
             </div>
           ) : null}
 
-          {counts.unreviewed === 0 && candidates.length > 0 ? (
+          {counts.unreviewed === 0 && candidates.length > 0 && hidden === 0 ? (
             <Notice tone="ok" title="All candidates reviewed">
               {counts.accepted} accepted, {counts.rejected} rejected. You can still open a candidate to change or clear its decision.{" "}
               {session.canManage ? <a href={`#/export?dataset=${datasetId}`}>Export the dataset</a> : null}

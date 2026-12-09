@@ -52,6 +52,15 @@ export interface Dataset {
   created_by_id: number | null;
 }
 
+/** `GET/POST /datasets/{id}/members`. */
+export interface DatasetMember {
+  user_id: number;
+  email: string;
+  full_name: string;
+  role: UserRole;
+  created_at: string;
+}
+
 export interface Search {
   id: number;
   dataset_id: number;

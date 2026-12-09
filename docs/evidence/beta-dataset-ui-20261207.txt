@@ -1,0 +1,27 @@
+Beta dataset UI verification, 2026-12-07
+Base: main 2f5cee5 plus the dataset members / thumbnails / large queue changes.
+macOS arm64, Node 26.11.1, Playwright 1.62.1, mock model, temporary SQLite.
+
+npx tsc --noEmit                  pass
+npm test                          161 passed (12 files); 123 before the change
+npm run build                     pass
+
+Browser suites                    Chromium 151      WebKit 26.5
+integration.cjs (with dataset UI) 12 PASS           12 PASS
+integration.cjs --review-ux       5 PASS            5 PASS
+session-recovery.mjs              4 PASS            4 PASS
+integration.cjs --beta            see below         3 PASS, REV-3 FAIL
+
+--beta --scale (Chromium): REV-3 FAIL and DS-4 scale FAIL. Both also fail on an
+unmodified copy of 2f5cee5, the scale check at the same step (beta.cjs:194,
+waiting for the canceled /stream request). REV-3 is issue #68.
+With that single step skipped for diagnosis, the rest of the scale check passed:
+94 candidates / 20 videos, 23 object URLs created, 23 revoked, 0 bytes left.
+
+Firefox: NOT RUN. The Playwright Firefox build did not start on this machine
+(launch timeout, RenderCompositorSWGL error).
+Retail Safari, Chrome, Edge and mobile devices: NOT RUN.
+
+Backend (not changed by this work): pytest 218 passed, 4 failed, 1 skipped.
+3 failures in test_gemini_adapter.py (optional Gemini package absent from the
+local virtualenv), 1 known macOS storage traversal failure (#55).
