@@ -9,11 +9,14 @@ covered here.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from threading import Event
 
+import pytest
 from app import db
 from app.models import Annotation, Candidate, Verdict
-from sqlalchemy import delete, update
+from sqlalchemy import delete, event, select, update
 from tests.conftest import (
     accept_invitation,
     auth_header,
@@ -501,4 +504,111 @@ def test_a_conditional_save_whose_decision_is_cleared_underneath_returns_412(
     assert state_after.json()["review_state"] == "unreviewed"
 
 
+@pytest.mark.parametrize("method", ["GET", "PUT"])
+def test_review_response_reads_one_version(auth_client, method):
+    _, _, people, candidates = _dataset_review(auth_client)
+    candidate_id = candidates[0]
+    headers = _headers(people, "annotator")
+    first = _put(auth_client, candidate_id, headers, note="original")
+    assert first.status_code == 200
+    path = f"/api/v1/candidates/{candidate_id}"
+    selected, resume = Event(), Event()
+    # GET has one candidate read. PUT first reads for authorization and then
+    # reads again after commit to build its response.
+    reads_remaining = 1 if method == "GET" else 2
 
+    def after_select(conn, cursor, statement, params, context, many):
+        nonlocal reads_remaining
+        if selected.is_set() or not statement.startswith("SELECT candidates.id"):
+            return
+        reads_remaining -= 1
+        if reads_remaining == 0:
+            selected.set()
+            assert resume.wait(10)
+
+    event.listen(db.engine, "after_cursor_execute", after_select)
+    try:
+        with ThreadPoolExecutor(1) as pool:
+            if method == "GET":
+                pending = pool.submit(auth_client.get, path, headers=headers)
+                prior = (first.json()["review_version"], "original")
+            else:
+                pending = pool.submit(_put, auth_client, candidate_id, headers, note="edited")
+                prior = (first.json()["review_version"] + 1, "edited")
+            try:
+                assert selected.wait(10)
+                newer = _put(auth_client, candidate_id, headers, note="concurrent")
+                assert newer.status_code == 200
+            finally:
+                resume.set()
+            response = pending.result()
+    finally:
+        event.remove(db.engine, "after_cursor_execute", after_select)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert response.headers["etag"] == f'"{body["review_version"]}"'
+    assert (body["review_version"], body["annotation"]["note"]) in (
+        prior, (newer.json()["review_version"], "concurrent"),
+    )
+
+
+@pytest.mark.parametrize("method", ["PUT", "DELETE"])
+def test_candidate_scoped_mutation_rolls_back_after_row_id_reuse(auth_client, method):
+    _, _, people, candidates = _dataset_review(auth_client)
+    candidate_id, other_id = candidates[:2]
+    headers = _headers(people, "annotator")
+    path = f"/api/v1/candidates/{candidate_id}"
+    saved = _put(auth_client, candidate_id, headers)
+    assert saved.status_code == 200
+    with db.SessionLocal() as session:
+        original_id = session.scalar(
+            select(Annotation.id).where(Annotation.candidate_id == candidate_id)
+        )
+
+    paused, resume = Event(), Event()
+
+    def before_execute(conn, clause, multiparams, params, options):
+        if not (clause.is_update or clause.is_delete):
+            return
+        if clause.table.name == "annotations":
+            # Never execute an unscoped mutation, even against this fixture.
+            assert "annotations.candidate_id =" in str(clause.whereclause)
+        if clause.table.name == "candidates" and not paused.is_set():
+            paused.set()
+            assert resume.wait(10)
+
+    event.listen(db.engine, "before_execute", before_execute)
+    try:
+        with ThreadPoolExecutor(1) as pool:
+            if method == "PUT":
+                pending = pool.submit(_put, auth_client, candidate_id, headers, note="draft")
+            else:
+                pending = pool.submit(auth_client.delete, path + "/annotation", headers=headers)
+            try:
+                assert paused.wait(10)
+                assert auth_client.delete(path + "/annotation", headers=headers).status_code == 204
+                other = _put(auth_client, other_id, headers, note="other candidate")
+                assert other.status_code == 200
+                with db.SessionLocal() as session:
+                    reused_id = session.scalar(
+                        select(Annotation.id).where(Annotation.candidate_id == other_id)
+                    )
+                assert reused_id == original_id
+            finally:
+                resume.set()
+            response = pending.result()
+    finally:
+        event.remove(db.engine, "before_execute", before_execute)
+
+    if method == "PUT":
+        assert response.status_code == 409
+        assert response.json()["code"] == "REVIEW_CONFLICT"
+    else:
+        assert response.status_code == 204
+    cleared = auth_client.get(path, headers=headers).json()
+    assert cleared["annotation"] is None
+    assert cleared["review_version"] == saved.json()["review_version"] + 1
+    kept = auth_client.get(f"/api/v1/candidates/{other_id}", headers=headers).json()
+    assert kept["review_version"] == other.json()["review_version"]
+    assert kept["annotation"] == other.json()["annotation"]

@@ -9,7 +9,7 @@ from typing import Literal, NoReturn
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from ..access import dataset_for_candidate, enforce_candidate_access
 from ..deps import (
@@ -180,7 +180,7 @@ def _raise_write_conflict(
 def _candidate_or_404(session: Session, candidate_id: int) -> Candidate:
     candidate = session.scalar(
         select(Candidate)
-        .options(selectinload(Candidate.annotation))
+        .options(joinedload(Candidate.annotation))
         .where(Candidate.id == candidate_id)
     )
     if candidate is None:
@@ -330,7 +330,7 @@ def upsert_annotation(
         )
 
     if annotation_id is not None:
-        conditions = [Annotation.id == annotation_id]
+        conditions = [Annotation.id == annotation_id, Annotation.candidate_id == identifier]
         if owner_enforced and _is_plain_reviewer(principal):
             # The owner condition travels with the mutation, so an override that
             # lands between the check above and this statement cannot be
@@ -424,7 +424,7 @@ def delete_annotation(
                 expected,
                 owner_enforced=owner_enforced,
             )
-        conditions = [Annotation.id == annotation_id]
+        conditions = [Annotation.id == annotation_id, Annotation.candidate_id == candidate_id]
         if owner_enforced and _is_plain_reviewer(principal):
             conditions.append(Annotation.reviewer_user_id == principal.user.id)
         outcome = session.execute(delete(Annotation).where(*conditions))
