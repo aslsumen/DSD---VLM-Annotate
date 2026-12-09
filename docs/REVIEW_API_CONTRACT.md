@@ -156,8 +156,8 @@ would resurrect a decision nobody asked to restore.
 `GET /api/v1/candidates/{id}` returns the same `ETag` when the candidate is reviewed, so a client that
 reopens a decision after a reload has the token to send back without converting the timestamp itself.
 
-`200` responses also return `ETag: "<updated_at>"` so the UI can refresh its precondition without a
-second request.
+A successful save returns the quoted `review_version`, for example `ETag: "7"`. The UI sends this
+value verbatim in `If-Match` on its next edit or clear.
 
 ### 5.2 Two first reviews at the same time
 

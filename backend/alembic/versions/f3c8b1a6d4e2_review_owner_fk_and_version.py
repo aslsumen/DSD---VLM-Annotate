@@ -91,6 +91,13 @@ def _annotations_table(*, owner_fk: bool, reviewer_length: int) -> sa.Table:
 
 
 def upgrade() -> None:
+    # The predecessor allowed an account to disappear while its reviews remained.
+    op.execute(
+        "UPDATE annotations SET reviewer_user_id = NULL "
+        "WHERE reviewer_user_id IS NOT NULL AND NOT EXISTS "
+        "(SELECT 1 FROM users WHERE users.id = annotations.reviewer_user_id)"
+    )
+    op.drop_index("ix_annotations_reviewer_user_id", table_name="annotations")
     with op.batch_alter_table(
         "annotations", copy_from=_annotations_table(owner_fk=False, reviewer_length=100)
     ) as batch_op:
@@ -107,7 +114,6 @@ def upgrade() -> None:
             existing_type=sa.String(length=100),
             existing_nullable=False,
         )
-    # The rebuild created a new table; its index has to be created again.
     op.create_index(
         "ix_annotations_reviewer_user_id", "annotations", ["reviewer_user_id"]
     )
