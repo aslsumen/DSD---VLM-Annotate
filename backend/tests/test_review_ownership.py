@@ -9,6 +9,8 @@ covered here.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from app import db
 from app.models import Annotation, Verdict
 from tests.conftest import (
@@ -54,6 +56,18 @@ def _put(client, candidate_id: int, headers: dict[str, str], **body) -> object:
     return client.put(
         f"/api/v1/candidates/{candidate_id}/annotation", json=payload, headers=headers
     )
+
+
+def _project_candidate(client, name: str = "Legacy project") -> int:
+    """A pre-cutover candidate: project-owned, so the legacy rules still apply."""
+    project = create_project(client, name)
+    action = create_action(client, project["id"])
+    video = upload_video(client, project["id"])
+    job = client.post(
+        f"/api/v1/videos/{video['id']}/jobs", json={"action_id": action["id"]}
+    )
+    assert job.status_code == 202, job.text
+    return _insert_candidates(job.json()["id"], video["id"], None)[0]
 
 
 def _second_annotator(client, admin: dict, dataset_id: int) -> dict:
@@ -293,4 +307,105 @@ def test_a_save_without_a_precondition_keeps_working_and_says_so(auth_client) ->
     saved = _put(auth_client, candidates[0], _headers(people, "annotator"))
     assert saved.status_code == 200, saved.text
     assert saved.headers["X-Review-Precondition"] == "optional"
+
+
+def test_a_stale_save_cannot_resurrect_a_cleared_decision(auth_client) -> None:
+    """Review finding: the token of a deleted decision must not re-create it."""
+    _, _, people, candidates = _dataset_review(auth_client)
+    headers = _headers(people, "annotator")
+    candidate_id = candidates[0]
+    saved = _put(auth_client, candidate_id, headers)
+    etag = saved.headers["ETag"]
+
+    cleared = auth_client.delete(
+        f"/api/v1/candidates/{candidate_id}/annotation",
+        headers=_precondition(headers, etag),
+    )
+    assert cleared.status_code == 204, cleared.text
+
+    refused = _put(auth_client, candidate_id, _precondition(headers, etag))
+    assert refused.status_code == 412
+    assert refused.json()["code"] == "REVIEW_STALE_WRITE"
+    assert refused.json()["details"]["current"] is None
+
+    state = auth_client.get(f"/api/v1/candidates/{candidate_id}", headers=headers)
+    assert state.json()["review_state"] == "unreviewed"
+
+
+def test_the_detail_get_carries_the_current_etag(auth_client) -> None:
+    """Review finding: reopening a decision after a reload needs the token."""
+    _, _, people, candidates = _dataset_review(auth_client)
+    headers = _headers(people, "annotator")
+    candidate_id = candidates[0]
+    saved = _put(auth_client, candidate_id, headers)
+
+    detail = auth_client.get(f"/api/v1/candidates/{candidate_id}", headers=headers)
+    assert detail.status_code == 200
+    assert detail.headers["ETag"] == saved.headers["ETag"]
+
+    auth_client.delete(
+        f"/api/v1/candidates/{candidate_id}/annotation",
+        headers=_precondition(headers, saved.headers["ETag"]),
+    )
+    unreviewed = auth_client.get(f"/api/v1/candidates/{candidate_id}", headers=headers)
+    assert "ETag" not in unreviewed.headers
+
+
+def test_a_headerless_delete_says_the_precondition_is_optional(auth_client) -> None:
+    _, _, people, candidates = _dataset_review(auth_client)
+    headers = _headers(people, "annotator")
+    candidate_id = candidates[0]
+    _put(auth_client, candidate_id, headers)
+
+    cleared = auth_client.delete(
+        f"/api/v1/candidates/{candidate_id}/annotation", headers=headers
+    )
+    assert cleared.status_code == 204
+    assert cleared.headers["X-Review-Precondition"] == "optional"
+
+
+def test_a_sessionless_legacy_save_clears_the_owner(auth_client) -> None:
+    """Review finding: never pair a new display name with the previous owner id."""
+    admin = bootstrap_admin(auth_client)
+    candidate_id = _project_candidate(auth_client)
+    signed = auth_client.put(
+        f"/api/v1/candidates/{candidate_id}/annotation",
+        json={"verdict": "true_positive"},
+        headers=auth_header(admin["access_token"]),
+    )
+    assert signed.status_code == 200, signed.text
+    assert signed.json()["annotation"]["reviewer_user_id"] == admin["user"]["id"]
+
+    anonymous = auth_client.put(
+        f"/api/v1/candidates/{candidate_id}/annotation",
+        json={"verdict": "false_positive", "reviewer": "Old Client"},
+    )
+    assert anonymous.status_code == 200, anonymous.text
+    annotation = anonymous.json()["annotation"]
+    assert annotation["reviewer_user_id"] is None
+    assert annotation["reviewer"] == "Old Client"
+
+
+def test_each_save_gets_a_distinct_validator_even_if_the_clock_repeats(
+    auth_client, monkeypatch
+) -> None:
+    """Review finding: the ETag cannot depend on a clock that may not move."""
+    from app.api import candidates as candidates_api
+
+    frozen = datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC)
+    monkeypatch.setattr(candidates_api, "utcnow", lambda: frozen)
+    _, _, people, candidates = _dataset_review(auth_client)
+    headers = _headers(people, "annotator")
+    candidate_id = candidates[0]
+
+    first = _put(auth_client, candidate_id, headers)
+    assert first.status_code == 200, first.text
+    first_annotation = first.json()["annotation"]
+    assert first_annotation["created_at"] == first_annotation["updated_at"]
+
+    second = _put(auth_client, candidate_id, headers, verdict="false_positive")
+    assert second.status_code == 200, second.text
+    assert second.headers["ETag"] != first.headers["ETag"]
+
+
 
