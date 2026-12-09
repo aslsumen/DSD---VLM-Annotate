@@ -54,10 +54,13 @@ is a membership row; `administrator` is global.
 
 The `reviewer` text column is not an identity. Proposal:
 
-- Add **`annotations.reviewer_user_id`** — nullable FK to `users.id`, indexed. **This column decides
-  ownership.** Nullable because existing rows and legacy rows have no owner.
+- Add **`annotations.reviewer_user_id`** — nullable FK to `users.id` with `ON DELETE SET NULL`,
+  indexed. **This column decides ownership.** Nullable because existing rows and legacy rows have no
+  owner; `SET NULL` because a deleted account must not take reviewed work with it, and a reused id
+  must never inherit somebody else's decisions.
 - Keep `annotations.reviewer` as the **display name**, written by the server from the authenticated
-  user. It is no longer read from the request.
+  user. It is widened to 200 characters, the same limit as `users.full_name`, so the full name is
+  stored. It is no longer read from the request.
 
 `AnnotationOut` already returns `reviewer`, `created_at` and `updated_at`; the proposal adds
 `reviewer_user_id` (nullable) so the UI can tell "mine" from "someone else's" without guessing.
@@ -141,6 +144,13 @@ If the row was changed in between, the statement matches nothing:
 - **`412 REVIEW_STALE_WRITE`**, with `details.current` holding the annotation that won.
 - The losing write changes nothing. The first decision and its interval remain intact.
 
+A conditional save whose decision **no longer exists** (it was cleared, or never saved) also answers
+`412` with `details.current: null`: the caller is updating a version that is gone, and re-creating it
+would resurrect a decision nobody asked to restore.
+
+`GET /api/v1/candidates/{id}` returns the same `ETag` when the candidate is reviewed, so a client that
+reopens a decision after a reload has the token to send back without converting the timestamp itself.
+
 `200` responses also return `ETag: "<updated_at>"` so the UI can refresh its precondition without a
 second request.
 
@@ -179,7 +189,7 @@ All errors use the existing envelope: `{"code", "message", "details"}`.
 | 403 | `REVIEW_FORBIDDEN` | not the owner and no override role (§4) | `{"owner": "<reviewer display name>"}` when known |
 | 404 | `CANDIDATE_NOT_FOUND` | unknown candidate, or no membership on its dataset | — |
 | 409 | `REVIEW_CONFLICT` | two first reviews raced on the unique constraint | `{"current": <AnnotationOut>}` |
-| 412 | `REVIEW_STALE_WRITE` | `If-Match` did not match | `{"current": <AnnotationOut>}` |
+| 412 | `REVIEW_STALE_WRITE` | `If-Match` did not match, or the decision it names no longer exists | `{"current": <AnnotationOut>}` or `{"current": null}` |
 | 422 | `INVALID_CORRECTED_INTERVAL` | bounds outside the video or `end <= start` | `{"message"}` (existing behaviour) |
 
 ---
