@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import tempfile
+from datetime import UTC
 from pathlib import Path
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query, Request, Response, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -21,7 +22,7 @@ from ..deps import (
     storage_dep,
 )
 from ..errors import ApiError
-from ..models import Annotation, Candidate, UserRole, Verdict, Video
+from ..models import Annotation, Candidate, UserRole, Verdict, Video, utcnow
 from ..schemas import AnnotationOut, AnnotationUpsert, CandidateOut
 from ..services.media import FrameExtractor, MediaError
 from ..services.storage import LocalStorage
@@ -65,16 +66,39 @@ def _enforce_review_ownership(
     )
 
 
-def _apply_reviewer(
-    annotation: Annotation, principal: Principal, payload: AnnotationUpsert
-) -> None:
-    """Record who saved this decision.  The request body cannot choose it."""
-    if principal.user is not None:
-        annotation.reviewer_user_id = principal.user.id
-        # ``annotations.reviewer`` is the display column (String(100)).
-        annotation.reviewer = principal.user.full_name[:100]
-    else:
-        annotation.reviewer = payload.reviewer.strip() or "anonymous"
+#: Canonical ETag format.  Deliberately independent of the JSON datetime
+#: rendering, so the client round-trips exactly the string the server emitted.
+_ETAG_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
+
+
+def _annotation_etag(annotation: Annotation) -> str:
+    return f'"{annotation.updated_at.astimezone(UTC).strftime(_ETAG_FORMAT)}"'
+
+
+def _if_match_token(raw: str | None) -> str | None:
+    """The precondition value, without weak prefix or quotes."""
+    if not raw:
+        return None
+    token = raw.strip()
+    if token.startswith("W/"):
+        token = token[2:].strip()
+    if len(token) >= 2 and token.startswith('"') and token.endswith('"'):
+        token = token[1:-1]
+    return token or None
+
+
+def _etag_matches(etag: str, expected: str) -> bool:
+    return etag.strip('"') == expected
+
+
+def _stale_write(annotation: Annotation) -> ApiError:
+    """412 with the decision that won, per contract §5.1."""
+    return ApiError(
+        412,
+        "REVIEW_STALE_WRITE",
+        "the decision changed since it was read; reload it and try again",
+        {"current": AnnotationOut.model_validate(annotation).model_dump(mode="json")},
+    )
 
 
 def _candidate_or_404(session: Session, candidate_id: int) -> Candidate:
@@ -145,6 +169,8 @@ def get_candidate(
 def upsert_annotation(
     candidate_id: int,
     payload: AnnotationUpsert,
+    response: Response,
+    if_match: str | None = Header(default=None, alias="If-Match"),
     principal: Principal = Depends(get_optional_principal),
     session: Session = Depends(get_db),
 ) -> Candidate:
@@ -173,14 +199,61 @@ def upsert_annotation(
     identifier = candidate.id
     annotation = candidate.annotation
     _enforce_review_ownership(session, principal, candidate, annotation)
+
+    # The values a save writes, whether it goes through the ORM or the
+    # compare-and-swap update below.
+    values: dict[str, object] = {
+        "verdict": payload.verdict,
+        "corrected_start_seconds": start,
+        "corrected_end_seconds": end,
+        "note": payload.note.strip(),
+    }
+    if principal.user is not None:
+        values["reviewer_user_id"] = principal.user.id
+        # ``annotations.reviewer`` is the display column (String(100)).
+        values["reviewer"] = principal.user.full_name[:100]
+    else:
+        values["reviewer"] = payload.reviewer.strip() or "anonymous"
+
+    # Phase 2 of the contract: a save may carry the ETag it read.  A stale one
+    # is refused instead of silently overwriting the newer decision (§5.1).
+    expected = _if_match_token(if_match)
+    if annotation is not None and expected is not None:
+        if not _etag_matches(_annotation_etag(annotation), expected):
+            raise _stale_write(annotation)
+        outcome = session.execute(
+            update(Annotation)
+            .where(
+                Annotation.id == annotation.id,
+                Annotation.updated_at == annotation.updated_at,
+            )
+            .values(**values, updated_at=utcnow())
+        )
+        if outcome.rowcount == 0:
+            session.rollback()
+            winner = session.scalar(
+                select(Annotation).where(Annotation.id == annotation.id)
+            )
+            if winner is None:
+                raise ApiError(
+                    409,
+                    "REVIEW_CONFLICT",
+                    "the decision was removed while it was being saved",
+                )
+            raise _stale_write(winner)
+        session.commit()
+        session.expire_all()
+        refreshed = _candidate_or_404(session, identifier)
+        if refreshed.annotation is not None:
+            response.headers["ETag"] = _annotation_etag(refreshed.annotation)
+        return refreshed
+
+    values["updated_at"] = utcnow()
     if annotation is None:
         annotation = Annotation(candidate_id=identifier, verdict=payload.verdict)
         session.add(annotation)
-    annotation.verdict = payload.verdict
-    annotation.corrected_start_seconds = start
-    annotation.corrected_end_seconds = end
-    annotation.note = payload.note.strip()
-    _apply_reviewer(annotation, principal, payload)
+    for field, value in values.items():
+        setattr(annotation, field, value)
     try:
         session.commit()
     except IntegrityError as exc:
@@ -199,12 +272,19 @@ def upsert_annotation(
             {"current": AnnotationOut.model_validate(concurrent).model_dump(mode="json")},
         ) from exc
     session.refresh(candidate)
+    if expected is None:
+        # Phase 2 keeps the header optional; the response says so until the UI
+        # starts sending it and phase 3 can require it.
+        response.headers["X-Review-Precondition"] = "optional"
+    if candidate.annotation is not None:
+        response.headers["ETag"] = _annotation_etag(candidate.annotation)
     return candidate
 
 
 @router.delete("/candidates/{candidate_id}/annotation", status_code=status.HTTP_204_NO_CONTENT)
 def delete_annotation(
     candidate_id: int,
+    if_match: str | None = Header(default=None, alias="If-Match"),
     principal: Principal = Depends(get_optional_principal),
     session: Session = Depends(get_db),
 ) -> Response:
@@ -212,6 +292,26 @@ def delete_annotation(
     enforce_candidate_access(session, principal, candidate)
     annotation = candidate.annotation
     _enforce_review_ownership(session, principal, candidate, annotation)
+    expected = _if_match_token(if_match)
+    if annotation is not None and expected is not None:
+        if not _etag_matches(_annotation_etag(annotation), expected):
+            raise _stale_write(annotation)
+        outcome = session.execute(
+            delete(Annotation).where(
+                Annotation.id == annotation.id,
+                Annotation.updated_at == annotation.updated_at,
+            )
+        )
+        if outcome.rowcount == 0:
+            session.rollback()
+            winner = session.scalar(
+                select(Annotation).where(Annotation.id == annotation.id)
+            )
+            if winner is not None:
+                raise _stale_write(winner)
+            return Response(status_code=status.HTTP_204_NO_CONTENT)
+        session.commit()
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
     if annotation is not None:
         session.delete(annotation)
         session.commit()

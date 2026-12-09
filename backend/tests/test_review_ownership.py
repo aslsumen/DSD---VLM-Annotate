@@ -199,3 +199,98 @@ def test_development_mode_keeps_the_existing_behaviour(client) -> None:
     annotation = saved.json()["annotation"]
     assert annotation["reviewer"] == "Ana"
     assert annotation["reviewer_user_id"] is None
+
+
+# --------------------------------------------------------------------------- #
+# Phase 2: stale-write protection (docs/REVIEW_API_CONTRACT.md §5.1)
+# --------------------------------------------------------------------------- #
+
+
+def _precondition(headers: dict[str, str], etag: str) -> dict[str, str]:
+    return {**headers, "If-Match": etag}
+
+
+def test_a_matching_precondition_is_accepted_and_the_etag_advances(auth_client) -> None:
+    _, _, people, candidates = _dataset_review(auth_client)
+    headers = _headers(people, "annotator")
+    first = _put(auth_client, candidates[0], headers)
+    assert first.status_code == 200, first.text
+    etag = first.headers["ETag"]
+    assert etag.startswith('"') and etag.endswith('Z"')
+
+    second = _put(
+        auth_client,
+        candidates[0],
+        _precondition(headers, etag),
+        verdict="false_positive",
+    )
+    assert second.status_code == 200, second.text
+    assert second.json()["annotation"]["verdict"] == "false_positive"
+    assert second.headers["ETag"] != etag
+
+
+def test_a_stale_precondition_is_rejected_and_the_newer_decision_survives(
+    auth_client,
+) -> None:
+    _, _, people, candidates = _dataset_review(auth_client)
+    headers = _headers(people, "annotator")
+    candidate_id = candidates[0]
+    first = _put(auth_client, candidate_id, headers)
+    stale_etag = first.headers["ETag"]
+
+    newer = _put(auth_client, candidate_id, headers, verdict="false_positive")
+    assert newer.status_code == 200, newer.text
+
+    refused = _put(
+        auth_client,
+        candidate_id,
+        _precondition(headers, stale_etag),
+        verdict="true_positive",
+        note="should not land",
+    )
+    assert refused.status_code == 412
+    assert refused.json()["code"] == "REVIEW_STALE_WRITE"
+    assert refused.json()["details"]["current"]["verdict"] == "false_positive"
+
+    kept = auth_client.get(f"/api/v1/candidates/{candidate_id}", headers=headers)
+    assert kept.json()["annotation"]["verdict"] == "false_positive"
+    assert kept.json()["annotation"]["note"] == ""
+
+
+def test_deleting_with_a_stale_precondition_is_rejected(auth_client) -> None:
+    _, _, people, candidates = _dataset_review(auth_client)
+    headers = _headers(people, "annotator")
+    candidate_id = candidates[0]
+    first = _put(auth_client, candidate_id, headers)
+    stale_etag = first.headers["ETag"]
+    current = _put(auth_client, candidate_id, _precondition(headers, stale_etag),
+                   verdict="false_positive")
+    assert current.status_code == 200, current.text
+
+    refused = auth_client.delete(
+        f"/api/v1/candidates/{candidate_id}/annotation",
+        headers=_precondition(headers, stale_etag),
+    )
+    assert refused.status_code == 412
+    kept = auth_client.get(f"/api/v1/candidates/{candidate_id}", headers=headers)
+    assert kept.json()["review_state"] == "reviewed"
+
+    cleared = auth_client.delete(
+        f"/api/v1/candidates/{candidate_id}/annotation",
+        headers=_precondition(headers, current.headers["ETag"]),
+    )
+    assert cleared.status_code == 204
+    assert (
+        auth_client.get(f"/api/v1/candidates/{candidate_id}", headers=headers).json()[
+            "review_state"
+        ]
+        == "unreviewed"
+    )
+
+
+def test_a_save_without_a_precondition_keeps_working_and_says_so(auth_client) -> None:
+    _, _, people, candidates = _dataset_review(auth_client)
+    saved = _put(auth_client, candidates[0], _headers(people, "annotator"))
+    assert saved.status_code == 200, saved.text
+    assert saved.headers["X-Review-Precondition"] == "optional"
+
