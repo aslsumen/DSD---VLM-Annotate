@@ -879,6 +879,12 @@ def _run_export_job(
     _set_progress(session, job, 1.0)
 
 
+def _csv_safe(value: Any) -> Any:
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@"):
+        return "'" + value
+    return value
+
+
 def _labels_csv(items: list[dict[str, Any]]) -> str:
     buffer = io.StringIO()
     writer = csv.writer(buffer)
@@ -908,18 +914,18 @@ def _labels_csv(items: list[dict[str, Any]]) -> str:
                 item["candidate_id"],
                 item["verdict"],
                 item["video"]["id"],
-                item["video"]["original_filename"],
-                action.get("name") or search.get("title") or search.get("prompt") or "",
+                _csv_safe(item["video"]["original_filename"]),
+                _csv_safe(action.get("name") or search.get("title") or search.get("prompt") or ""),
                 item["final"]["start_seconds"],
                 item["final"]["end_seconds"],
                 item["proposal"]["start_seconds"],
                 item["proposal"]["end_seconds"],
                 item["proposal"]["score"],
-                item["clip"]["file"] or "",
-                item["reviewer"] or "",
+                _csv_safe(item["clip"]["file"] or ""),
+                _csv_safe(item["reviewer"] or ""),
                 item["reviewed_at"] or "",
-                item["note"],
-                action.get("description") or search.get("prompt") or "",
+                _csv_safe(item["note"] or ""),
+                _csv_safe(action.get("description") or search.get("prompt") or ""),
             ]
         )
     return buffer.getvalue()

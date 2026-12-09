@@ -161,3 +161,19 @@ def test_document_without_action_fps_or_duration_is_valid(validators) -> None:
     assert entry["type"] == ""
     assert "action_id" not in _entries(entry, "num")
     assert "clip_file" not in _entries(entry, "text")
+def test_labels_csv_neutralizes_formula_injection(client, worker) -> None:
+    project = create_project(client, "CSV injection project")
+    action = create_action(client, project["id"])
+    video = upload_video(client, project["id"], "street.mp4")
+    client.post(f"/api/v1/videos/{video['id']}/jobs", json={"action_id": action["id"]})
+    worker.run_once()
+    candidates = client.get(f"/api/v1/projects/{project['id']}/candidates").json()
+    candidate = candidates[0]
+    client.put(
+        f"/api/v1/candidates/{candidate['id']}/annotation",
+        json={"verdict": "true_positive", "reviewer": "=HYPERLINK(\"http://evil.example\",\"x\")"},
+    )
+    with _export_zip(client, worker, project["id"]) as archive:
+        labels = archive.read("labels.csv").decode()
+    assert labels.count("'=") >= 1
+    assert "=HYPERLINK" in labels
