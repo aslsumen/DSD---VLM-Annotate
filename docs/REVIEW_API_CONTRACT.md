@@ -1,6 +1,6 @@
 # Review decision contract (Beta)
 
-**Status:** D1–D5 agreed by Gioele on 9 Dec (formal PO sign-off pending); phase 1 implemented
+**Status:** D1–D5 agreed by Gioele on 9 Dec (formal PO sign-off pending); phases 1 and 2 implemented
 **Date:** 2026-12-08, updated 2026-12-09 · **Owner:** Lluís (review integrity, #68)
 **Refs:** #68 · REV-3 / REV-5 · reversible review (5 Dec 2026) · `docs/QA_FRONTEND_DATASET_SEARCH_BETA.md`
 **Verified against:** `main` @ `2f5cee5`
@@ -128,8 +128,9 @@ PUT /api/v1/candidates/42/annotation
 If-Match: "2026-12-08T10:14:33.882041Z"
 ```
 
-The value is `annotation.updated_at` exactly as returned by any read (`AnnotationOut.updated_at`).
-The server applies the update as a compare-and-swap inside the transaction:
+The value is the `ETag` returned by the previous save or read — a canonical form of
+`annotation.updated_at`, independent of how the JSON renders the datetime. The server applies the
+update as a compare-and-swap inside the transaction:
 
 ```sql
 UPDATE annotations SET ... WHERE id = :id AND updated_at = :expected_updated_at
@@ -159,6 +160,12 @@ today's `500`.
 
 Phase 1 is safe on its own and closes attribution and ownership. Phase 3 is what actually removes
 silent overwrites; the UI must ship first so it does not break the current screens.
+
+**Implemented 2026-12-09:** phases 1 and 2. A save (or delete) carrying a matching `ETag` succeeds and
+returns the next one; a stale one is refused with `412 REVIEW_STALE_WRITE` and the winner in
+`details.current`. Without the header the write keeps the old last-write-wins behaviour and the
+response says `X-Review-Precondition: optional`, so phase 3 can flip it to required once the UI sends
+the header.
 
 ---
 
