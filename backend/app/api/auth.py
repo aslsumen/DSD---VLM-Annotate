@@ -39,7 +39,10 @@ from ..security import (
 public_router = APIRouter(prefix="/auth", tags=["auth"])
 router = APIRouter(prefix="/auth", tags=["auth"])
 
-_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+# Labels exclude dots so the domain split is unambiguous — linear-time match,
+# avoids polynomial backtracking (CodeQL py/polynomial-redos).
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+$")
 
 
 def normalise_email(value: str) -> str:
