@@ -192,6 +192,8 @@ class CandidateOut(BaseModel):
     clip_status: ClipStatus
     clip_error: str | None
     review_state: Literal["unreviewed", "reviewed"]
+    #: Bumped on every save/clear; the same value the response returns as ETag.
+    review_version: int = 0
     annotation: AnnotationOut | None = None
 
     @model_validator(mode="before")

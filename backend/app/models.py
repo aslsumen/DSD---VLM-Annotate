@@ -334,6 +334,14 @@ class Candidate(Base):
     )
     clip_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
+    #: Monotonic validator for this candidate's review history.  Bumped by every
+    #: save and clear and returned as the ``ETag``; an integer survives a clock
+    #: that repeats and distinguishes the lifetimes of a re-created decision,
+    #: which a timestamp cannot (docs/REVIEW_API_CONTRACT.md §5.1).
+    review_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
 
     job: Mapped[ProcessingJob] = relationship(back_populates="candidates")
