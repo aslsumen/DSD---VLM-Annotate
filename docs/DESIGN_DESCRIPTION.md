@@ -1,7 +1,7 @@
 # Design Description — working repository copy
 
 **Project:** VLM Annotate · **Customer:** Visage Technologies
-**Version:** 1.2 (repository working copy) · **Date:** 2026-11-15 · **Status:** v1.1 PDFs delivered to the team (submission evidence unverified); this copy adds the 9 Nov customer answers
+**Version:** 1.5 (repository working copy) · **Date:** 2026-12-09 · **Status:** review design (§6.1) aligned with PR #88; formal Product Owner sign-off pending
 **Aligned with:** team's Design Description v1.1 (`docs/inputs/2026-11-12/VLM_Annotate_Design_Description_v1.1.pdf`)
 and the latest customer reply (CE-2).
 
@@ -72,6 +72,7 @@ and export), so a separate engine service is not built.
 | Object storage | **Local filesystem** behind a `StorageBackend` protocol |
 | Detection engine | `mock` adapter is the default (deterministic, labelled); `videojev` adapter runs the VideoJev-4B engine in the worker (opt-in, GPU). Backend tests (fake engine) and engine tests pass; real-model smoke on the 8 GB laptop is pending (2026-11-16). Gemini verify is off in the adapter |
 | Auth | **Optional single bearer token**; no users, roles, invitations, sessions *(as of 2026-11-12 — since 2026-11-19 the backend has users, global roles, invitations and sessions; see `docs/API_CONTRACTS.md`)* |
+| Review integrity | **Ownership and overrides enforced** since 2026-12-09 (§6.1); `If-Match` optional; the review UI does not send it yet and still applies a video-wide lock |
 | Export | **ZIP + manifest + CSV + `openlabel.json`** (OpenLABEL 1.0.0); a dataset-scoped export API exists since 2026-12-08 (`POST/GET /api/v1/datasets/{id}/exports`, covering every search of a dataset) — a per-search export does not |
 | Tests | 234 backend (233 run, 1 skipped without `GEMINI_API_KEY`) as of 2026-12-08; frontend unit suite = 9 vitest spec files (`npm test` in `frontend/`, quote the number it prints); real-ffmpeg smoke (26/26) |
 
@@ -92,10 +93,11 @@ deployment packaging.
 | Video | id, dataset_id, file_name, storage_key, duration_s, resolution, status, summary, tags | `summary`/`tags` empty until EXP-3 (non-MVP) |
 | Search | id, dataset_id, prompt, model_config_id, status, created_by, timestamps, error | One prompt per search, all videos of the dataset |
 | ModelConfig | id, provider_type, model_name, frame_rate, resolution, parameters | `api` or `self_hosted`; makes KPIs reproducible |
-| Candidate | id, search_id, video_id, original_start_s, original_end_s, start_s, end_s, confidence, preview_key, review_status, reviewed_at, reviewer_id, needs_review, review_reasons | Raw and final times kept separately; flags from ENG-6 |
+| Candidate | id, search_id, video_id, original_start_s, original_end_s, start_s, end_s, confidence, preview_key, review_version, needs_review, review_reasons | `review_version` increases on every save and clear (§6.1); flags from ENG-6 |
+| Annotation | id, candidate_id (unique), verdict, corrected_start_s, corrected_end_s, note, reviewer_user_id (nullable FK), reviewer, created_at, updated_at | At most one current decision per candidate; no row = unreviewed. Raw times stay on Candidate |
 | Export | id, dataset_id, search_id (optional), status, storage_key, include_rejected, created_by, timestamps | Async (EXP-1) |
 
-Relations: Dataset 1–N Video/Search/Assignment; Search 1–N Candidate; Candidate N–1 Video; User 1–N Sessions,
+Relations: Dataset 1–N Video/Search/Assignment; Search 1–N Candidate; Candidate N–1 Video; Candidate 1–0..1 Annotation; User 1–N Annotations; User 1–N Sessions,
 Assignments, Searches. Deleting a dataset cascades its videos/searches/candidates/assignments; users are
 deactivated, not deleted.
 
@@ -111,6 +113,27 @@ deactivated, not deleted.
    expires the session (NFR-13); unsaved review edits survive re-authentication.
 5. **Deactivation:** Admin sets `status=deactivated`; sessions revoked; history kept.
 
+### 6.1 Review ownership and integrity (REV-3, REV-5)
+
+Full API contract: [REVIEW_API_CONTRACT.md](REVIEW_API_CONTRACT.md).
+
+- **Identity:** `reviewer_user_id` decides ownership; `reviewer` is only the display name. With a session, both
+  come from the authenticated user, never from the request body.
+- **Authorization** (dataset members; non-members get `404`):
+
+| Existing decision | Administrator | Dataset Administrator (member) | Annotator (member) |
+|---|---|---|---|
+| None, or own | Allow | Allow | Allow |
+| Another user's, or no recorded owner | Allow | Allow | `403 REVIEW_FORBIDDEN` |
+
+- **Override:** saving over another user's decision transfers ownership. Clearing removes the row, so the
+  candidate is unreviewed and any member may review it.
+- **Concurrency:** `ETag` is `Candidate.review_version`. A write with a stale `If-Match` gets
+  `412 REVIEW_STALE_WRITE`; competing first reviews get `409 REVIEW_CONFLICT`. Without `If-Match`, permitted
+  writers are still last-write-wins (`X-Review-Precondition: optional`) until the header becomes required.
+- **Exceptions:** legacy project-owned candidates and development mode with authentication off do not enforce
+  ownership.
+
 ## 7. Search and detection flow
 
 1. User selects a dataset, writes one prompt, launches a search.
@@ -119,9 +142,10 @@ deactivated, not deleted.
 3. Each worker passes the video (or a signed URL/path) + prompt to the detection engine in-process, receives
    events, stores candidates with raw times, flags and preview clips.
 4. Search state aggregates video jobs: `queued → running → done`, or `failed` with per-video partial results.
-5. Review reads candidates across all videos of the search in one list; decisions update `review_status`,
-   final times, reviewer.
-6. Export re-cuts adjusted clips as needed and writes the JSON artifact asynchronously.
+5. Review reads candidates across all videos of the search in one list; decisions create, update or
+   delete the candidate's Annotation (§6.1).
+6. Export re-cuts adjusted clips as needed and writes the JSON artifact asynchronously, using only the latest
+   saved decision.
 
 ## 8. Detection engine (v1.1 §6.1, adapted)
 
@@ -213,7 +237,8 @@ identity is required (Q2), and whether `type` strings must match a controlled vo
 | POST/GET | `/api/datasets/{id}/videos` | Register/upload + list videos |
 | POST | `/api/datasets/{id}/searches` | Create a search (prompt) |
 | GET | `/api/searches/{id}`, `/searches/{id}/candidates` | Status and results |
-| PATCH | `/api/candidates/{id}` | Final times, review status, reviewer |
+| GET | `/api/v1/candidates/{id}` | Candidate detail; `ETag` when reviewed |
+| PUT/DELETE | `/api/v1/candidates/{id}/annotation` | Save or clear a decision (§6.1) |
 | POST/GET | `/api/exports`, `/api/exports/{id}` | Async JSON export + download |
 | GET | `/api/health` | Liveness/readiness |
 
@@ -246,6 +271,7 @@ is documented in `docs/API_CONTRACTS.md`; it will be migrated, not maintained in
 | Review flags in DB | store `needs_review`/reasons or engine-only | Team |
 | Email service | SMTP host vs provider | Hosting |
 | Session limits | 2 h / 5 attempts / 15 min | Customer |
+| Require `If-Match` on edits of an existing decision (`428` if missing) | after the Beta demo | Review UI sending the header |
 | KPI targets | proposed values | Customer |
 
 ## 13. Trade-offs recorded
@@ -256,6 +282,10 @@ is documented in `docs/API_CONTRACTS.md`; it will be migrated, not maintained in
 | Async search + polling | synchronous request | hours-long detection (NFR-3) |
 | Global roles | per-dataset roles | Customer preference; simpler authorization (CE-2) |
 | Keep raw + final timestamps | overwrite on review | Required for boundary-precision KPI (NFR-5) |
+| Reversible decisions | Final once saved | Customer asked for it (4 Dec); annotators must be able to fix their mistakes |
+| Ownership per candidate | One reviewer per video | Several annotators can share a video without overwriting each other |
+| Version counter as `ETag` | `updated_at` timestamp | Clocks can repeat or go backwards; a cleared and re-created decision must not reuse a token |
+| Latest decision only | Review history | Customer request (CM3) |
 | English-only UI copy for now | i18n | Team time; customer works in English |
 
 ## 14. Changelog
@@ -266,3 +296,4 @@ is documented in `docs/API_CONTRACTS.md`; it will be migrated, not maintained in
 | **1.2 (repo)** | **2026-11-12** | Aligned to team v1.1 + CE-2: global roles, Dataset Admin invitations, email-only accounts, dataset/search model, JSON export proposal, engine service, honest implementation status |
 | 1.3 (repo) | 2026-11-16 | Engine is a library in the GPU worker (ADR-0007), `videojev` adapter integrated (real-model smoke pending), pipeline and defaults updated, Gemini verify off in the adapter |
 | 1.4 (repo) | 2026-11-22 | §8.1: each engine design decision with the evidence behind it, including why verify runs after refine |
+| 1.5 (repo) | 2026-12-09 | Review design aligned with PR #88: reversible decisions, candidate-level ownership, authorized overrides, stale-write protection (§4–§7, §10, §12, §13); replaces the team v1.2 final-decision and video-wide reviewer design |

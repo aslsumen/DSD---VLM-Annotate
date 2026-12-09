@@ -1,7 +1,7 @@
 # Requirements Definition — working repository copy
 
 **Project:** VLM Annotate · **Customer:** Visage Technologies (Gordan Kreković)
-**Version:** 1.2 (repository working copy) · **Date:** 2026-11-15 · **Status:** v1.1 PDFs delivered to the team (submission evidence unverified); this copy adds the 9 Nov customer answers
+**Version:** 1.3 (repository working copy) · **Date:** 2026-12-09 · **Status:** review rules (REV-3, REV-5) aligned with the implementation merged in PR #88; formal Product Owner sign-off pending
 **Supersedes:** this repository's v1.0 (2026-11-05). **Aligned with:** team's Requirements Definition v1.1
 (`docs/inputs/2026-11-12/VLM_Annotate_-_Requirements_Definition_v1.1.pdf`) **plus** the latest customer reply
 (CE-2).
@@ -12,7 +12,11 @@
 
 Priority scale: **Must** = MVP · **Should** = after the MVP works · **Could** = if time allows.
 Source codes: **CP** customer proposal · **CM** meeting 2026-10-30 · **CE-1** email 2026-11-05 · **CE-2** latest
-email · **T** team.
+email · **CM3** meeting 2026-12-04 (as recorded in `REVIEW_API_CONTRACT.md` §9) · **T** team.
+
+> **What v1.3 changes.** REV-3 and REV-5 replace the team v1.2 rules "decisions are final" and "one reviewer per
+> video" with reversible decisions, candidate-level ownership and authorized overrides. Rationale and API
+> behaviour: [REVIEW_API_CONTRACT.md](REVIEW_API_CONTRACT.md).
 
 > **As-built detail for the implemented prototype:** [docs/as-built/IMPLEMENTED_BASELINE_2026-11-05.md](as-built/IMPLEMENTED_BASELINE_2026-11-05.md).
 
@@ -56,6 +60,8 @@ who must annotate a dataset they do not manage uses a separate account with the 
 | Define prompts / initiate VLM processing | Yes | Yes (own scope) | No |
 | Access datasets | All | Own scope | Assigned only |
 | Review candidates / adjust timestamps / edit metadata | Yes | Yes (own scope) | Yes |
+| Change or clear own review decision | Yes | Yes (own scope) | Yes |
+| Change or clear another user's review decision | Yes | Yes (own scope) | No |
 | Export validated datasets | Yes | Yes (own scope) | No |
 
 ## 3. Functional requirements
@@ -94,14 +100,15 @@ Status column: **I** implemented in the current repository · **P** partial · *
 |---|---|---|---|---|
 | REV-1 | Candidate preview: thumbnail and playback at the candidate timestamps | Must | CP/CM | **P** (thumbnail decoded from the preview clip, the server thumbnail route added 2026-12-08 is not used yet, clips + source player; playback is not limited to the candidate interval: the preview clip adds context around it) |
 | REV-2 | Adjust start/end timestamps | Must | CM | **I** (corrected boundaries) |
-| REV-3 | Accept or reject each candidate | Must | CP/CM | **I** (as true/false positive; vocabulary alignment pending) |
+| REV-3 | Accept or reject each candidate. The decision is **reversible**: it can be changed, or cleared to return the candidate to unreviewed (a cleared candidate is not a rejection) | Must | CP/CM/CM3 | **I** (as true/false positive; vocabulary alignment pending) |
 | REV-4 | Show reviewed/remaining counts | Should | T | **I** |
+| REV-5 | **Candidate-level ownership.** Different users may review different candidates of the same video. A saved decision belongs to the user who saved it; only that user, an Administrator, or a Dataset Administrator of that dataset may change or clear it. An override makes the overriding user the owner. Decisions with no recorded owner can be changed only by an Administrator or that Dataset Administrator. Concurrent edits must not silently overwrite each other | Must | CM3/T | **P** (backend enforces ownership and overrides; stale writes are rejected only when the client sends `If-Match`; the review UI does not send it yet and still locks the whole video to its first reviewer) |
 
 ### 3.5 Export and video metadata (EXP)
 
 | ID | Requirement | Priority | Source | Status |
 |---|---|---|---|---|
-| EXP-1 | Export accepted annotations of a dataset as **JSON** (dataset, video, prompt, start/end), based on the customer's OpenLABEL example; one action may have several intervals; only Admin/Dataset Admin | Must | CM/CE | **I** (project export ZIP contains `openlabel.json`, OpenLABEL 1.0.0, one action per candidate; a dataset-scoped export exists since 2026-12-08 as `POST/GET /api/v1/datasets/{id}/exports` — it covers every search of the dataset and carries each item's search prompt; a per-search scope is still missing) |
+| EXP-1 | Export accepted annotations of a dataset as **JSON** (dataset, video, prompt, start/end), based on the customer's OpenLABEL example; one action may have several intervals; only Admin/Dataset Admin. Only the latest saved decision is exported, with no review history (CM3) | Must | CM/CE | **I** (project export ZIP contains `openlabel.json`, OpenLABEL 1.0.0, one action per candidate; a dataset-scoped export exists since 2026-12-08 as `POST/GET /api/v1/datasets/{id}/exports` — it covers every search of the dataset and carries each item's search prompt; a per-search scope is still missing) |
 | EXP-2 | Optionally include rejected candidates as negatives | Could | T | **P** (include-unreviewed flag exists; semantics differ) |
 | EXP-3 | Automatic video summary and keyword tags for search/filter; may be included in export | Could (not MVP) | CM/CE | **N** |
 | EXP-4 | Review/edit summary and tags | Could (lowest) | CE-2 | **N** |
@@ -199,7 +206,7 @@ pairs, prompts, model/cache states and sample sizes are in [the speed report](..
 |---|---|---|---|
 | US-1 | Build a dataset: create, upload ≥ 3 HD MP4 (~5 min), see the list | DS-1/2/4/5, NFR-4 | Must |
 | US-2 | Search for an event: select dataset, prompt, background search, candidates within 24 h | DS-3, PR-1/2, DET-1/2/3, NFR-3 | Must |
-| US-3 | Review candidates: all videos in one list, preview, adjust timestamps, accept/reject, counter | REV-1…4, DET-4, NFR-2/7 | Must |
+| US-3 | Review candidates: all videos in one list, preview, adjust timestamps, accept/reject, change or clear own decision, counter | REV-1…5, DET-4, NFR-2/7 | Must |
 | US-4 | Export annotations: choose dataset (and optionally prompt), JSON, optional rejected | EXP-1/2 | Must |
 | US-5 | Manage access: invite by email + role, assign datasets, reset password, sign out/expiry/lockout | USR-1…7, NFR-11…14 | Must |
 | US-6 | Search videos by scene | SRCH-1 | Could |
@@ -214,13 +221,13 @@ administrator-controlled access to sensitive faces · file access history/activi
 ## 9. Assumptions and open questions
 
 Assumptions: videos are single-view RGB; one prompt = one search; a dataset is a collection of videos and a
-video belongs to one dataset; one reviewer per candidate; roles are per user (global); accounts are created by
+video belongs to one dataset; one owner per saved decision (REV-5); roles are per user (global); accounts are created by
 invitation.
 
 | # | Open question | Affects | Owner | Status |
 |---|---|---|---|---|
 | 1 | May face-containing videos be sent to Gemini? Conditions? | NFR-8, DET-1 | Customer | **Open — ask 13 Nov** |
-| 2 | Must the export record the reviewer? One reviewer per candidate? | EXP-1, REV-3 | Customer | **Open (asked, not answered)** |
+| 2 | Must the export record the reviewer? One reviewer per candidate? | EXP-1, REV-3 | Customer | **Partly closed:** one owner per candidate decision (REV-5, team); latest decision only (CM3). The export currently records the reviewer's name; whether it is required is not confirmed |
 | 3 | Dataset = uploaded videos, labelled output, or both? Video in several datasets? | DS-1/2, EXP-1 | Customer | Open |
 | 4 | Confirm the JSON field list; MP4 clips in the export? | EXP-1 | Customer | Open — proposal due 17 Nov |
 | 5 | Include rejected candidates as negatives? | EXP-2 | Customer | Open |
@@ -240,7 +247,7 @@ invitation.
 | DS-1/2/3, DS-4/5 | `backend/app/api/videos.py`, `projects.py`; `services/storage.py`, `media.py` | `test_api_videos.py`, smoke |
 | PR-1 | `models.Search`/`SearchVideo`, `api/searches.py` | `test_searches.py` (fan-out, status aggregation, idempotency request scope, cancel/restart, candidate paging) |
 | DET-2/3/4 | `services/pipeline.py`, `worker.py`, `models.ProcessingJob/Candidate` | `test_flow.py`, `test_worker.py` |
-| REV-1…4 | `api/candidates.py` (incl. `GET /candidates/{id}/thumbnail`), `frontend/src/pages/ReviewPage.tsx` | `test_flow.py`, `test_dataset_authz.py` (thumbnail matrix), UI E2E report |
+| REV-1…5 | `api/candidates.py` (incl. `GET /candidates/{id}/thumbnail`), `frontend/src/pages/ReviewPage.tsx` | `test_flow.py`, `test_dataset_authz.py` (thumbnail matrix), `test_review_reversible.py`, `test_review_ownership.py`, `test_review_integrity_migration.py`, UI E2E report |
 | EXP-1/2 | `api/exports.py` (dataset-scoped) + `services/pipeline.py` (ZIP export) — the JSON export still comes from the project ZIP | `test_flow.py`, `test_dataset_export.py` |
 | USR-1…5 | `api/auth.py`, `security.py`, `deps.py`, `models.User/Invitation/UserSession` | `test_auth.py` |
 | DS-1/2/3 (access) | `api/datasets.py`, `app/access.py`, `models.Dataset/DatasetMembership` | `test_datasets.py`, `test_auth.py`, `test_dataset_authz.py` |
