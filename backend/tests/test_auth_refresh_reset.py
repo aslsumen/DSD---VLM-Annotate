@@ -95,3 +95,13 @@ def test_refresh_rejects_missing_or_invalid_token(auth_client) -> None:
     assert auth_client.post("/api/v1/auth/refresh").status_code == 401
     bogus = auth_client.post("/api/v1/auth/refresh", headers=auth_header("not-a-real-token"))
     assert bogus.status_code == 401
+
+
+def test_password_reset_token_never_logged_in_production(auth_client, caplog, monkeypatch) -> None:
+    """Emma's review: reset tokens must never reach logs when environment is production."""
+    bootstrap_admin(auth_client)
+    monkeypatch.setattr(auth_client.app.state.settings, "environment", "production")
+    with caplog.at_level(logging.INFO, logger="app.api.auth"):
+        response = _request_reset(auth_client)
+    assert response.status_code == 202
+    assert not any("reset token" in r.getMessage() for r in caplog.records)

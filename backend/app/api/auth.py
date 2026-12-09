@@ -358,8 +358,11 @@ PASSWORD_RESET_RESPONSE = {"detail": "if this email is registered, a password re
 
 
 @public_router.post("/password-reset/request", status_code=status.HTTP_202_ACCEPTED)
-def request_password_reset(payload: PasswordResetRequest, session: Session = Depends(get_db)) -> dict:
+def request_password_reset(
+    payload: PasswordResetRequest, request: Request, session: Session = Depends(get_db)
+) -> dict:
     """Create a single-use reset token; identical response whether or not the email exists."""
+    settings = request.app.state.settings
     email = normalise_email(payload.email)
     user = session.scalar(select(User).where(User.email == email))
     if user is not None and user.is_active:
@@ -372,10 +375,13 @@ def request_password_reset(payload: PasswordResetRequest, session: Session = Dep
             )
         )
         session.commit()
-        # Dev-mode delivery: no email service exists yet, so the token goes to the server log.
-        logger.info("DEV password reset token for %s: %s", user.email, token)
+        if settings.environment != "production":
+                        # Dev/test delivery: no email service exists yet, so the token goes
+            # to the server log. Never logged in production (Emma's review).
+            logger.info("DEV password reset token for %s: %s", user.email, token)
+        else:
+            logger.info("Password reset requested for %s (delivery pending email service)", user.email)
     return PASSWORD_RESET_RESPONSE
-
 
 @public_router.post("/password-reset/confirm")
 def confirm_password_reset(payload: PasswordResetConfirm, session: Session = Depends(get_db)) -> dict:
@@ -399,3 +405,4 @@ def confirm_password_reset(payload: PasswordResetConfirm, session: Session = Dep
         user_session.revoked_at = now
     session.commit()
     return {"detail": "password updated; sign in with your new password"}
+
