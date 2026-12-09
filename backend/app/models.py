@@ -376,6 +376,14 @@ class Annotation(Base):
     corrected_end_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
     note: Mapped[str] = mapped_column(Text, nullable=False, default="")
     reviewer: Mapped[str] = mapped_column(String(100), nullable=False, default="anonymous")
+    #: The authenticated user who saved the current decision.  ``NULL`` for rows
+    #: written before accounts existed, which the authorization matrix treats as
+    #: unowned (docs/REVIEW_API_CONTRACT.md §4).  Kept as an indexed integer
+    #: rather than a foreign key: SQLite cannot add a constraint to an existing
+    #: table without rebuilding it, and a rebuild would drop the CHECK
+    #: constraints below.  A dangling id simply never matches a caller, so the
+    #: decision degrades to "unowned" instead of leaking access.
+    reviewer_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime, default=utcnow, onupdate=utcnow, nullable=False

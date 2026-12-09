@@ -8,9 +8,10 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
-from ..access import enforce_candidate_access
+from ..access import dataset_for_candidate, enforce_candidate_access
 from ..deps import (
     Principal,
     extractor_dep,
@@ -20,7 +21,7 @@ from ..deps import (
     storage_dep,
 )
 from ..errors import ApiError
-from ..models import Annotation, Candidate, Verdict, Video
+from ..models import Annotation, Candidate, UserRole, Verdict, Video
 from ..schemas import AnnotationOut, AnnotationUpsert, CandidateOut
 from ..services.media import FrameExtractor, MediaError
 from ..services.storage import LocalStorage
@@ -28,6 +29,52 @@ from ..validation import validate_interval
 from .files import range_file_response
 
 router = APIRouter(tags=["candidates"])
+
+#: Roles that may change a decision saved by somebody else (contract §4, D2).
+_OVERRIDE_ROLES: tuple[UserRole, ...] = (UserRole.administrator, UserRole.dataset_admin)
+
+
+def _enforce_review_ownership(
+    session: Session,
+    principal: Principal,
+    candidate: Candidate,
+    annotation: Annotation | None,
+) -> None:
+    """A saved decision belongs to the reviewer who saved it (contract §4).
+
+    There is nothing to own on a first review, and three situations have no
+    reviewer identity to compare against: development mode with authentication
+    off, an anonymous caller on a legacy project row, and every project-owned
+    row (their routes stay exactly as open as before the dataset cutover).
+    """
+    if annotation is None:
+        return
+    if not principal.is_authenticated or principal.user is None:
+        return
+    if dataset_for_candidate(session, candidate) is None:
+        return
+    if annotation.reviewer_user_id == principal.user.id:
+        return
+    if principal.role in _OVERRIDE_ROLES:
+        return
+    raise ApiError(
+        403,
+        "REVIEW_FORBIDDEN",
+        "this decision was saved by another reviewer",
+        {"owner": annotation.reviewer},
+    )
+
+
+def _apply_reviewer(
+    annotation: Annotation, principal: Principal, payload: AnnotationUpsert
+) -> None:
+    """Record who saved this decision.  The request body cannot choose it."""
+    if principal.user is not None:
+        annotation.reviewer_user_id = principal.user.id
+        # ``annotations.reviewer`` is the display column (String(100)).
+        annotation.reviewer = principal.user.full_name[:100]
+    else:
+        annotation.reviewer = payload.reviewer.strip() or "anonymous"
 
 
 def _candidate_or_404(session: Session, candidate_id: int) -> Candidate:
@@ -103,7 +150,8 @@ def upsert_annotation(
 ) -> Candidate:
     candidate = _candidate_or_404(session, candidate_id)
     # Annotating is the annotator's job, so any member may write here; only the
-    # dataset boundary is enforced, not a write role.
+    # dataset boundary is enforced, not a write role.  Whether *this* decision
+    # may be changed is decided below, by its owner.
     enforce_candidate_access(session, principal, candidate)
     video = session.get(Video, candidate.video_id)
     if video is None:
@@ -122,16 +170,34 @@ def upsert_annotation(
     else:
         start, end = None, None
 
+    identifier = candidate.id
     annotation = candidate.annotation
+    _enforce_review_ownership(session, principal, candidate, annotation)
     if annotation is None:
-        annotation = Annotation(candidate_id=candidate.id, verdict=payload.verdict)
+        annotation = Annotation(candidate_id=identifier, verdict=payload.verdict)
         session.add(annotation)
     annotation.verdict = payload.verdict
     annotation.corrected_start_seconds = start
     annotation.corrected_end_seconds = end
     annotation.note = payload.note.strip()
-    annotation.reviewer = payload.reviewer.strip() or "anonymous"
-    session.commit()
+    _apply_reviewer(annotation, principal, payload)
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        # Two first reviews of the same candidate raced on the unique
+        # candidate_id.  Report the winner rather than a 500 (contract §5.2).
+        session.rollback()
+        concurrent = session.scalar(
+            select(Annotation).where(Annotation.candidate_id == identifier)
+        )
+        if concurrent is None:
+            raise
+        raise ApiError(
+            409,
+            "REVIEW_CONFLICT",
+            "another reviewer saved a decision for this candidate at the same time",
+            {"current": AnnotationOut.model_validate(concurrent).model_dump(mode="json")},
+        ) from exc
     session.refresh(candidate)
     return candidate
 
@@ -144,8 +210,10 @@ def delete_annotation(
 ) -> Response:
     candidate = _candidate_or_404(session, candidate_id)
     enforce_candidate_access(session, principal, candidate)
-    if candidate.annotation is not None:
-        session.delete(candidate.annotation)
+    annotation = candidate.annotation
+    _enforce_review_ownership(session, principal, candidate, annotation)
+    if annotation is not None:
+        session.delete(annotation)
         session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 

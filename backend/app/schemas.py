@@ -168,6 +168,8 @@ class AnnotationOut(BaseModel):
     corrected_end_seconds: float | None
     note: str
     reviewer: str
+    #: Owner of the decision; ``None`` for rows saved before accounts existed.
+    reviewer_user_id: int | None = None
     created_at: datetime
     updated_at: datetime
 

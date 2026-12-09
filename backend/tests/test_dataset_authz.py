@@ -778,7 +778,7 @@ def test_remove_member_keeps_the_annotations(auth_client) -> None:
 
     written = auth_client.put(
         f"/api/v1/candidates/{candidate_id}/annotation",
-        json={"verdict": "true_positive", "reviewer": "ana"},
+        json={"verdict": "true_positive"},
         headers=_headers(people, "annotator"),
     )
     assert written.status_code == 200, written.text
@@ -794,5 +794,9 @@ def test_remove_member_keeps_the_annotations(auth_client) -> None:
         f"/api/v1/candidates/{candidate_id}", headers=_headers(people, "dataset_admin")
     )
     assert kept.status_code == 200
-    assert kept.json()["annotation"]["reviewer"] == "ana"
+    annotation = kept.json()["annotation"]
+    # The reviewer is the authenticated user, and the decision keeps its owner
+    # even after the membership is revoked (docs/REVIEW_API_CONTRACT.md §3.1).
+    assert annotation["reviewer"] == "Ana Annotator"
+    assert annotation["reviewer_user_id"] == people["annotator"]["user_id"]
 
