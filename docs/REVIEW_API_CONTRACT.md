@@ -1,6 +1,7 @@
 # Review decision contract (Beta)
 
-**Status:** draft for team review · **Date:** 2026-12-08 · **Owner:** Lluís (review integrity, #68)
+**Status:** D1–D5 agreed by Gioele on 9 Dec (formal PO sign-off pending); phase 1 implemented
+**Date:** 2026-12-08, updated 2026-12-09 · **Owner:** Lluís (review integrity, #68)
 **Refs:** #68 · REV-3 / REV-5 · reversible review (5 Dec 2026) · `docs/QA_FRONTEND_DATASET_SEARCH_BETA.md`
 **Verified against:** `main` @ `2f5cee5`
 
@@ -219,6 +220,17 @@ history, so this is the recommendation.
 | **D5** | What should the reviewer column display? | **The full name**; identity is the FK, not the text | Cosmetic; does not block |
 
 Until D2 and D4 are answered, only the annotator column of §4 can be implemented.
+
+**Answered 2026-12-09.** Gioele checked the five questions against the requirements, the design
+document and the 4 December customer transcript: D1 yes, D2 yes (`administrator` and `dataset_admin`
+within their scope, supported by Gordan's feedback), D3 latest decision only (explicitly requested by
+Gordan), D4 yes as the safe default, D5 yes. Judith's formal confirmation is still pending, so the
+answers are treated as agreed but not signed off.
+
+**REV-5.** The same review recommends rewording REV-5 to match this model: several annotators may
+review different candidates of one video, and each saved decision belongs to the person who saved it.
+The requirement currently describes a final, video-wide decision; it should be updated when the PO
+confirms.
 
 ---
 
