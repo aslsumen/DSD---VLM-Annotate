@@ -12,7 +12,8 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from app import db
-from app.models import Annotation, Verdict
+from app.models import Annotation, Candidate, Verdict
+from sqlalchemy import delete, update
 from tests.conftest import (
     accept_invitation,
     auth_header,
@@ -230,7 +231,7 @@ def test_a_matching_precondition_is_accepted_and_the_etag_advances(auth_client) 
     first = _put(auth_client, candidates[0], headers)
     assert first.status_code == 200, first.text
     etag = first.headers["ETag"]
-    assert etag.startswith('"') and etag.endswith('Z"')
+    assert etag.strip('"').isdigit()
 
     second = _put(
         auth_client,
@@ -406,6 +407,98 @@ def test_each_save_gets_a_distinct_validator_even_if_the_clock_repeats(
     second = _put(auth_client, candidate_id, headers, verdict="false_positive")
     assert second.status_code == 200, second.text
     assert second.headers["ETag"] != first.headers["ETag"]
+
+    # Delete and re-create under the same frozen clock: the replacement must not
+    # inherit a validator a deleted decision already handed out.
+    current_etag = second.headers["ETag"]
+    cleared = auth_client.delete(
+        f"/api/v1/candidates/{candidate_id}/annotation",
+        headers=_precondition(headers, current_etag),
+    )
+    assert cleared.status_code == 204, cleared.text
+
+    recreated = _put(auth_client, candidate_id, headers)
+    assert recreated.status_code == 200, recreated.text
+    replacement_etag = recreated.headers["ETag"]
+    assert replacement_etag != current_etag
+
+    refused = _put(auth_client, candidate_id, _precondition(headers, current_etag))
+    assert refused.status_code == 412
+    assert refused.json()["code"] == "REVIEW_STALE_WRITE"
+
+    kept = auth_client.get(f"/api/v1/candidates/{candidate_id}", headers=headers)
+    assert kept.headers["ETag"] == replacement_etag
+    assert kept.json()["annotation"]["verdict"] == "true_positive"
+
+
+def test_a_signed_in_annotator_can_edit_and_clear_a_legacy_decision(auth_client) -> None:
+    """Review finding: the legacy project contract still allows 200 and 204."""
+    admin = bootstrap_admin(auth_client)
+    candidate_id = _project_candidate(auth_client)
+    with db.SessionLocal() as session:
+        session.add(
+            Annotation(
+                candidate_id=candidate_id,
+                verdict=Verdict.true_positive,
+                reviewer="Old Reviewer",
+            )
+        )
+        session.commit()
+
+    invitation = invite_user(
+        auth_client, admin["access_token"], "legacy@example.com", role="annotator"
+    )
+    session = accept_invitation(auth_client, invitation["token"], "Legacy Annotator")
+    headers = auth_header(session["access_token"])
+
+    edited = _put(auth_client, candidate_id, headers, verdict="false_positive")
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["annotation"]["reviewer"] == "Legacy Annotator"
+
+    cleared = auth_client.delete(
+        f"/api/v1/candidates/{candidate_id}/annotation", headers=headers
+    )
+    assert cleared.status_code == 204, cleared.text
+
+
+def test_a_conditional_save_whose_decision_is_cleared_underneath_returns_412(
+    auth_client, monkeypatch
+) -> None:
+    """Review finding: read -> DELETE -> write must answer 412 with a null current."""
+    from app.api import candidates as candidates_api
+
+    _, _, people, candidates = _dataset_review(auth_client)
+    headers = _headers(people, "annotator")
+    candidate_id = candidates[0]
+    saved = _put(auth_client, candidate_id, headers)
+    stale_etag = saved.headers["ETag"]
+
+    original = candidates_api._enforce_review_ownership
+    state = {"cleared": False}
+
+    def clear_underneath(session, principal, candidate, annotation):
+        original(session, principal, candidate, annotation)
+        if annotation is not None and not state["cleared"]:
+            state["cleared"] = True
+            session.execute(delete(Annotation).where(Annotation.id == annotation.id))
+            session.execute(
+                update(Candidate)
+                .where(Candidate.id == candidate.id)
+                .values(review_version=Candidate.review_version + 1)
+            )
+            session.commit()
+
+    monkeypatch.setattr(candidates_api, "_enforce_review_ownership", clear_underneath)
+
+    refused = _put(auth_client, candidate_id, _precondition(headers, stale_etag))
+    assert refused.status_code == 412, refused.text
+    assert refused.json()["code"] == "REVIEW_STALE_WRITE"
+    assert refused.json()["details"]["current"] is None
+
+    state_after = auth_client.get(
+        f"/api/v1/candidates/{candidate_id}", headers=headers
+    )
+    assert state_after.json()["review_state"] == "unreviewed"
 
 
 

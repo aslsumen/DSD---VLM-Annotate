@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import tempfile
-from datetime import UTC, timedelta
 from pathlib import Path
 from typing import Literal, NoReturn
 
@@ -66,13 +65,9 @@ def _enforce_review_ownership(
     )
 
 
-#: Canonical ETag format.  Deliberately independent of the JSON datetime
-#: rendering, so the client round-trips exactly the string the server emitted.
-_ETAG_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
-
-
-def _annotation_etag(annotation: Annotation) -> str:
-    return f'"{annotation.updated_at.astimezone(UTC).strftime(_ETAG_FORMAT)}"'
+def _review_etag(version: int) -> str:
+    """The validator: the candidate's review counter, quoted as an ETag."""
+    return f'"{version}"'
 
 
 def _if_match_token(raw: str | None) -> str | None:
@@ -87,27 +82,20 @@ def _if_match_token(raw: str | None) -> str | None:
     return token or None
 
 
-def _etag_matches(etag: str, expected: str) -> bool:
-    return etag.strip('"') == expected
-
-
-def _next_version(previous) -> object:
-    """A validator strictly after ``previous``.
-
-    Wall-clock readings can repeat (or move backwards on a clock adjustment);
-    a saved version must still be distinguishable, or two saves would share an
-    ETag and a stale write would look current.
-    """
-    now = utcnow()
-    if now <= previous:
-        return previous + timedelta(microseconds=1)
-    return now
+def _matches_version(token: str, version: int) -> bool:
+    return token == str(version)
 
 
 def _current_annotation(session: Session, candidate_id: int) -> Annotation | None:
     """Read the decision by candidate id, never by a possibly expired object."""
     return session.scalar(
         select(Annotation).where(Annotation.candidate_id == candidate_id)
+    )
+
+
+def _current_version(session: Session, candidate_id: int) -> int | None:
+    return session.scalar(
+        select(Candidate.review_version).where(Candidate.id == candidate_id)
     )
 
 
@@ -121,12 +109,16 @@ def _is_plain_reviewer(principal: Principal) -> bool:
 
 
 def _set_review_headers(
-    response: Response, annotation: Annotation | None, expected: str | None
+    response: Response,
+    version: int,
+    *,
+    reviewed: bool,
+    expected: str | None,
 ) -> None:
     if expected is None:
         response.headers["X-Review-Precondition"] = "optional"
-    if annotation is not None:
-        response.headers["ETag"] = _annotation_etag(annotation)
+    if reviewed:
+        response.headers["ETag"] = _review_etag(version)
 
 
 def _stale_write(annotation: Annotation | None) -> ApiError:
@@ -154,18 +146,33 @@ def _forbidden(annotation: Annotation) -> ApiError:
 
 
 def _raise_write_conflict(
-    current: Annotation | None, principal: Principal, expected: str | None
+    current: Annotation | None,
+    current_version: int | None,
+    principal: Principal,
+    expected: str | None,
+    *,
+    owner_enforced: bool,
 ) -> NoReturn:
     """Explain why a guarded mutation matched no row (contract §5.1, §5.2)."""
     if current is None:
+        if expected is not None:
+            # The caller is updating a version that no longer exists: a clear
+            # landed while the request was in flight.
+            raise _stale_write(None)
         raise ApiError(
             409,
             "REVIEW_CONFLICT",
             "the decision was removed while it was being saved",
         )
-    if expected is not None and not _etag_matches(_annotation_etag(current), expected):
+    if expected is not None and (
+        current_version is None or not _matches_version(expected, current_version)
+    ):
         raise _stale_write(current)
-    if _is_plain_reviewer(principal) and current.reviewer_user_id != principal.user.id:
+    if (
+        owner_enforced
+        and _is_plain_reviewer(principal)
+        and current.reviewer_user_id != principal.user.id
+    ):
         raise _forbidden(current)
     raise _stale_write(current)
 
@@ -235,7 +242,7 @@ def get_candidate(
     # The review UI reopens a decision after a reload; it needs the same token a
     # save would accept, so the detail response carries it (contract §5.1).
     if candidate.annotation is not None:
-        response.headers["ETag"] = _annotation_etag(candidate.annotation)
+        response.headers["ETag"] = _review_etag(candidate.review_version)
     return candidate
 
 
@@ -272,16 +279,21 @@ def upsert_annotation(
 
     identifier = candidate.id
     annotation = candidate.annotation
+    annotation_id = annotation.id if annotation is not None else None
+    version = candidate.review_version
+    # Legacy project-owned candidates keep their pre-cutover authorization: the
+    # owner predicate below only applies where a dataset decides access.
+    owner_enforced = dataset_for_candidate(session, candidate) is not None
     _enforce_review_ownership(session, principal, candidate, annotation)
-    expected = _if_match_token(if_match)
-    if annotation is None and expected is not None:
-        # A conditional save names a version that no longer exists: it was
-        # cleared, or it was never saved.  Creating it would resurrect a
-        # decision the caller believes it is only updating.
-        raise _stale_write(None)
 
-    # The values a save writes, whether it goes through the ORM or the
-    # compare-and-swap update below.
+    expected = _if_match_token(if_match)
+    if expected is not None and (
+        annotation is None or not _matches_version(expected, version)
+    ):
+        # The version the caller holds is not the current one: the decision was
+        # cleared, changed by somebody else, or never saved.
+        raise _stale_write(annotation)
+
     values: dict[str, object] = {
         "verdict": payload.verdict,
         "corrected_start_seconds": start,
@@ -297,66 +309,85 @@ def upsert_annotation(
         values["reviewer_user_id"] = None
         values["reviewer"] = payload.reviewer.strip() or "anonymous"
 
-    if annotation is not None:
-        if expected is not None and not _etag_matches(
-            _annotation_etag(annotation), expected
-        ):
-            # The decision moved on since the caller read it.  The compare-and-
-            # swap below would also catch a concurrent change, but a token that
-            # already disagrees must not be written at all.
-            raise _stale_write(annotation)
-        conditions = [Annotation.id == annotation.id]
-        if expected is not None:
-            conditions.append(Annotation.updated_at == annotation.updated_at)
-        if _is_plain_reviewer(principal):
+    now = utcnow()
+    # Claim the next version first: the conditional bump is the compare-and-swap,
+    # so two writers cannot both move the candidate forward.
+    bump = (
+        update(Candidate)
+        .where(Candidate.id == identifier)
+        .values(review_version=Candidate.review_version + 1)
+    )
+    if expected is not None:
+        bump = bump.where(Candidate.review_version == version)
+    if session.execute(bump).rowcount == 0:
+        session.rollback()
+        _raise_write_conflict(
+            _current_annotation(session, identifier),
+            _current_version(session, identifier),
+            principal,
+            expected,
+            owner_enforced=owner_enforced,
+        )
+
+    if annotation_id is not None:
+        conditions = [Annotation.id == annotation_id]
+        if owner_enforced and _is_plain_reviewer(principal):
             # The owner condition travels with the mutation, so an override that
             # lands between the check above and this statement cannot be
             # overwritten by the previous owner.
             conditions.append(Annotation.reviewer_user_id == principal.user.id)
         outcome = session.execute(
-            update(Annotation)
-            .where(*conditions)
-            .values(**values, updated_at=_next_version(annotation.updated_at))
+            update(Annotation).where(*conditions).values(**values, updated_at=now)
         )
         if outcome.rowcount == 0:
             session.rollback()
             _raise_write_conflict(
-                _current_annotation(session, identifier), principal, expected
+                _current_annotation(session, identifier),
+                _current_version(session, identifier),
+                principal,
+                expected,
+                owner_enforced=owner_enforced,
             )
-        session.commit()
-        session.expire_all()
-        refreshed = _candidate_or_404(session, identifier)
-        _set_review_headers(response, refreshed.annotation, expected)
-        return refreshed
+    else:
+        created = Annotation(
+            candidate_id=identifier,
+            verdict=payload.verdict,
+            created_at=now,
+            updated_at=now,
+        )
+        for field, value in values.items():
+            setattr(created, field, value)
+        session.add(created)
+        try:
+            session.flush()
+        except IntegrityError as exc:
+            # Two first reviews of the same candidate raced on the unique
+            # candidate_id.  Report the winner rather than a 500 (contract §5.2).
+            session.rollback()
+            concurrent = _current_annotation(session, identifier)
+            if concurrent is None:
+                raise
+            raise ApiError(
+                409,
+                "REVIEW_CONFLICT",
+                "another reviewer saved a decision for this candidate at the same time",
+                {
+                    "current": AnnotationOut.model_validate(concurrent).model_dump(
+                        mode="json"
+                    )
+                },
+            ) from exc
 
-    now = utcnow()
-    created = Annotation(
-        candidate_id=identifier,
-        verdict=payload.verdict,
-        created_at=now,
-        updated_at=now,
+    session.commit()
+    session.expire_all()
+    refreshed = _candidate_or_404(session, identifier)
+    _set_review_headers(
+        response,
+        refreshed.review_version,
+        reviewed=refreshed.annotation is not None,
+        expected=expected,
     )
-    for field, value in values.items():
-        setattr(created, field, value)
-    session.add(created)
-    try:
-        session.commit()
-    except IntegrityError as exc:
-        # Two first reviews of the same candidate raced on the unique
-        # candidate_id.  Report the winner rather than a 500 (contract §5.2).
-        session.rollback()
-        concurrent = _current_annotation(session, identifier)
-        if concurrent is None:
-            raise
-        raise ApiError(
-            409,
-            "REVIEW_CONFLICT",
-            "another reviewer saved a decision for this candidate at the same time",
-            {"current": AnnotationOut.model_validate(concurrent).model_dump(mode="json")},
-        ) from exc
-    session.refresh(candidate)
-    _set_review_headers(response, candidate.annotation, expected)
-    return candidate
+    return refreshed
 
 
 @router.delete("/candidates/{candidate_id}/annotation", status_code=status.HTTP_204_NO_CONTENT)
@@ -369,24 +400,45 @@ def delete_annotation(
     candidate = _candidate_or_404(session, candidate_id)
     enforce_candidate_access(session, principal, candidate)
     annotation = candidate.annotation
+    annotation_id = annotation.id if annotation is not None else None
+    version = candidate.review_version
+    owner_enforced = dataset_for_candidate(session, candidate) is not None
     _enforce_review_ownership(session, principal, candidate, annotation)
     expected = _if_match_token(if_match)
-    if annotation is not None:
-        if expected is not None and not _etag_matches(
-            _annotation_etag(annotation), expected
-        ):
+    if annotation_id is not None:
+        if expected is not None and not _matches_version(expected, version):
             raise _stale_write(annotation)
-        conditions = [Annotation.id == annotation.id]
+        bump = (
+            update(Candidate)
+            .where(Candidate.id == candidate_id)
+            .values(review_version=Candidate.review_version + 1)
+        )
         if expected is not None:
-            conditions.append(Annotation.updated_at == annotation.updated_at)
-        if _is_plain_reviewer(principal):
+            bump = bump.where(Candidate.review_version == version)
+        if session.execute(bump).rowcount == 0:
+            session.rollback()
+            _raise_write_conflict(
+                _current_annotation(session, candidate_id),
+                _current_version(session, candidate_id),
+                principal,
+                expected,
+                owner_enforced=owner_enforced,
+            )
+        conditions = [Annotation.id == annotation_id]
+        if owner_enforced and _is_plain_reviewer(principal):
             conditions.append(Annotation.reviewer_user_id == principal.user.id)
         outcome = session.execute(delete(Annotation).where(*conditions))
         if outcome.rowcount == 0:
             session.rollback()
             current = _current_annotation(session, candidate_id)
             if current is not None:
-                _raise_write_conflict(current, principal, expected)
+                _raise_write_conflict(
+                    current,
+                    _current_version(session, candidate_id),
+                    principal,
+                    expected,
+                    owner_enforced=owner_enforced,
+                )
         else:
             session.commit()
     result = Response(status_code=status.HTTP_204_NO_CONTENT)
