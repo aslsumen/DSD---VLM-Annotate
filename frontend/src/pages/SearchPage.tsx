@@ -9,7 +9,7 @@ import { api, toApiError, type ApiError } from "../lib/api";
 import { formatDateTime, percent } from "../lib/format";
 import { useApiData, useStatusPolling } from "../lib/hooks";
 import { loadSearch } from "../lib/operations";
-import { countReview, hiddenCandidates, isActive, partialLoadMessage, summarizeSearch } from "../lib/search";
+import { countReview, hiddenCandidates, isActive, listChanged, partialLoadMessage, summarizeSearch } from "../lib/search";
 import { useSession } from "../lib/session";
 import type { Job } from "../types";
 
@@ -66,7 +66,9 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
   const { dataset, search, videos, jobs, candidates, partialError } = data.data;
   const videoName = new Map(videos.map((video) => [video.id, video.original_filename]));
   const counts = countReview(candidates);
-  const hidden = hiddenCandidates(search, candidates);
+  // When the list changed while it loaded, the server's total is stale: only the loaded count is known.
+  const changed = listChanged(partialError);
+  const hidden = changed ? 0 : hiddenCandidates(search, candidates);
   const total = counts.all + hidden;
   const summary = summarizeSearch(jobs);
   const jobsById = new Map(jobs.map(job => [job.id, job]));
@@ -140,7 +142,6 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
 
       {(hidden > 0 || partialError) && (
         <Notice tone={partialError ? "warning" : undefined}>
-          {/* The total is unknown when the list changed while it loaded: give only the known count. */}
           {hidden > 0 ? `${candidates.length} of ${total} candidates are loaded.` : `${candidates.length} candidates are loaded.`}{" "}
           The review status counts cover the loaded ones.{" "}
           {partialError ? `${partialLoadMessage(partialError)} ` : "The search found more after this page was loaded. "}

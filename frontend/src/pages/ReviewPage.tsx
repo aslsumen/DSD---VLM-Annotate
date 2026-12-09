@@ -35,6 +35,7 @@ import {
   countReview,
   finalBounds,
   hiddenCandidates,
+  listChanged,
   partialLoadMessage,
   reviewStatus,
   summarizeSearch,
@@ -428,7 +429,8 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   const { dataset, search, jobs, partialError } = data.data;
   const adapters = summarizeSearch(jobs).adapters;
   const reviewed = counts.accepted + counts.rejected;
-  const hidden = hiddenCandidates(search, candidates);
+  // When the list changed while it loaded, the server's total is stale: only the loaded count is known.
+  const hidden = listChanged(partialError) ? 0 : hiddenCandidates(search, candidates);
   const sameVideo = selected ? candidates.filter((candidate) => candidate.video_id === selected.video_id) : [];
   const adjusted =
     selected &&

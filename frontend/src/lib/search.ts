@@ -197,6 +197,11 @@ export function withSavedReviews(
   });
 }
 
+/** The list changed during every read, so the server's total is out of date and the true one unknown. */
+export function listChanged(error: { code: string } | null): boolean {
+  return error?.code === "CANDIDATES_CHANGED";
+}
+
 /** Why some candidates are missing from a list that loaded only in part. */
 export function partialLoadMessage(error: { code: string; message: string }): string {
   return error.code === "CANDIDATES_CHANGED" ? error.message : `The other candidates could not be loaded (${error.message}).`;

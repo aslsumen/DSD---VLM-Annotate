@@ -56,3 +56,11 @@ every row) fail on commit e22d746 and pass on the fix.
 - webkit qa/integration.cjs --dataset-ui: exit 0, 11 PASS
 - chromium qa/integration.cjs: exit 0, 17 PASS
 Not rerun in this round: review UX and session recovery (ReviewPage unchanged), full webkit qa/integration.cjs.
+
+== Third review (same day): every read reaches the last page; loaded count only when the list changed
+npm test: 12 files, 206 tests passed. npm run build: passed.
+The new test "reads every page of a large list that changes during every read" (3,005 rows, a row added before every
+read) fails on the paging code of commit 11e8be2 and passes on the fix.
+- chromium qa/integration.cjs --dataset-ui: exit 0, 11 PASS
+- webkit qa/integration.cjs --dataset-ui: exit 0, 11 PASS
+Not rerun in this round: full qa/integration.cjs, review UX and session recovery.

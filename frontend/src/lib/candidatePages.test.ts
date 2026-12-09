@@ -125,6 +125,28 @@ describe("searchCandidates paging", () => {
     expect(requests).toHaveLength(2 * CANDIDATE_READ_ATTEMPTS);
   });
 
+  it("reads every page of a large list that changes during every read", async () => {
+    const original = rows(3005);
+    let added = 0;
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      requests.push(input);
+      const offset = Number(new URL(input, "http://api.test").searchParams.get("offset"));
+      // After each first page, a new row ordered first shifts every later page.
+      const extra = Array.from({ length: added }, (_, i) => ({ id: 50_000 + i, video_id: 0, start_seconds: i, rank: 1 }) as Candidate);
+      if (offset === 0) added += 1;
+      return new Response(JSON.stringify([...extra, ...original].slice(offset, offset + CANDIDATE_PAGE_LIMIT)));
+    }));
+    const result = await api.searchCandidates(3);
+    expect(result.partialError).toMatchObject({ code: "CANDIDATES_CHANGED" });
+    const ids = new Set(result.candidates.map((candidate) => candidate.id));
+    // No original row is lost, even on the third and fourth pages.
+    expect(original.every((candidate) => ids.has(candidate.id))).toBe(true);
+    expect(ids.size).toBe(result.candidates.length);
+    // Each read goes to the last page: offsets 0, 1000, 2000 and 3000, three times.
+    expect(requests).toHaveLength(4 * CANDIDATE_READ_ATTEMPTS);
+  });
+
   /** A row added after the first page, then `reread` answers the first page of the new read. */
   function overlapThen(reread: () => Response) {
     const data = rows(CANDIDATE_PAGE_LIMIT + 5);

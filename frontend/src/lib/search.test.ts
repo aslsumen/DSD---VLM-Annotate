@@ -6,6 +6,7 @@ import {
   finalBounds,
   promptTitle,
   summarizeSearch,
+  listChanged,
   partialLoadMessage,
   videoReviewer,
   videoReviewers,
@@ -168,6 +169,14 @@ describe("review helpers", () => {
     expect(owners.size).toBe(50);
     // The earliest time is hour 10, reached first by the lowest index of each video.
     expect(owners.get(7)).toBe("r7");
+  });
+});
+
+describe("listChanged", () => {
+  it("is true only for a list that changed during every read", () => {
+    expect(listChanged({ code: "CANDIDATES_CHANGED" })).toBe(true);
+    expect(listChanged({ code: "INTERNAL" })).toBe(false);
+    expect(listChanged(null)).toBe(false);
   });
 });
 

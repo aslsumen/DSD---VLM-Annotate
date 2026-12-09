@@ -1341,3 +1341,11 @@ reruns. [Evidence](evidence/beta-dataset-ui-20261209.txt)
   missing". It now gives the known count only.
 - Results: 204 unit tests and the build pass (the four new reread tests fail on `e22d746`); dataset UI (11) in Chromium
   and WebKit, integration (17) in Chromium.
+
+**Third review (same day):**
+- A read stopped at the page where it saw a repeated row, so on a list of more than two pages that changed during
+  every read, the later pages were never loaded and the search page showed a stale total (for example "2001 of 3005").
+  Each read now goes to the last page, and when the list changed (`CANDIDATES_CHANGED`) both screens show only the
+  number loaded (`listChanged` in `lib/search.ts`).
+- Results: 206 unit tests and the build pass (the new 3,005-row test fails on `11e8be2`); dataset UI (11) in Chromium
+  and WebKit.

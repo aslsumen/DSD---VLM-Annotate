@@ -367,8 +367,9 @@ export const api = {
    * Every candidate of a search, read in pages of 1,000 with `offset`. The server
    * orders rows by (video, start, rank, id). A row inserted before the offset while
    * the pages are read shifts the later ones, so a row seen twice means the list
-   * changed and one row may be missing: the read starts over, a few times at most,
-   * then reports `CANDIDATES_CHANGED`. When a page after the very first one fails on
+   * changed and one row may be missing: the read still goes to the last page, then
+   * starts over, a few times at most, then reports `CANDIDATES_CHANGED` with the rows
+   * of every read. When a page after the very first one fails on
    * the server or network side, including the first page of a new read, the rows
    * already read are kept and the failure is returned in `partialError`.
    */
@@ -384,7 +385,8 @@ export const api = {
       for (const [key, candidate] of read) earlier.set(key, candidate);
       read = new Map();
       let changed = false;
-      for (let offset = 0; !changed; offset += CANDIDATE_PAGE_LIMIT) {
+      // A shift only repeats rows, so the read continues to the end and loses none of the later pages.
+      for (let offset = 0; ; offset += CANDIDATE_PAGE_LIMIT) {
         let page: Candidate[];
         try {
           page = await request<Candidate[]>(
@@ -403,9 +405,10 @@ export const api = {
           if (read.has(candidate.id)) changed = true;
           read.set(candidate.id, candidate);
         }
-        // A complete read stands alone: rows from earlier reads may have been deleted since.
-        if (!changed && page.length < CANDIDATE_PAGE_LIMIT) return { candidates: [...read.values()], partialError: null };
+        if (page.length < CANDIDATE_PAGE_LIMIT) break;
       }
+      // A read that saw no change stands alone: rows from earlier reads may have been deleted since.
+      if (!changed) return { candidates: [...read.values()], partialError: null };
     }
     return {
       candidates: kept(),
