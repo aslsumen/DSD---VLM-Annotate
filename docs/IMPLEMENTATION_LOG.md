@@ -1346,6 +1346,41 @@ reruns. [Evidence](evidence/beta-dataset-ui-20261209.txt)
 - A read stopped at the page where it saw a repeated row, so on a list of more than two pages that changed during
   every read, the later pages were never loaded and the search page showed a stale total (for example "2001 of 3005").
   Each read now goes to the last page, and when the list changed (`CANDIDATES_CHANGED`) both screens show only the
-  number loaded (`listChanged` in `lib/search.ts`).
+  number loaded.
 - Results: 206 unit tests and the build pass (the new 3,005-row test fails on `11e8be2`); dataset UI (11) in Chromium
   and WebKit.
+
+**Fourth review (same day):**
+- The search title and the Done step still read "3007 candidates in 1 video" when the list had changed. They now say
+  "3007 candidates loaded from 1 video" and "3007 candidates loaded" (`candidateCount` in `lib/search.ts`).
+- When a page failed (503) after a shift had been seen, only the 503 came back, so both screens showed "1999 of 3005"
+  from the stale total. `searchCandidates` now returns `changed` beside `partialError`, true when the list shifted
+  during every read or when a failure ended the loading after a shift (a later complete read without a shift clears
+  it); the screens use it instead of the error code, so they show the loaded count with the 503 and **Retry**.
+- Results: 207 unit tests and the build pass (eight paging tests that check `changed` fail on `bcb4c61`); dataset UI
+  (11) in Chromium and WebKit, integration (17) in Chromium.
+
+**Fifth review (same day):**
+- Adding and removing a member shared one `busy` flag, so during a removal the add button read "Adding…" behind the
+  dialog. The flag now names the running operation: both forms stay locked, and only the dialog says "Removing…".
+  A browser check holds the DELETE request and reads both buttons; it fails on the previous panel.
+- The README and the JSDoc described `changed` more broadly than the code: a later complete read without a shift
+  clears it. Both now say so.
+- Full WebKit integration is intermittent on this branch: the reviewer saw 1 pass in 3 (a reject that got no
+  "Candidate rejected." within 6.5 s, and an end field reading 2.264 right after 1.2 was typed); here 6 passes in 7
+  (one accept whose save got no response within 6.5 s, in the Refresh check). `main` passed 4 in 4 (3 here, 1 for the
+  reviewer). The failures are on the review screen, where the branch changes only the reviewer lookup and the
+  banner; thumbnails, now made by ffmpeg on the server four at a time, are the main runtime difference, but the
+  cause is not established. `QA_TRACE=<folder>` now keeps a Playwright trace of a failing check; four traced runs
+  all passed, so no trace has been captured yet.
+
+**Sixth review (same day):**
+- The Refresh check started `waitForResponse`, awaited the click, then the response. A response wait that timed out
+  during the click was an unhandled rejection, so Node exited before `QA_TRACE` wrote the archive. The click and
+  the response are now awaited together (accept and Refresh). The same pattern predates this branch in
+  `qa/integration.cjs`, `qa/beta.cjs` and `qa/session-recovery.mjs`; it is left as is there.
+- The removal check asserted a disabled Add member button while the e-mail field was empty, which disables it
+  anyway. It now types an address first, checks that the button is enabled, then disabled during the removal, and
+  enabled again after it.
+- Checked by mutation in Chromium: without `busy !== null` on Add member the removal check fails; with Accept
+  always disabled, the Refresh check fails and a trace archive is written.

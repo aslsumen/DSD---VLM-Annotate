@@ -190,7 +190,7 @@ frontend/src/
 ## Contract limits
 
 - The API has no dataset delete or route to add videos to an existing search (DS-7). Create a new search to process the current set of ready videos. Dataset-scoped export exists (`POST/GET /api/v1/datasets/{id}/exports`) and the export screen uses it.
-- The candidate endpoint pages with `limit` (1…1000, default 200) and `offset`. The client reads pages of 1,000 until one is incomplete, so every candidate is listed. A row seen twice means a candidate was inserted before the offset during the read: the client still reads to the last page, then reads the list again, three times at most, and reports `CANDIDATES_CHANGED` with the rows of every read. Both screens then show only the number of candidates loaded, never a total from an earlier read. If a new read fails on the server or network side, the rows read before it stay listed with **Retry**. A deletion during the read is not detected (the listing has no total). If a later page fails on the server or network side, the rows already read stay available with **Retry**. Dataset cards and history use the candidate and reviewed totals returned by the search list. History also uses its blended progress value.
+- The candidate endpoint pages with `limit` (1…1000, default 200) and `offset`. The client reads pages of 1,000 until one is incomplete, so every candidate is listed. A row seen twice means a candidate was inserted before the offset during the read: the client still reads to the last page, then reads the list again, three times at most, and reports `CANDIDATES_CHANGED` with the rows of every read. The result also carries `changed`: true when the list shifted during every read, or when a 5xx or network failure ended the loading after a shift was seen (the failure is then the error reported). A complete read that sees no shift clears it, since that read stands alone. Both screens then show only the number of candidates loaded ("N candidates loaded" in the search title and Done step), never the search's `candidates_total`. If a new read fails on the server or network side, the rows read before it stay listed with **Retry**. A deletion during the read is not detected (the listing has no total). If a later page fails on the server or network side, the rows already read stay available with **Retry**. Dataset cards and history use the candidate and reviewed totals returned by the search list. History also uses its blended progress value.
 - Signed-in playback fetches source or clip bytes with the workspace bearer token and plays a temporary object URL. Review caches the two most recent media URLs. Switching away aborts an unfinished fetch. Eviction or leaving the review workspace releases cached URLs. Large protected files must buffer before playback. Signed, range-capable playback URLs would remove this limitation.
 - The backend accepts edits to saved annotations and does not lock a video to a reviewer across searches. The UI locks saved decisions and recognizes another reviewer in the loaded candidates. Concurrent decisions require server enforcement.
 - Thumbnails come from `GET /api/v1/candidates/{id}/thumbnail` (one JPEG, extracted per request by the server), at most four at a time and only for rows near the screen.
@@ -211,7 +211,10 @@ ENGINE=webkit npm run test:browser
 ```
 
 `node qa/integration.cjs --dataset-ui` runs only the members, invitation,
-thumbnail and large-queue checks (after `npm run build`).
+thumbnail and large-queue checks (after `npm run build`). Set `QA_TRACE` to a
+folder to keep a Playwright trace of each failing check
+(`npx playwright show-trace <file>`), for instance to look into an intermittent
+WebKit failure.
 
 On Windows use `.venv/Scripts/python.exe` for the installation step. The runner
 also accepts an absolute `VLM_PYTHON` path. Set `CHROME_CHANNEL=chrome` to run

@@ -15,8 +15,9 @@
   is gone, and the limit of 1,000 accepted or rejected candidates per search no longer applies. If a later page
   fails, the pages already read stay available with **Retry**. A candidate added while the pages are read makes the
   client read the list again (three times at most, then a warning with **Retry**). Each read goes to the last page,
-  and the warning gives only the number of candidates loaded, since the count from the first read is out of date. A
-  new read that fails keeps the candidates already read.
+  and the screens then give only the number of candidates loaded ("3007 candidates loaded"), since the count from
+  the first read is out of date. This also holds when a page fails after the list was seen to change. A new read
+  that fails keeps the candidates already read.
 - Removing an Administrator member says that they keep access, since Administrators open every dataset.
 - The review list looks up each video's reviewer in a table built once per list change, instead of rescanning the
   whole list for every row.

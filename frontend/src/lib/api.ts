@@ -371,12 +371,15 @@ export const api = {
    * starts over, a few times at most, then reports `CANDIDATES_CHANGED` with the rows
    * of every read. When a page after the very first one fails on
    * the server or network side, including the first page of a new read, the rows
-   * already read are kept and the failure is returned in `partialError`.
+   * already read are kept and the failure is returned in `partialError`. `changed` says
+   * the search's `candidates_total` is out of date: it is true when the list changed
+   * during every read, or when a failure ended the loading after a change was seen.
+   * A later complete read that sees no change clears it, since that read stands alone.
    */
   async searchCandidates(
     id: number,
     signal?: AbortSignal,
-  ): Promise<{ candidates: Candidate[]; partialError: ApiError | null }> {
+  ): Promise<{ candidates: Candidate[]; partialError: ApiError | null; changed: boolean }> {
     // Rows from the reads that were interrupted by a change, kept in case a later read fails.
     const earlier = new Map<number, Candidate>();
     let read = new Map<number, Candidate>();
@@ -399,7 +402,8 @@ export const api = {
           if (nothingRead || !(failure instanceof ApiError) || (failure.status !== 0 && failure.status < 500)) {
             throw failure;
           }
-          return { candidates: kept(), partialError: failure };
+          // A failed new read, or a shift already seen in this one, still means the list changed.
+          return { candidates: kept(), partialError: failure, changed: changed || attempt > 0 };
         }
         for (const candidate of page) {
           if (read.has(candidate.id)) changed = true;
@@ -408,7 +412,7 @@ export const api = {
         if (page.length < CANDIDATE_PAGE_LIMIT) break;
       }
       // A read that saw no change stands alone: rows from earlier reads may have been deleted since.
-      if (!changed) return { candidates: [...read.values()], partialError: null };
+      if (!changed) return { candidates: [...read.values()], partialError: null, changed: false };
     }
     return {
       candidates: kept(),
@@ -417,6 +421,7 @@ export const api = {
         "CANDIDATES_CHANGED",
         "The search added candidates while the list was loading, so some may be missing.",
       ),
+      changed: true,
     };
   },
 

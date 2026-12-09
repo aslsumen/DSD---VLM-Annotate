@@ -22,7 +22,8 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
   // Only Administrators may list accounts; Dataset Administrators type the address.
   const users = useApiData((signal) => (isAdmin ? api.listUsers(signal) : Promise.resolve([])), [isAdmin]);
   const [email, setEmail] = useState("");
-  const [busy, setBusy] = useState(false);
+  // One operation at a time; which one sets the button labels.
+  const [busy, setBusy] = useState<"add" | "remove" | null>(null);
   const [failure, setFailure] = useState<{ email: string; error: ApiError } | null>(null);
   const [added, setAdded] = useState("");
   const [invite, setInvite] = useState<string | null>(null);
@@ -37,7 +38,7 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
     event.preventDefault();
     const target = email.trim();
     if (!target || busy) return;
-    setBusy(true);
+    setBusy("add");
     setFailure(null);
     setAdded("");
     try {
@@ -48,7 +49,7 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
     } catch (error) {
       setFailure({ email: target, error: toApiError(error) });
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   }
 
@@ -64,7 +65,7 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
   async function remove(member: DatasetMember) {
     if (busy) return;
     const name = member.full_name || member.email;
-    setBusy(true);
+    setBusy("remove");
     setRemoveFailure(null);
     setFailure(null);
     setAdded("");
@@ -88,7 +89,7 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
         setRemoveFailure(failure);
       }
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   }
 
@@ -120,8 +121,8 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
             ))}
           </datalist>
         </div>
-        <button type="submit" className="btn btn-primary" disabled={!email.trim() || busy}>
-          {busy ? "Adding…" : "Add member"}
+        <button type="submit" className="btn btn-primary" disabled={!email.trim() || busy !== null}>
+          {busy === "add" ? "Adding…" : "Add member"}
         </button>
         <button type="button" className="btn btn-secondary" onClick={() => setInvite(email.trim())}>
           <Icon name="plus" />
@@ -174,7 +175,7 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
                         type="button"
                         className="btn btn-ghost btn-sm"
                         aria-label={`Remove ${member.full_name || member.email}`}
-                        disabled={busy}
+                        disabled={busy !== null}
                         onClick={() => confirmRemoval(member)}
                       >
                         Remove
@@ -199,11 +200,11 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
           onClose={closeRemoval}
           actions={
             <>
-              <button type="button" className="btn btn-ghost" disabled={busy} onClick={closeRemoval}>
+              <button type="button" className="btn btn-ghost" disabled={busy !== null} onClick={closeRemoval}>
                 Cancel
               </button>
-              <button type="button" className="btn btn-danger" disabled={busy} onClick={() => void remove(removing)}>
-                {busy ? "Removing…" : "Remove member"}
+              <button type="button" className="btn btn-danger" disabled={busy !== null} onClick={() => void remove(removing)}>
+                {busy === "remove" ? "Removing…" : "Remove member"}
               </button>
             </>
           }

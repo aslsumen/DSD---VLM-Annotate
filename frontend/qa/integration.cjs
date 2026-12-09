@@ -99,7 +99,14 @@ async function context(s, use, viewport) {
     if (/\/api\/v1\/(projects|actions)(\/|$)/.test(new URL(req.url()).pathname)) errors.push('Legacy API request in native workspace');
   });
   ctx.on('page', p => { p.setDefaultTimeout(6_500); p.on('pageerror', err => errors.push(err.message)); });
-  try { await use(ctx, await ctx.newPage()); assert.deepEqual(errors, []); } finally { await ctx.close(); }
+  // QA_TRACE=<folder> keeps a Playwright trace of each failing context (open it with `npx playwright show-trace`).
+  const traces = process.env.QA_TRACE;
+  if (traces) await ctx.tracing.start({ screenshots: true, snapshots: true });
+  let failed = true;
+  try { await use(ctx, await ctx.newPage()); assert.deepEqual(errors, []); failed = false; } finally {
+    if (traces) await ctx.tracing.stop(failed ? { path: path.join(traces, `failure-${Date.now()}.zip`) } : undefined);
+    await ctx.close();
+  }
 }
 async function open(s, p, hash = '#/', token) {
   if (token) {

@@ -99,6 +99,8 @@ describe("searchCandidates paging", () => {
     expect(ids).toHaveLength(CANDIDATE_PAGE_LIMIT + 11);
     expect(new Set(ids).size).toBe(ids.length);
     expect(result.partialError).toBeNull();
+    // The second read saw no change, so the server's total can be trusted again.
+    expect(result.changed).toBe(false);
     expect(requests).toEqual([url(0), url(1000), url(0), url(1000)]);
   });
 
@@ -118,6 +120,7 @@ describe("searchCandidates paging", () => {
     }));
     const result = await api.searchCandidates(3);
     expect(result.partialError).toMatchObject({ code: "CANDIDATES_CHANGED" });
+    expect(result.changed).toBe(true);
     // The rows of every read are kept, once each: every original row and the added ones that were read.
     const ids = result.candidates.map((candidate) => candidate.id);
     expect(new Set(ids).size).toBe(ids.length);
@@ -169,6 +172,27 @@ describe("searchCandidates paging", () => {
     // Every row of the interrupted read, in server order: nothing that was shown is lost.
     expect(result.candidates.map((candidate) => candidate.id)).toEqual(data.map((candidate) => candidate.id));
     expect(result.partialError).toMatchObject({ status, code: "BOOM" });
+    expect(result.changed).toBe(true);
+  });
+
+  it("reports the change when a later page fails after a shift in the same read", async () => {
+    const data = rows(3005);
+    const added = { ...data[0], id: 9999, start_seconds: -1 } as Candidate;
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      requests.push(input);
+      const offset = Number(new URL(input, "http://api.test").searchParams.get("offset"));
+      // A row inserted before the second page, then the third page fails.
+      if (offset === 2 * CANDIDATE_PAGE_LIMIT) return apiFailure(503)();
+      const current = requests.length === 1 ? data : [added, ...data];
+      return new Response(JSON.stringify(current.slice(offset, offset + CANDIDATE_PAGE_LIMIT)));
+    }));
+    const result = await api.searchCandidates(3);
+    expect(requests).toEqual([url(0), url(1000), url(2000)]);
+    expect(result.candidates).toHaveLength(2 * CANDIDATE_PAGE_LIMIT - 1);
+    expect(result.partialError).toMatchObject({ status: 503, code: "BOOM" });
+    // The 503 is the error shown, but the total of 3,005 is known to be out of date.
+    expect(result.changed).toBe(true);
   });
 
   it("keeps the rows read before a new read that cannot reach the server", async () => {
@@ -198,6 +222,8 @@ describe("searchCandidates paging", () => {
     expect(result.candidates.map((candidate) => candidate.id)).toEqual(
       Array.from({ length: 2 * CANDIDATE_PAGE_LIMIT }, (_, i) => i + 1));
     expect(result.partialError).toMatchObject({ status, code: "BOOM" });
+    // Nothing shifted, so the server's total still tells how many are missing.
+    expect(result.changed).toBe(false);
   });
 
   it("keeps the first page when a later page cannot reach the server", async () => {
@@ -241,7 +267,7 @@ describe("searchCandidates paging", () => {
 
   it("reports no partial error when everything loads", async () => {
     server(rows(CANDIDATE_PAGE_LIMIT));
-    await expect(api.searchCandidates(3)).resolves.toMatchObject({ partialError: null });
+    await expect(api.searchCandidates(3)).resolves.toMatchObject({ partialError: null, changed: false });
   });
 });
 

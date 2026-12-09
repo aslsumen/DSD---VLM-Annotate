@@ -197,9 +197,9 @@ export function withSavedReviews(
   });
 }
 
-/** The list changed during every read, so the server's total is out of date and the true one unknown. */
-export function listChanged(error: { code: string } | null): boolean {
-  return error?.code === "CANDIDATES_CHANGED";
+/** "3 candidates", or "3 candidates loaded" when the list changed while it was read and the true total is unknown. */
+export function candidateCount(count: number, changed: boolean): string {
+  return `${count} ${count === 1 ? "candidate" : "candidates"}${changed ? " loaded" : ""}`;
 }
 
 /** Why some candidates are missing from a list that loaded only in part. */

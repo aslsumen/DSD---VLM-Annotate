@@ -6,7 +6,7 @@ import {
   finalBounds,
   promptTitle,
   summarizeSearch,
-  listChanged,
+  candidateCount,
   partialLoadMessage,
   videoReviewer,
   videoReviewers,
@@ -172,11 +172,11 @@ describe("review helpers", () => {
   });
 });
 
-describe("listChanged", () => {
-  it("is true only for a list that changed during every read", () => {
-    expect(listChanged({ code: "CANDIDATES_CHANGED" })).toBe(true);
-    expect(listChanged({ code: "INTERNAL" })).toBe(false);
-    expect(listChanged(null)).toBe(false);
+describe("candidateCount", () => {
+  it("says the count is only what loaded when the list changed", () => {
+    expect(candidateCount(3007, true)).toBe("3007 candidates loaded");
+    expect(candidateCount(3007, false)).toBe("3007 candidates");
+    expect(candidateCount(1, false)).toBe("1 candidate");
   });
 });
 

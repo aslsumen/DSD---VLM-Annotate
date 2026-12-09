@@ -64,3 +64,34 @@ read) fails on the paging code of commit 11e8be2 and passes on the fix.
 - chromium qa/integration.cjs --dataset-ui: exit 0, 11 PASS
 - webkit qa/integration.cjs --dataset-ui: exit 0, 11 PASS
 Not rerun in this round: full qa/integration.cjs, review UX and session recovery.
+
+== Fourth review (same day): "loaded" in the title and Done step; change kept when a page then fails
+npm test: 12 files, 207 tests passed. npm run build: passed.
+Eight paging tests that check the new `changed` flag fail on the paging code of commit bcb4c61 and pass on the fix,
+among them "reports the change when a later page fails after a shift in the same read" (3,005 rows, shift before
+offset 1000, 503 at offset 2000: 1,999 rows kept, changed = true).
+- chromium qa/integration.cjs --dataset-ui: exit 0, 11 PASS (the changing-list check now also asserts the title
+  "N candidates loaded from 1 video" and the Done step; the failing-reread check asserts no "Showing X of Y")
+- webkit qa/integration.cjs --dataset-ui: exit 0, 11 PASS
+- chromium qa/integration.cjs: exit 0, 17 PASS
+Not rerun in this round: full webkit qa/integration.cjs, review UX and session recovery.
+
+== Fifth review (same day): member action labels, `changed` wording, WebKit intermittence
+npm test: 12 files, 207 tests passed. npm run build: passed.
+- chromium / webkit qa/integration.cjs --dataset-ui: exit 0, 11 PASS each. The administrator check now holds the
+  DELETE of a removal and asserts "Removing…" in the dialog and "Add member" (disabled) on the form; with the
+  previous MembersPanel it fails in chromium ("Adding…" !== "Add member").
+- webkit qa/integration.cjs (full), branch with these changes: 7 runs, 6 exit 0 with 17 PASS, 1 exit 1 after 10 PASS:
+  "page.waitForResponse: Timeout 6500ms exceeded" at qa/dataset-ui.cjs:245 (accept in the Refresh check, no PUT
+  response). Four of the seven ran with QA_TRACE set; all four passed, so no trace was kept.
+- webkit qa/integration.cjs (full), main 520cbb1 in a separate worktree: 3 runs, exit 0, 14 PASS each.
+Cause of the WebKit intermittence not established.
+
+== Sixth review (2026-12-10): traces kept for click-then-response timeouts; meaningful lock assertion
+npm test: 12 files, 207 tests passed. npm run build: passed.
+- Mutation, chromium --dataset-ui: Add member without `busy !== null` -> exit 1 at
+  "assert.ok(await submit.isDisabled())".
+- Mutation, chromium --dataset-ui with QA_TRACE: Accept always disabled -> exit 1 (TimeoutError) and one
+  failure-*.zip trace written (about 8 MB).
+- chromium / webkit qa/integration.cjs --dataset-ui, code restored: exit 0, 11 PASS each.
+Not rerun in this round: full qa/integration.cjs in either engine.

@@ -88,9 +88,25 @@ exports.runDatasetUi = async function runDatasetUi({
     await dialog(p).getByRole('button', {name: 'Cancel'}).click();
     await dialog(p).waitFor({state: 'detached'});
     assert.ok((await members()).includes(newcomer));
+    // A typed address enables Add member, so the lock checked below comes from the running removal.
+    const submit = p.locator('.members form button[type=submit]');
+    await field(p).fill(spare);
+    assert.ok(await submit.isEnabled());
     await removeButton(p, 'New Comer').click();
+    // While the removal runs, only the dialog says so: the add form stays "Add member", disabled.
+    let release;
+    const held = new Promise(r => { release = r; });
+    const deleting = url => url.pathname.startsWith('/api/v1' + base + '/members/');
+    await p.route(deleting, async route => { await held; await route.continue(); });
     await dialog(p).getByRole('button', {name: 'Remove member'}).click();
+    await dialog(p).getByRole('button', {name: 'Removing…'}).waitFor();
+    assert.equal(await submit.innerText(), 'Add member');
+    assert.ok(await submit.isDisabled());
+    release();
     await p.getByText('New Comer was removed from this dataset.', {exact: false}).waitFor();
+    await p.unroute(deleting);
+    assert.ok(await submit.isEnabled());
+    await field(p).fill('');
     await memberRow(p, newcomer).waitFor({state: 'detached'});
     assert.ok(!(await members()).includes(newcomer));
 
@@ -231,16 +247,20 @@ exports.runDatasetUi = async function runDatasetUi({
     const count = async name => Number((await p.getByRole('tab', {name}).innerText()).match(/\d+/)[0]);
     const counts = async () => ({accepted: await count(/Accepted/), unreviewed: await count(/Unreviewed/),
       reviewed: Number((await p.getByText(/\d+ of \d+ reviewed/).innerText()).match(/\d+/)[0])});
-    const saved = p.waitForResponse(r => r.request().method() === 'PUT' && r.url().endsWith('/annotation'));
-    await p.getByRole('button', {name: 'Accept candidate (A)', exact: true}).click();
-    const {id} = await (await saved).json();
+    // Awaited together, so a timeout of either is caught here and the context can still save its trace.
+    const [saved] = await Promise.all([
+      p.waitForResponse(r => r.request().method() === 'PUT' && r.url().endsWith('/annotation')),
+      p.getByRole('button', {name: 'Accept candidate (A)', exact: true}).click(),
+    ]);
+    const {id} = await saved.json();
     await p.getByText(/1 of \d+ reviewed/).waitFor();
     const before = await counts();
     // The same account clears the decision elsewhere (another tab).
     await s.call('delete', '/candidates/' + id + '/annotation', 204, {headers: auth(token)});
-    const reloaded = p.waitForResponse(r => r.url().includes('/searches/' + fixture.searchId + '/candidates'));
-    await p.getByRole('button', {name: 'Refresh', exact: true}).click();
-    await reloaded;
+    await Promise.all([
+      p.waitForResponse(r => r.url().includes('/searches/' + fixture.searchId + '/candidates')),
+      p.getByRole('button', {name: 'Refresh', exact: true}).click(),
+    ]);
     await p.getByText(/0 of \d+ reviewed/).waitFor();
     assert.deepEqual(await counts(), {accepted: before.accepted - 1, unreviewed: before.unreviewed + 1, reviewed: before.reviewed - 1});
     await p.getByRole('tab', {name: /Unreviewed/}).click();
@@ -385,6 +405,9 @@ c.commit()
     await p.getByText('The other candidates could not be loaded (busy)', {exact: false}).waitFor({timeout: 20_000});
     assert.deepEqual(offsets, ['0', '1000', '0']);
     assert.equal(await p.locator('.cand-list li').count(), before);
+    // The 503 is shown, but the list was seen to change: no "Showing X of Y" from the stale total.
+    await p.getByText('Some candidates may be missing', {exact: true}).waitFor();
+    assert.equal(await p.getByText(/^Showing \d+ of \d+ candidates$/).count(), 0);
     await p.locator('#review-note').waitFor();
     await p.unroute(candidatePage);
     await p.getByRole('button', {name: 'Retry', exact: true}).click();
@@ -394,6 +417,12 @@ c.commit()
 
   // A list that changes during every read: known count only, a warning and Retry.
   await context(async (_, p) => {
+    // Three videos finished, but the candidate pages contain rows from just one.
+    await p.route(url => url.pathname.endsWith('/searches/' + large.searchId), async route => {
+      const response = await route.fetch();
+      const search = await response.json();
+      await route.fulfill({response, json: {...search, total_videos: 3, done_videos: 3}});
+    });
     await p.route(candidatePage, async route => {
       if (new URL(route.request().url()).searchParams.get('offset') === '1000') await insertFirst();
       await route.continue();
@@ -403,6 +432,11 @@ c.commit()
     await notice.waitFor({timeout: 20_000});
     const text = await notice.innerText();
     assert.match(text, /^\d+ candidates are loaded\./, text);
+    // The title and the Done step say "loaded" too: the true total is unknown.
+    const loaded = text.match(/^(\d+)/)[1];
+    await p.getByRole('heading', {name: loaded + ' candidates loaded from 1 video', exact: true}).waitFor();
+    await p.locator('.step', {hasText: loaded + ' candidates loaded'}).waitFor();
+    assert.equal(await p.getByText(/candidates in 1 video/).count(), 0);
     await p.getByText('The search added candidates while the list was loading', {exact: false}).waitFor();
     await p.getByRole('button', {name: 'Retry', exact: true}).waitFor();
     await p.unroute(candidatePage);
