@@ -1320,3 +1320,14 @@ banners), `frontend/qa/dataset-ui.cjs`. No backend change.
 **Results:** 192 frontend unit tests and the build pass. Chromium and WebKit: dataset UI (8), integration (14),
 review UX (5) and session recovery (4) pass; one WebKit integration run of four timed out and passed on the three
 reruns. [Evidence](evidence/beta-dataset-ui-20261209.txt)
+
+**Review fixes (same day):**
+- A candidate inserted before the offset between two pages was dropped silently (the shifted row was deduplicated and
+  the total, read first, still matched). A row seen twice now restarts the read, three times at most, then the
+  screens warn with **Retry**. The unit test that expected the old length now expects the new candidate.
+- Removing an Administrator member no longer claims to revoke access: Administrators open every dataset.
+- `videoReviewers` builds the video → first reviewer table once per list change; the review list looked it up by
+  rescanning the whole list for each row, which full paging made quadratic (about 85 ms per render for 10,000 rows,
+  measured in review).
+- Results: 197 unit tests and the build pass; dataset UI (9) in Chromium and WebKit, integration (15) in Chromium,
+  review UX (5) and session recovery (4) in both. The new paging tests fail on the previous code.

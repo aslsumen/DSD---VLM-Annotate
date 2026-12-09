@@ -6,7 +6,9 @@ import {
   finalBounds,
   promptTitle,
   summarizeSearch,
+  partialLoadMessage,
   videoReviewer,
+  videoReviewers,
 } from "./search";
 
 function job(overrides: Partial<Job>): Job {
@@ -145,6 +147,37 @@ describe("review helpers", () => {
     ];
     expect(videoReviewer(list, 1)).toBe("first");
     expect(videoReviewer(list, 3)).toBeNull();
+  });
+
+  it("maps every video to its first reviewer in one pass, skipping undecided videos", () => {
+    const list = [
+      candidate({ id: 1, annotation: annotation({ reviewer: "late", created_at: "2026-11-19T12:00:00Z" }) }),
+      candidate({ id: 2, annotation: annotation({ reviewer: "first", created_at: "2026-11-19T09:00:00Z" }) }),
+      candidate({ id: 3, video_id: 2, annotation: annotation({ reviewer: "other" }) }),
+      candidate({ id: 4, video_id: 3 }),
+    ];
+    expect(videoReviewers(list)).toEqual(new Map([[1, "first"], [2, "other"]]));
+  });
+
+  it("stays linear on a large list", () => {
+    const list = Array.from({ length: 20_000 }, (_, i) =>
+      candidate({ id: i, video_id: i % 50, annotation: annotation({ reviewer: `r${i}`, created_at: `2026-11-19T${String(10 + (i % 10)).padStart(2, "0")}:00:00Z` }) }));
+    const started = performance.now();
+    const owners = videoReviewers(list);
+    expect(performance.now() - started).toBeLessThan(200);
+    expect(owners.size).toBe(50);
+    // The earliest time is hour 10, reached first by the lowest index of each video.
+    expect(owners.get(7)).toBe("r7");
+  });
+});
+
+describe("partialLoadMessage", () => {
+  it("names the failure of a page", () => {
+    expect(partialLoadMessage({ code: "INTERNAL", message: "boom" })).toBe("The other candidates could not be loaded (boom).");
+  });
+
+  it("explains a list that changed while it was read", () => {
+    expect(partialLoadMessage({ code: "CANDIDATES_CHANGED", message: "changed" })).toBe("changed");
   });
 });
 

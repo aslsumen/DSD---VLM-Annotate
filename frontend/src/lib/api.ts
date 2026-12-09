@@ -35,6 +35,8 @@ export const API_BASE = "/api/v1";
 export const TOKEN_STORAGE_KEY = "vlm-annotate.api-token";
 /** Largest `limit` accepted by `GET /searches/{id}/candidates`; larger searches are read with `offset`. */
 export const CANDIDATE_PAGE_LIMIT = 1000;
+/** Full reads of a candidate list that keeps changing before the client reports it. */
+export const CANDIDATE_READ_ATTEMPTS = 3;
 
 export class ApiError extends Error {
   readonly status: number;
@@ -363,33 +365,50 @@ export const api = {
 
   /**
    * Every candidate of a search, read in pages of 1,000 with `offset`. The server
-   * orders rows by (video, start, rank, id), so pages neither repeat nor skip a row;
-   * rows are still deduplicated in case the search adds one between two pages. When
-   * a later page fails on the server or network side, the rows already read are
-   * returned with the failure in `partialError`.
+   * orders rows by (video, start, rank, id). A row inserted before the offset while
+   * the pages are read shifts the later ones, so a row seen twice means the list
+   * changed and one row may be missing: the read starts over, a few times at most,
+   * then reports `CANDIDATES_CHANGED`. When a later page fails on the server or
+   * network side, the rows already read are returned with the failure in
+   * `partialError`.
    */
   async searchCandidates(
     id: number,
     signal?: AbortSignal,
   ): Promise<{ candidates: Candidate[]; partialError: ApiError | null }> {
-    const byId = new Map<number, Candidate>();
-    for (let offset = 0; ; offset += CANDIDATE_PAGE_LIMIT) {
-      let page: Candidate[];
-      try {
-        page = await request<Candidate[]>(
-          `/searches/${id}/candidates?limit=${CANDIDATE_PAGE_LIMIT}&offset=${offset}`,
-          { signal },
-        );
-      } catch (failure) {
-        // The first page, cancellation and access errors (401, 403, 404) fail the whole load.
-        if (offset === 0 || !(failure instanceof ApiError) || (failure.status !== 0 && failure.status < 500)) {
-          throw failure;
+    let byId = new Map<number, Candidate>();
+    for (let attempt = 0; attempt < CANDIDATE_READ_ATTEMPTS; attempt += 1) {
+      byId = new Map();
+      let changed = false;
+      for (let offset = 0; !changed; offset += CANDIDATE_PAGE_LIMIT) {
+        let page: Candidate[];
+        try {
+          page = await request<Candidate[]>(
+            `/searches/${id}/candidates?limit=${CANDIDATE_PAGE_LIMIT}&offset=${offset}`,
+            { signal },
+          );
+        } catch (failure) {
+          // The first page, cancellation and access errors (401, 403, 404) fail the whole load.
+          if (offset === 0 || !(failure instanceof ApiError) || (failure.status !== 0 && failure.status < 500)) {
+            throw failure;
+          }
+          return { candidates: [...byId.values()], partialError: failure };
         }
-        return { candidates: [...byId.values()], partialError: failure };
+        for (const candidate of page) {
+          if (byId.has(candidate.id)) changed = true;
+          byId.set(candidate.id, candidate);
+        }
+        if (!changed && page.length < CANDIDATE_PAGE_LIMIT) return { candidates: [...byId.values()], partialError: null };
       }
-      for (const candidate of page) byId.set(candidate.id, candidate);
-      if (page.length < CANDIDATE_PAGE_LIMIT) return { candidates: [...byId.values()], partialError: null };
     }
+    return {
+      candidates: [...byId.values()],
+      partialError: new ApiError(
+        0,
+        "CANDIDATES_CHANGED",
+        "The search added candidates while the list was loading, so some may be missing.",
+      ),
+    };
   },
 
   listMembers: (datasetId: number, signal?: AbortSignal) =>

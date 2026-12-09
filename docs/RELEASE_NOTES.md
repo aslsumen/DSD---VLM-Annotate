@@ -13,12 +13,18 @@
   downloading and decoding each preview clip. A candidate whose preview clip failed still gets a picture.
 - The review screen and search page list **every** candidate, read in pages of 1,000 with `offset`. **Load more**
   is gone, and the limit of 1,000 accepted or rejected candidates per search no longer applies. If a later page
-  fails, the pages already read stay available with **Retry**.
+  fails, the pages already read stay available with **Retry**. A candidate added while the pages are read makes the
+  client read the list again (three times at most, then a warning with **Retry**).
+- Removing an Administrator member says that they keep access, since Administrators open every dataset.
+- The review list looks up each video's reviewer in a table built once per list change, instead of rescanning the
+  whole list for every row.
 
 ### Known limitations
 
 - Password reset and session refresh are not integrated: their API is not on `main`.
 - Pending invitations cannot be listed or revoked.
+- A candidate **deleted** (with its video) while the pages are read can make one remaining row slip past the
+  offset; the listing has no total to detect it. **Refresh** or reopening the screen lists it.
 - Preview playback includes context around the candidate interval (REV-1 partial).
 
 ## Unreleased — Beta: dataset members, candidate thumbnails, large queues (2026-12-07)

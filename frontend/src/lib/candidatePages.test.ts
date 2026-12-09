@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Candidate } from "../types";
-import { api, CANDIDATE_PAGE_LIMIT, setWorkspaceSession } from "./api";
+import { api, CANDIDATE_PAGE_LIMIT, CANDIDATE_READ_ATTEMPTS, setWorkspaceSession } from "./api";
 import { hiddenCandidates, withSavedReviews } from "./search";
 
 type Verdict = "true_positive" | "false_positive" | null;
@@ -82,18 +82,44 @@ describe("searchCandidates paging", () => {
     expect(result.filter((candidate) => candidate.annotation).length).toBe(600);
   });
 
-  it("lists a row once when the search adds a candidate between two pages", async () => {
+  it("starts over when a candidate is added between two pages, and lists it", async () => {
     const data = rows(CANDIDATE_PAGE_LIMIT + 10);
-    let calls = 0;
+    const added = { ...data[0], id: 9999, start_seconds: -1 } as Candidate;
+    const requests: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      requests.push(input);
       const offset = Number(new URL(input, "http://api.test").searchParams.get("offset"));
-      // A new row ordered first shifts every later row by one.
-      const current = calls++ === 0 ? data : [{ ...data[0], id: 9999, start_seconds: -1 } as Candidate, ...data];
+      // The new row, ordered first, appears after the first page: every later row shifts by one.
+      const current = requests.length === 1 ? data : [added, ...data];
       return new Response(JSON.stringify(current.slice(offset, offset + CANDIDATE_PAGE_LIMIT)));
     }));
-    const ids = (await load()).map((candidate) => candidate.id);
+    const result = await api.searchCandidates(3);
+    const ids = result.candidates.map((candidate) => candidate.id);
+    expect(ids).toContain(9999);
+    expect(ids).toHaveLength(CANDIDATE_PAGE_LIMIT + 11);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(ids).toHaveLength(CANDIDATE_PAGE_LIMIT + 10);
+    expect(result.partialError).toBeNull();
+    expect(requests).toEqual([url(0), url(1000), url(0), url(1000)]);
+  });
+
+  it("reports a list that keeps changing instead of reading forever", async () => {
+    let size = CANDIDATE_PAGE_LIMIT + 10;
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      requests.push(input);
+      const offset = Number(new URL(input, "http://api.test").searchParams.get("offset"));
+      // Each first page is followed by a new row ordered first.
+      const current = rows(size).map((candidate) => ({ ...candidate, start_seconds: candidate.start_seconds + 1 }));
+      const extra = Array.from({ length: size - CANDIDATE_PAGE_LIMIT - 10 }, (_, i) =>
+        ({ id: 100_000 + i, video_id: 0, start_seconds: i, rank: 1 }) as Candidate);
+      const list = [...extra, ...current];
+      if (offset === 0) size += 1;
+      return new Response(JSON.stringify(list.slice(offset, offset + CANDIDATE_PAGE_LIMIT)));
+    }));
+    const result = await api.searchCandidates(3);
+    expect(result.partialError).toMatchObject({ code: "CANDIDATES_CHANGED" });
+    expect(result.candidates.length).toBeGreaterThan(CANDIDATE_PAGE_LIMIT);
+    expect(requests).toHaveLength(2 * CANDIDATE_READ_ATTEMPTS);
   });
 
   it.each([500, 503])("keeps the pages already read when a later page answers %i", async (status) => {

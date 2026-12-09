@@ -35,3 +35,14 @@ Other runs, exit code and PASS count:
 - webkit qa/integration.cjs: first run exit 1 after 10 PASS (Playwright TimeoutError; the log was overwritten), then three reruns exit 0 with 14 PASS
 
 Not run: --beta suite, scale fixture, Firefox, physical devices, backend suite (no backend change).
+
+== Review fixes (same day): pages that overlap, Administrator removal, reviewer lookup
+npm test: 12 files, 197 tests passed. npm run build: passed.
+The two new candidatePages tests (row added between pages; list that keeps changing) fail on the paging code of
+commit 6c8c9b5 and pass on the fix.
+- chromium qa/integration.cjs --dataset-ui: exit 0, 9 PASS (adds "a candidate added between two pages is listed")
+- webkit qa/integration.cjs --dataset-ui: exit 0, 9 PASS
+- chromium qa/integration.cjs: exit 0, 15 PASS
+- chromium / webkit qa/integration.cjs --review-ux: exit 0, 5 PASS each
+- chromium / webkit qa/session-recovery.mjs: exit 0, 4 PASS each
+Not rerun after the fixes: full webkit qa/integration.cjs (its dataset UI part ran above).

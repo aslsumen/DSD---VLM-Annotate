@@ -101,6 +101,19 @@ exports.runDatasetUi = async function runDatasetUi({
     await dialog(p).getByRole('button', {name: 'Remove member'}).click();
     await p.getByText(spareMember.full_name + ' is no longer a member of this dataset.').waitFor();
     await memberRow(p, spare).waitFor({state: 'detached'});
+
+    // An Administrator listed as a member keeps access: the dialog must not promise otherwise.
+    const globalAdmin = 'ui-global-admin@example.test';
+    await invite(globalAdmin, 'administrator');
+    await s.call('post', base + '/members', 201, {...admin, data: {email: globalAdmin}});
+    await p.reload();
+    await removeButton(p, 'QA ui-global-admin').click();
+    await dialog(p).getByText('Administrators open every dataset, so they keep access to this one.', {exact: false}).waitFor();
+    assert.equal(await dialog(p).getByText('will no longer open this dataset', {exact: false}).count(), 0);
+    await dialog(p).getByRole('button', {name: 'Remove member'}).click();
+    await p.getByText('As an Administrator, they still open every dataset.', {exact: false}).waitFor();
+    await memberRow(p, globalAdmin).waitFor({state: 'detached'});
+    await s.call('get', base, 200, {headers: auth(await login(s, globalAdmin))});
   });
   console.log('PASS administrator adds, invites, assigns after acceptance and removes members');
 
@@ -303,7 +316,7 @@ c.commit()
     const secondPage = url => url.pathname.endsWith('/candidates') && url.searchParams.get('offset') === '1000';
     await p.route(secondPage, route => route.fulfill({status: 500, json: {code: 'INTERNAL', message: 'boom'}}));
     await open(s, p, large.search, await login(s));
-    await p.getByText('The others could not be loaded.', {exact: false}).waitFor({timeout: 20_000});
+    await p.getByText('The other candidates could not be loaded', {exact: false}).waitFor({timeout: 20_000});
     await p.goto(s.base + '/' + large.review);
     await p.getByText(`Showing 1000 of ${total} candidates`).waitFor({timeout: 20_000});
     await p.getByText('The other candidates could not be loaded', {exact: false}).waitFor();
@@ -315,4 +328,34 @@ c.commit()
     assert.equal(await p.locator('.cand-list li').count(), total);
   });
   console.log('PASS a failing later page keeps the first one and is reported');
+
+  // A candidate added between two pages, ordered before the offset, is still listed.
+  await context(async (_, p) => {
+    let inserted = false;
+    const secondPage = url => url.pathname.endsWith('/searches/' + large.searchId + '/candidates') && url.searchParams.get('offset') === '1000';
+    await p.route(secondPage, async route => {
+      if (!inserted) {
+        inserted = true;
+        // Same video and start as the first row, rank 0: the server orders it first.
+        await run(python, ['-c', `
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+cols = [r[1] for r in c.execute("pragma table_info(candidates)") if r[1] != "id"]
+row = dict(zip(cols, c.execute("select %s from candidates where search_id=? order by video_id, start_seconds, rank, id limit 1" % ",".join(cols), (sys.argv[2],)).fetchone()))
+row["rank"] = 0
+c.execute("insert into candidates (%s) values (%s)" % (",".join(cols), ",".join("?" * len(cols))), [row[k] for k in cols])
+c.commit()
+`, s.db, String(large.searchId)]);
+      }
+      await route.continue();
+    });
+    await open(s, p, large.review, await login(s));
+    await p.locator('#review-note').waitFor({timeout: 20_000});
+    await p.waitForFunction(n => document.querySelectorAll('.cand-list li').length === n, total + 1, {timeout: 20_000});
+    assert.ok(inserted);
+    assert.equal(await p.getByText('Some candidates may be missing').count(), 0);
+  });
+  const listed = await s.json('get', '/searches/' + large.searchId + '/candidates?limit=1000&offset=1000', 200, admin);
+  assert.equal(listed.length, total + 1 - 1000);
+  console.log('PASS a candidate added between two pages is listed');
 };

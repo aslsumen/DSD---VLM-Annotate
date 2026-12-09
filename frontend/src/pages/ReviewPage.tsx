@@ -35,9 +35,10 @@ import {
   countReview,
   finalBounds,
   hiddenCandidates,
+  partialLoadMessage,
   reviewStatus,
   summarizeSearch,
-  videoReviewer,
+  videoReviewers,
   withSavedReviews,
   type ReviewStatus,
   type SavedReview,
@@ -180,7 +181,9 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   }, [mediaPath, protectedMedia, mediaAttempt]);
   const mediaSrc = protectedMedia ? (media?.path === mediaPath ? media?.url : undefined) : mediaPath ?? undefined;
 
-  const owner = selected ? videoReviewer(candidates, selected.video_id) : null;
+  // One pass per list change: rows look their video's owner up instead of rescanning the list.
+  const owners = useMemo(() => videoReviewers(candidates), [candidates]);
+  const owner = selected ? owners.get(selected.video_id) ?? null : null;
   const lockedByOther = Boolean(owner && owner !== reviewer && session.user);
   const decided = Boolean(selected?.annotation);
   // Reversible review: only another reviewer's video is read-only, never our own decision.
@@ -471,13 +474,13 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
         </button>
       </header>
 
-      {hidden > 0 && (
+      {(hidden > 0 || partialError) && (
         <Notice
           tone={partialError ? "warning" : undefined}
-          title={`Showing ${candidates.length} of ${search.candidates_total} candidates`}
+          title={hidden > 0 ? `Showing ${candidates.length} of ${search.candidates_total} candidates` : "Some candidates may be missing"}
         >
           {partialError
-            ? `The other candidates could not be loaded (${partialError.message}). The ones shown can be reviewed. `
+            ? `${partialLoadMessage(partialError)} The ones shown can be reviewed. `
             : "The search found more candidates after this list was loaded. "}
           <button type="button" className="btn btn-secondary btn-sm" disabled={data.loading} onClick={data.reload}>
             {data.loading ? "Loading…" : partialError ? "Retry" : "Refresh"}
@@ -536,7 +539,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
               const bounds = finalBounds(candidate);
               const video = videoById.get(candidate.video_id);
               const status = reviewStatus(candidate);
-              const ownerName = videoReviewer(candidates, candidate.video_id);
+              const ownerName = owners.get(candidate.video_id) ?? null;
               const lock = Boolean(session.user && ownerName && ownerName !== reviewer);
               return (
                 <li key={candidate.id}>

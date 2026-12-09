@@ -9,7 +9,7 @@ import { api, toApiError, type ApiError } from "../lib/api";
 import { formatDateTime, percent } from "../lib/format";
 import { useApiData, useStatusPolling } from "../lib/hooks";
 import { loadSearch } from "../lib/operations";
-import { countReview, hiddenCandidates, isActive, summarizeSearch } from "../lib/search";
+import { countReview, hiddenCandidates, isActive, partialLoadMessage, summarizeSearch } from "../lib/search";
 import { useSession } from "../lib/session";
 import type { Job } from "../types";
 
@@ -138,10 +138,10 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
       {data.error ? <ErrorNotice error={data.error} onRetry={reload} title="Refresh failed" /> : null}
       {actionError ? <ErrorNotice error={actionError} title="The action failed" /> : null}
 
-      {hidden > 0 && (
+      {(hidden > 0 || partialError) && (
         <Notice tone={partialError ? "warning" : undefined}>
           {candidates.length} of {total} candidates are loaded. The review status counts cover the loaded ones.{" "}
-          {partialError ? "The others could not be loaded. " : "The search found more after this page was loaded. "}
+          {partialError ? `${partialLoadMessage(partialError)} ` : "The search found more after this page was loaded. "}
           <button type="button" className="btn btn-secondary btn-sm" disabled={data.loading} onClick={data.reload}>
             {partialError ? "Retry" : "Refresh"}
           </button>

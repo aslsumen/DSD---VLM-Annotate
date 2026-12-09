@@ -70,7 +70,11 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
     setAdded("");
     try {
       await api.removeMember(datasetId, member.user_id);
-      setAdded(`${name} was removed from this dataset. Their review decisions are kept.`);
+      setAdded(
+        member.role === "administrator"
+          ? `${name} is no longer listed as a member. As an Administrator, they still open every dataset.`
+          : `${name} was removed from this dataset. Their review decisions are kept.`,
+      );
       setRemoving(null);
       members.reload();
     } catch (error) {
@@ -204,10 +208,17 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
             </>
           }
         >
-          <p>
-            {removing.email} will no longer open this dataset or its searches. The review decisions they saved are
-            kept.
-          </p>
+          {removing.role === "administrator" ? (
+            <p>
+              {removing.email} is an Administrator. Only the membership is removed: Administrators open every dataset,
+              so they keep access to this one.
+            </p>
+          ) : (
+            <p>
+              {removing.email} will no longer open this dataset or its searches. The review decisions they saved are
+              kept.
+            </p>
+          )}
           {removeFailure ? (
             <div className="field-error" role="alert">
               <Icon name="info" size={16} />
