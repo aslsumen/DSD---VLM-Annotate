@@ -7,9 +7,9 @@ Judith confirmed reversible decisions, candidate-level ownership, scoped overrid
 | REV-3 | Authorized reviewers can change the verdict, interval or note and clear a decision. Reviewed mutations carry the version from the selected candidate. |
 | Revised REV-5 | An annotator can review another candidate on the same video. An authorized override transfers ownership. The original owner’s rejected draft remains available for inspection. |
 | Conflict recovery | The UI keeps the draft on 403, 409 and 412. Inspecting the new version, reapplying local fields and submitting a mutation are separate user actions. |
-| First save | Two clients can observe absence. A privileged headerless save arriving after the first commit can overwrite it. This backend limitation remains open in #68. |
+| First save | After observing absence the UI sends `If-None-Match: *`. The winner receives 200 and an ETag. A competing authorized editor receives 412. A competing annotator receives 403 with the owner. Both losers preserve their drafts. |
 
-The browser checks use disposable authenticated datasets and API readback. [Commands and observed results](evidence/frontend-review-integrity-20261210.txt)
+The browser checks use disposable authenticated datasets and API readback. [Commands and observed results, including the historical headerless reproduction and the #94 follow-up](evidence/frontend-review-integrity-20261210.txt)
 
 # OBS-001 frontend dependency remediation — 9 December 2026
 

@@ -42,3 +42,18 @@ Observed suite outputs (PASS lines counted for the full integration suites)
     Concurrent headerless first-save observation [ 200, 200 ] persisted create 1
   ENGINE=chromium node qa/session-recovery.mjs — 4 PASS, exit 0
   ENGINE=webkit node qa/session-recovery.mjs — 4 PASS, exit 0
+
+Follow-up with PR #94 | backend 00fd707 | frontend d91772d | tests 35ebdd8
+The first-create limitation recorded above was reproduced with headerless PUTs before the UI adopted create-only writes.
+Legacy headerless clients can still overwrite an existing decision when authorized.
+
+Verification from frontend/ with disposable mock-backend fixtures and empty Gemini API key variables:
+  npm run build — TypeScript and production Vite build passed.
+  ../.worktrees/obs-001/frontend/node_modules/.bin/vitest run — pinned Vitest 4.1.12, 214/214 in 13 files.
+  ENGINE=chromium node qa/integration.cjs --beta — 4/4. Two authorized create-only PUTs returned 200/412. The saved annotation and quoted version ETag matched the winner. Conditional edits, stale clear and stale PUT after recreation passed.
+  ENGINE=chromium and ENGINE=webkit, node qa/integration.cjs --review-integrity — both passed on Chromium 151.0.7922.34 and WebKit 26.5.
+    Parallel first saves from distinct annotators returned 200/403. Readback verified the winner's user ID, full annotation and version ETag.
+    Browser PUTs after observed absence carried the wildcard only. A competing member committed before the browser PUT arrived. The admin draft survived 412 and explicit reapplication without a second write. The peer draft survived 403 with details.owner and read-only recovery. GET returned the winning annotation and unchanged validator in both cases.
+    Existing edit/override, conditional clear, recreation, missing ETag, controlled 409, failed recovery read and ordinary access-denial paths passed.
+  ENGINE=chromium and ENGINE=webkit, node qa/session-recovery.mjs — 4/4 each.
+  Media, scale and dialog evidence above is reused from the prior implementation.
