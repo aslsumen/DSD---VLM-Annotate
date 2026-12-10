@@ -206,6 +206,7 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
           title={`Remove ${removing.full_name || removing.email}?`}
           onClose={closeRemoval}
           returnFocus={() => (memberGone.current ? emailField.current : null)}
+          busy={busy !== null}
           actions={
             <>
               <button type="button" className="btn btn-ghost" disabled={busy !== null} onClick={closeRemoval}>

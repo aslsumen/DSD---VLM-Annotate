@@ -342,9 +342,10 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
           title={`Delete ${deletingVideo.original_filename}?`}
           onClose={() => setDeletingVideo(null)}
           returnFocus={() => (videoGone.current ? videosHeading.current : null)}
+          busy={deleteBusy}
           actions={
             <>
-              <button type="button" className="btn btn-ghost" onClick={() => setDeletingVideo(null)}>
+              <button type="button" className="btn btn-ghost" disabled={deleteBusy} onClick={() => setDeletingVideo(null)}>
                 Cancel
               </button>
               <button

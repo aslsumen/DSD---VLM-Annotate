@@ -96,9 +96,10 @@ export function InviteDialog({
     <Dialog
       title="Invite user"
       onClose={onClose}
+      busy={busy}
       actions={
         <>
-          <button type="button" className="btn btn-ghost" onClick={onClose}>
+          <button type="button" className="btn btn-ghost" disabled={busy} onClick={onClose}>
             Cancel
           </button>
           <button

@@ -26,6 +26,9 @@
   flight. A parent re-render no longer sends focus to the page behind and back. After a member or a video is
   removed, focus goes to the member e-mail field or the Videos heading instead of being lost with the row; Cancel
   and Escape still return it to the button that opened the dialog.
+- While a deletion or creation started from a dialog is running (video deletion, member removal, new dataset,
+  invitation), Cancel is disabled and neither Escape nor a click outside closes the dialog, so a running request
+  never looks canceled. An invitation link is no longer lost by closing the dialog during its creation.
 - A thumbnail whose row was canceled while its bytes were being converted no longer enters the screen's cache.
 
 ### Known limitations

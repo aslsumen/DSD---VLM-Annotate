@@ -83,9 +83,10 @@ function NewDatasetDialog({ onClose }: { onClose: () => void }) {
     <Dialog
       title="New dataset"
       onClose={onClose}
+      busy={busy}
       actions={
         <>
-          <button type="button" className="btn btn-ghost" onClick={onClose}>
+          <button type="button" className="btn btn-ghost" disabled={busy} onClick={onClose}>
             Cancel
           </button>
           <button

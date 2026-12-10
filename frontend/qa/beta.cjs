@@ -150,7 +150,9 @@ async function scaleAndMedia({server:s, admin, open, ffmpeg, run, context, hold}
       const originalFetch = window.fetch.bind(window);
       window.fetch = (input,opts) => {
         if (typeof input === 'string' && input.endsWith('/stream')) {
-          opts?.signal?.addEventListener('abort',() => stats.aborts.push(input),{once:true});
+          // fetchMedia passes an absolute URL; the check below compares API paths.
+          const path = new URL(input, location.href).pathname;
+          opts?.signal?.addEventListener('abort',() => stats.aborts.push(path),{once:true});
         }
         return originalFetch(input,opts);
       };

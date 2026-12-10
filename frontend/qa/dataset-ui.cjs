@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 
 exports.runDatasetUi = async function runDatasetUi({
   server: s, context, freshFixture, open, login, uiLogin, auth, head, run, python, password, emailA, emailB,
+  holdDialogRequest,
 }) {
   const admin = {headers: auth(await login(s))};
   const fixture = await freshFixture();
@@ -58,7 +59,9 @@ exports.runDatasetUi = async function runDatasetUi({
     await p.getByRole('alert').getByRole('button', {name: 'Invite ' + newcomer}).click();
     assert.equal(await dialog(p).locator('#invite-email').inputValue(), newcomer);
     assert.equal(await dialog(p).getByRole('radio').count(), 3);
-    await dialog(p).getByRole('button', {name: 'Create invitation'}).click();
+    // Closing while the invitation is created would hide its link, which is shown only once.
+    const invited = await holdDialogRequest(p, 'POST', '/auth/invitations', 'Create invitation');
+    await invited();
     await dialog(p).getByText('Invitation emails are not sent yet', {exact: false}).waitFor();
     await dialog(p).getByText('An invitation does not add the person to this dataset.', {exact: false}).waitFor();
     const link = (await dialog(p).locator('.copy-box__text').innerText()).trim();

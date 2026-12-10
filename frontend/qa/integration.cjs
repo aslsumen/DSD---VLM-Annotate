@@ -119,6 +119,38 @@ async function open(s, p, hash = '#/', token) {
   }
   await p.goto(s.base + '/' + hash);
 }
+/**
+ * Confirms a dialog while holding the request it starts, and checks that nothing can close the
+ * dialog meanwhile: Cancel is disabled, Escape and a click outside do nothing, and focus is on the
+ * dialog. Returns `release`, which lets the request through.
+ */
+async function holdDialogRequest(p, method, path, confirm) {
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const matches = url => url.pathname.startsWith('/api/v1' + path);
+  // The page may be closing when a failed check releases the request: ignore that late error.
+  const handler = async route => {
+    if (route.request().method() === method) await held;
+    await route.continue().catch(() => undefined);
+  };
+  await p.route(matches, handler);
+  const done = async () => { release(); await p.unroute(matches, handler); };
+  try {
+    const dialog = p.getByRole('dialog');
+    await dialog.getByRole('button', {name: confirm, exact: true}).click();
+    await dialog.locator('button:disabled', {hasText: 'Cancel'}).waitFor();
+    await p.keyboard.press('Escape');
+    await p.mouse.click(4, 4);
+    await turns(p);
+    assert.equal(await dialog.count(), 1, 'the dialog stays open while its request runs');
+    assert.equal(await p.evaluate(() => document.activeElement?.getAttribute('role')), 'dialog');
+  } catch (error) {
+    // A failed check still lets the request go, so the context closes cleanly and keeps its trace.
+    await done();
+    throw error;
+  }
+  return done;
+}
 function hold(p, url, method = 'GET', forward = true) {
   const started = defer(), release = defer(), failed = defer(), done = defer();
   p.on('requestfailed', q => { if (q.url() === url && q.method() === method) failed.resolve(q.failure()?.errorText); });
@@ -468,7 +500,8 @@ async function datasetLifecycle(s, p, fixture) {
   await p.getByRole('button', {name:'New dataset'}).click();
   assert.equal(await p.getByText(fixture.name, {exact:true}).count(), 0);
   await p.getByLabel('Name', {exact:true}).fill(title);
-  await p.getByRole('button', {name:'Create dataset'}).click();
+  const created = await holdDialogRequest(p, 'POST', '/datasets', 'Create dataset');
+  await created();
   await head(p,title).waitFor();
   await p.getByText(/MP4 files only.*Tested profile/).waitFor();
   const datasetId = Number(p.url().split('/').pop());
@@ -600,7 +633,9 @@ async function datasetLifecycle(s, p, fixture) {
   await p.goto(s.base + '/#/workspace' + base);
   await p.getByRole('link',{name:/Two videos/}).waitFor();
   await p.getByRole('button',{name:'Delete second.mp4'}).click();
-  await p.getByRole('button',{name:'Delete video',exact:true}).click();
+  // Escape, a click outside or Cancel during the DELETE must not look like a canceled deletion.
+  const deleted = await holdDialogRequest(p, 'DELETE', '/videos/', 'Delete video');
+  await deleted();
   await p.getByText('second.mp4',{exact:true}).waitFor({state:'detached'});
   // The deleted row took its Delete button: focus goes to the Videos heading, not to the page.
   assert.equal(await p.evaluate(() => document.activeElement?.id), 'videos-heading');
@@ -666,7 +701,8 @@ async function annotatorAccess(s,p,fixture) {
         return;
       }
       const datasetUi = () => require('./dataset-ui.cjs').runDatasetUi({server:s, context:use => context(s,use),
-        freshFixture:() => makeFixtures(s), open, login, uiLogin, auth, head, run, python, password:secret, emailA, emailB});
+        freshFixture:() => makeFixtures(s), open, login, uiLogin, auth, head, run, python, password:secret, emailA, emailB,
+        holdDialogRequest});
       if (process.argv.includes('--dataset-ui')) return datasetUi();
       if (process.argv.includes('--beta')) {
         const { runBeta } = require('./beta.cjs');

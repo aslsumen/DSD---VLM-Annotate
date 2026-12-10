@@ -117,7 +117,24 @@ Mutations, qa/integration.cjs --dataset-ui:
 - Full webkit run with the new video-deletion assertion and the previous DatasetPage build: exit 1, focus on
   "main" instead of "videos-heading" (as the review saw for members).
 With every fix:
-- chromium qa/integration.cjs (full, includes dataset UI and Beta checks): exit 0, 17 PASS
+- chromium qa/integration.cjs (standard suite, includes dataset UI; the Beta checks need --beta): exit 0, 17 PASS
 - webkit qa/integration.cjs (full): exit 0, 17 PASS
 - chromium / webkit qa/integration.cjs --review-ux: exit 0, 5 PASS each
 - chromium / webkit qa/session-recovery.mjs: exit 0, 4 PASS each
+
+== PR #90, third review (2026-12-10): dialogs stay open while their request runs; Beta scale stream abort
+npm test: 13 files, 214 tests passed. tsc -b and npm run build: passed.
+Mutations, chromium:
+- Dialog without the busy guard (Escape and backdrop close again): --review-ux exit 1 and --dataset-ui exit 1,
+  "the dialog stays open while its request runs".
+- DatasetPage as in ab5c967: --review-ux exit 1 at the video deletion (Cancel never disabled), with QA_TRACE set:
+  one failure-*.zip written.
+- A first run of that mutation found that a backdrop click moved focus to BODY in the new dataset dialog while
+  busy; fixed with preventDefault on the backdrop's mousedown.
+With every fix, each engine:
+- qa/integration.cjs (standard suite; includes dataset UI, not the Beta checks): exit 0, 17 PASS
+- qa/integration.cjs --review-ux: exit 0, 5 PASS
+- qa/session-recovery.mjs: exit 0, 4 PASS
+- qa/integration.cjs --beta: exit 0, 4 PASS
+- qa/integration.cjs --beta --scale: exit 0, 5 PASS; "Scale review 94 candidates / 20 videos; object URLs 6
+  created / 6 revoked; peak live blob bytes 721617056 end 0"

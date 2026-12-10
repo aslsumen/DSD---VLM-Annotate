@@ -363,11 +363,18 @@ export function Dialog({
   actions,
   onClose,
   returnFocus,
+  busy = false,
 }: {
   title: string;
   children: ReactNode;
   actions: ReactNode;
   onClose: () => void;
+  /**
+   * A request started from the dialog is running: Escape and a click outside do not close
+   * it, so that nobody takes a running deletion or creation for a canceled one. The caller
+   * disables its own Cancel button.
+   */
+  busy?: boolean;
   /** Where focus goes when the dialog closes, when not the element focused before it opened. */
   returnFocus?: () => HTMLElement | null;
 }) {
@@ -378,6 +385,8 @@ export function Dialog({
   close.current = onClose;
   const returnTo = useRef(returnFocus);
   returnTo.current = returnFocus;
+  const running = useRef(busy);
+  running.current = busy;
 
   useEffect(() => {
     const root = panel.current;
@@ -389,7 +398,7 @@ export function Dialog({
     (root.querySelector<HTMLElement>("input:enabled, textarea:enabled, select:enabled, button:enabled") ?? root).focus();
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        close.current();
+        if (!running.current) close.current();
         return;
       }
       if (event.key !== "Tab") return;
@@ -416,7 +425,14 @@ export function Dialog({
   }, []);
 
   return (
-    <div className="dialog-backdrop" onMouseDown={onClose}>
+    <div
+      className="dialog-backdrop"
+      onMouseDown={(event) => {
+        // While busy, a click outside neither closes the dialog nor takes focus out of it.
+        if (busy) event.preventDefault();
+        else onClose();
+      }}
+    >
       <div
         ref={panel}
         className="dialog"

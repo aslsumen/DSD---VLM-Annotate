@@ -1417,3 +1417,20 @@ reruns. [Evidence](evidence/beta-dataset-ui-20261209.txt)
 - The click-then-response pattern is gone from the remaining suites: `boundary`, the search start retry and the
   failed-video retry in `qa/integration.cjs`, the accept in `qa/beta.cjs` and the two waits in
   `qa/session-recovery.mjs` now await the click and the network event together.
+
+**PR #90, third review (2026-12-10):**
+- During a video deletion only "Delete video" was disabled: Cancel, Escape or a click outside closed the dialog
+  while the DELETE went on, so the deletion looked canceled. `Dialog` takes `busy`: Escape and a click outside do
+  nothing while it is set, and the backdrop keeps focus in the dialog (a click on it otherwise moved focus to
+  `BODY`). The video, new dataset and invitation dialogs pass it and disable their Cancel button; the invitation
+  case also lost the one-time link. The member dialog passes it too.
+- `holdDialogRequest` in `qa/integration.cjs` holds the request a dialog starts and checks that Cancel is disabled,
+  that Escape and a click outside leave the dialog open, and that focus is on it; it then releases the request. It
+  runs for the dataset creation and the video deletion (then focus on the Videos heading) and, in the dataset UI
+  check, for the invitation. On a failed check it still releases the request, so the context closes cleanly and
+  `QA_TRACE` keeps the trace. Checked by mutation in Chromium: without the `busy` guard in `Dialog` the review UX
+  and dataset UI checks fail ("the dialog stays open"); with the previous video dialog the deletion check fails.
+- `qa/beta.cjs --scale` recorded the absolute URL that `fetchMedia` passes to `fetch` while checking for an API
+  path, so the stream abort was never recognized and the check timed out. It now records the path. `fetchMedia`
+  already passed `url.href` on `main`.
+- The evidence file said the standard suite includes the Beta checks; they need `--beta`.
