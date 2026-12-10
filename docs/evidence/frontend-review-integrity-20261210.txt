@@ -1,0 +1,44 @@
+Frontend review integrity | 10 December 2026 | macOS arm64
+Branch feat/frontend-review-integrity. Backend and common base 032457b.
+Frontend commits 3be86f8, 62abf8d, 0574b7f. Browser tests 5e44dc8.
+The checks below ran during implementation. The focused run was repeated after the final recovery assertions were added.
+PO record: https://github.com/aslsumen/DSD---VLM-Annotate/pull/91#issuecomment-7571246477
+
+Environment and commands (from frontend/)
+  npm run build  — TypeScript and Vite production build passed.
+  ../.worktrees/obs-001/frontend/node_modules/.bin/vitest run  — 214/214 in 13 files, Vitest 4.1.12.
+  The main checkout's existing npm test runner was 3.2.7. The pinned runner was already installed in the sibling worktree.
+  Browser commands used the existing Playwright 1.62.1 installation, an isolated SQLite database, authenticated test accounts and the mock adapter.
+  For the full integration reruns both GEMINI_API_KEY and VLM_GEMINI_API_KEY were set to empty in the test process.
+  Chromium 151.0.7922.34 and WebKit 26.5.
+
+Coverage and readback
+  The removal dialog returned focus to its Remove button after keyboard-open/backdrop dismissal and pointer-open/Cancel or Escape.
+  The busy dialog and successful-removal focus fallback were covered by the existing dataset UI suite.
+  An annotator's stale draft survived an administrator override and HTTP 403. A sibling candidate remained editable.
+  A stale administrator edit got HTTP 412. Explicit reapplication left the database unchanged until the user submitted again.
+  A remotely cleared decision returned current:null. Its draft survived the Accepted filter and explicit recovery before a new save.
+  A controlled 409 and a failed recovery GET retained the note. A reviewed detail without a readable ETag disabled saving until reload.
+  Two authorized sessions using the same reviewed ETag returned one 200 and one 412. Stale DELETE and stale PUT after clear/recreate left the winner intact.
+  First-create limitation: a delayed privileged headerless save overwrote an earlier first review. A live concurrent first-save observation also returned [200, 200], with the second note persisted.
+  The simulated 409 verifies frontend behavior for an overlapping-insert rejection. The live observation does not guarantee such a rejection.
+  Historic QA failures and video-wide finality expectations remain dated in the earlier reports.
+
+Verification notes
+  An initial full integration run timed out on the new-search form. A registry probe in the existing Python environment reproduced a missing google namespace with Gemini enabled. Mock-only reruns disabled that optional adapter.
+  The original WebKit timestamp test could click a disabled control through DOM evaluation before the detail read completed. The browser test now waits for an actionable button.
+  The initial scale check timed out waiting for a count across all table rows. The rerun waited for the last video and verified the dataset via the API. Hard links share the identical source file for each fixture resolution.
+
+Observed suite outputs (PASS lines counted for the full integration suites)
+  ENGINE=chromium node qa/integration.cjs — 18 PASS, exit 0
+  ENGINE=webkit node qa/integration.cjs — 18 PASS, exit 0
+  ENGINE=chromium node qa/integration.cjs --review-integrity — 1 PASS, exit 0
+  ENGINE=chromium node qa/integration.cjs --review-ux — 5 PASS, exit 0
+  ENGINE=chromium node qa/integration.cjs --beta --scale — 5 PASS, exit 0
+    HD uploads [[1920,1080,300,482199664],[1280,720,300,238520686],[1280,720,300,238520686]] plus 17 sub-HD videos accepted
+    Restart: after one worker exit and API restart counts stayed 1 done / 19 queued; fresh worker finished all 20
+    Scale review 94 candidates / 20 videos; object URLs 5 created / 5 revoked; peak live blob bytes 721617056 end 0 browser-process RSS samples {"beforeReviewKiB":224384,"firstHDKiB":501344,"afterSwitchKiB":388608,"afterLeavingKiB":360256}
+  ENGINE=webkit node qa/integration.cjs --beta — 4 PASS, exit 0
+    Concurrent headerless first-save observation [ 200, 200 ] persisted create 1
+  ENGINE=chromium node qa/session-recovery.mjs — 4 PASS, exit 0
+  ENGINE=webkit node qa/session-recovery.mjs — 4 PASS, exit 0

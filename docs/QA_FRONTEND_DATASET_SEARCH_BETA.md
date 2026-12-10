@@ -1,3 +1,16 @@
+# Frontend review integrity — 10 December 2026
+
+Judith confirmed reversible decisions, candidate-level ownership, scoped overrides, latest-only export, handling of unowned decisions and full-name display. The finality and video-wide ownership expectations in earlier dated reports describe earlier builds. [PO confirmation](https://github.com/aslsumen/DSD---VLM-Annotate/pull/91#issuecomment-7571246477)
+
+| Requirement | Beta behavior |
+|---|---|
+| REV-3 | Authorized reviewers can change the verdict, interval or note and clear a decision. Reviewed mutations carry the version from the selected candidate. |
+| Revised REV-5 | An annotator can review another candidate on the same video. An authorized override transfers ownership. The original owner’s rejected draft remains available for inspection. |
+| Conflict recovery | The UI keeps the draft on 403, 409 and 412. Inspecting the new version, reapplying local fields and submitting a mutation are separate user actions. |
+| First save | Two clients can observe absence. A privileged headerless save arriving after the first commit can overwrite it. This backend limitation remains open in #68. |
+
+The browser checks use disposable authenticated datasets and API readback. [Commands and observed results](evidence/frontend-review-integrity-20261210.txt)
+
 # OBS-001 frontend dependency remediation — 9 December 2026
 
 After merging `origin/main` at `f882588` into the OBS-001 branch, Vitest and `@vitest/mocker` moved from 3.2.7 to 4.1.12. The installed tree no longer contains `tinypool` (previously 1.1.1). This addresses the affected versions in Dependabot alerts #1–#5 locally. GitHub alert closure is pending a Dependabot scan of the updated default branch.

@@ -1,25 +1,12 @@
 # Review decision contract (Beta)
 
-**Status:** D1–D5 agreed by Gioele on 9 Dec (formal PO sign-off pending); phases 1 and 2 implemented
-**Date:** 2026-12-08, updated 2026-12-09 · **Owner:** Lluís (review integrity, #68)
-**Refs:** #68 · REV-3 / REV-5 · reversible review (5 Dec 2026) · `docs/QA_FRONTEND_DATASET_SEARCH_BETA.md`
-**Verified against:** `main` @ `2f5cee5`
+**Status:** Judith formally confirmed D1–D5 and revised REV-5. Sections 1 and 11 record the historical baseline and rollout. [PO confirmation](https://github.com/aslsumen/DSD---VLM-Annotate/pull/91#issuecomment-7571246477)
 
-## 0. Why this document exists
-
-The Beta objective is *"safe authorized review editing"*. Editing already works: a decision can be
-changed or cleared. What is still missing is the part around it — **who** may write, **whose name is
-recorded**, **what happens when two people write at once**, and **what the export takes** from a
-decision that changed after it was first saved.
-
-This document fixes those four things in one place so the backend and the review UI can be built
-against the same rules. It describes the API as it is today, then the proposed behaviour. It is a
-proposal until the open decisions in §9 are answered by the Product Owner; the rows that depend on
-them are marked **[Dn]**.
+**Scope:** #68 · REV-3 / REV-5 · Beta dataset review. Backend baseline `032457b`. Owner: Lluís.
 
 ---
 
-## 1. Current behaviour (verified on `2f5cee5`)
+## 1. Historical behaviour (verified on `2f5cee5`)
 
 | Operation | Endpoint | What the server does today |
 |---|---|---|
@@ -52,7 +39,7 @@ the corrected interval as `final` when present, and carries `reviewer` and `revi
 There are three roles (`UserRole`): `administrator`, `dataset_admin`, `annotator`. Access to a dataset
 is a membership row; `administrator` is global.
 
-The `reviewer` text column is not an identity. Proposal:
+The `reviewer` text column is not an identity. Approved behavior:
 
 - Add **`annotations.reviewer_user_id`** — nullable FK to `users.id` with `ON DELETE SET NULL`,
   indexed. **This column decides ownership.** Nullable because existing rows and legacy rows have no
@@ -62,7 +49,7 @@ The `reviewer` text column is not an identity. Proposal:
   user. It is widened to 200 characters, the same limit as `users.full_name`, so the full name is
   stored. It is no longer read from the request.
 
-`AnnotationOut` already returns `reviewer`, `created_at` and `updated_at`; the proposal adds
+`AnnotationOut` already returns `reviewer`, `created_at` and `updated_at`; the API adds
 `reviewer_user_id` (nullable) so the UI can tell "mine" from "someone else's" without guessing.
 
 ---
@@ -116,7 +103,7 @@ A signed-in user without membership always gets `404` (existence is not revealed
 
 Rationale for the annotator column: an annotator is the only person who can do the work, and the
 product is now reversible, so blocking them from correcting their own decision would be worse than the
-risk. The two override columns are the Product Owner's call — see **[D2]** and **[D4]**.
+risk. The two override columns are approved by the Product Owner — see **[D2]** and **[D4]**.
 
 ---
 
@@ -176,11 +163,9 @@ today's `500`.
 Phase 1 is safe on its own and closes attribution and ownership. Phase 3 is what actually removes
 silent overwrites; the UI must ship first so it does not break the current screens.
 
-**Implemented 2026-12-09:** phases 1 and 2. A save (or delete) carrying a matching `ETag` succeeds and
-returns the next one; a stale one is refused with `412 REVIEW_STALE_WRITE` and the winner in
-`details.current`. Without the header the write keeps the old last-write-wins behaviour and the
-response says `X-Review-Precondition: optional`, so phase 3 can flip it to required once the UI sends
-the header.
+**Beta behavior.** Reviewed detail GET and successful reviewed PUT expose a quoted ETag. The frontend sends it verbatim on edits and clears. DELETE returns 204 without a new token, including when the row is already absent. A conditional PUT against a cleared decision returns 412. A conflict response can omit `details.current`. The client reloads detail to recover the current decision and validator together, retains the local draft, and requires explicit user action before another mutation.
+
+**First-create limitation.** An unreviewed GET carries no validator. If two inserts overlap, the unique constraint can return 409. If an authorized actor's headerless PUT reaches the server after another save commits, it can update that decision successfully. The client cannot enforce create-only semantics. Required update preconditions (phase 3) and create-only protection are separate backend concerns.
 
 ---
 
@@ -212,8 +197,7 @@ Already true today; stated here so it is contractual rather than accidental:
 - The export is a snapshot taken when the job runs. Editing a decision afterwards does not modify an
   archive that already exists.
 
-**[D3]** asks the Product Owner to confirm "latest only, no history" — the customer never asked for
-history, so this is the recommendation.
+**D3** confirms latest-only export.
 
 ---
 
@@ -235,28 +219,17 @@ history, so this is the recommendation.
 
 ---
 
-## 9. Open decisions (Product Owner)
+## 9. Product Owner decisions
 
-| ID | Question | Recommendation | Blocks |
+| ID | Question | Approved decision | Applies to |
 |---|---|---|---|
-| **D1** | Can an annotator change or clear a decision they already saved? | **Yes.** The product has been reversible since 5 Dec and the customer asked for it on 4 Dec | Nothing — already implemented; confirm it stays |
+| **D1** | Can an annotator change or clear a decision they already saved? | **Yes.** The product has been reversible since 5 Dec and the customer asked for it on 4 Dec | Own edit and clear |
 | **D2** | Who may override someone else's decision? | **`dataset_admin` of that dataset and `administrator`.** Not annotators | §4 override columns |
-| **D3** | Does the export carry the full review history? | **No, latest decision only** | None (already the behaviour); confirm no change needed |
+| **D3** | Does the export carry the full review history? | **No, latest decision only** | Export snapshot |
 | **D4** | What happens to legacy rows with a free-text reviewer? | **Unowned → administrators and the dataset's `dataset_admin` only** | §4 legacy row |
-| **D5** | What should the reviewer column display? | **The full name**; identity is the FK, not the text | Cosmetic; does not block |
+| **D5** | What should the reviewer column display? | **The full name**; identity is the FK, not the text | Reviewer attribution |
 
-Until D2 and D4 are answered, only the annotator column of §4 can be implemented.
-
-**Answered 2026-12-09.** Gioele checked the five questions against the requirements, the design
-document and the 4 December customer transcript: D1 yes, D2 yes (`administrator` and `dataset_admin`
-within their scope, supported by Gordan's feedback), D3 latest decision only (explicitly requested by
-Gordan), D4 yes as the safe default, D5 yes. Judith's formal confirmation is still pending, so the
-answers are treated as agreed but not signed off.
-
-**REV-5.** The same review recommends rewording REV-5 to match this model: several annotators may
-review different candidates of one video, and each saved decision belongs to the person who saved it.
-The requirement currently describes a final, video-wide decision; it should be updated when the PO
-confirms.
+Judith formally confirmed all five recommendations and the revised REV-5. Several annotators may review different candidates of the same video. Each decision belongs to the account that saved it. An authorized override save transfers ownership, and clearing removes the decision. Whether an export must carry the reviewer's name is a separate question. [Formal confirmation](https://github.com/aslsumen/DSD---VLM-Annotate/pull/91#issuecomment-7571246477)
 
 ---
 
@@ -269,7 +242,7 @@ confirms.
 | 3 | Annotator deletes another annotator's decision | `403`; the decision is still there |
 | 4 | Approved override (role per D2) | `200`; the override is recorded, the display name changes |
 | 5 | Two competing writes with the same `If-Match` | exactly one `200`; the other `412`; the first decision is intact |
-| 6 | Two first reviews of the same candidate | one `200`, one `409 REVIEW_CONFLICT` |
+| 6 | Two overlapping first inserts of the same candidate | one `200`, one `409 REVIEW_CONFLICT` |
 | 7 | Unowned legacy row, annotator vs `dataset_admin` | `403` / `200` (per D4) |
 | 8 | Clear a decision, then export | the candidate is `unreviewed` and excluded by default |
 | 9 | Edit the interval, then export | `final` equals the corrected interval; `proposal` keeps the model output |
@@ -279,7 +252,7 @@ in-process fixtures; no GPU and no network.
 
 ---
 
-## 11. Sequence
+## 11. Original rollout sequence
 
 1. Publish this contract; collect D1–D5. *(this change)*
 2. Backend: identity, `reviewer_user_id`, migration, annotator ownership, `403`/`409`. Phase 1.
