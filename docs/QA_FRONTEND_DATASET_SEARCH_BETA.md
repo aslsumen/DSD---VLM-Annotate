@@ -1,3 +1,9 @@
+# OBS-001 frontend dependency remediation — 9 December 2026
+
+After merging `origin/main` at `f882588` into the OBS-001 branch, Vitest and `@vitest/mocker` moved from 3.2.7 to 4.1.12. The installed tree no longer contains `tinypool` (previously 1.1.1). This addresses the affected versions in Dependabot alerts #1–#5 locally. GitHub alert closure is pending a Dependabot scan of the updated default branch.
+
+The full npm audit dropped from two critical and one moderate finding to zero. The production-only audit remained at zero. A clean `npm ci` passed with Node 22.23.2 and npm 10.9.8. All 176 tests across 12 files passed, followed by successful TypeScript and Vite 7.3.7 production build checks. Earlier OBS-001 entries below record prior builds.
+
 # Dataset UI update — 7 December 2026
 
 | Item | Status |

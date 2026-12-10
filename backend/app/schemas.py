@@ -168,6 +168,8 @@ class AnnotationOut(BaseModel):
     corrected_end_seconds: float | None
     note: str
     reviewer: str
+    #: Owner of the decision; ``None`` for rows saved before accounts existed.
+    reviewer_user_id: int | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -190,6 +192,8 @@ class CandidateOut(BaseModel):
     clip_status: ClipStatus
     clip_error: str | None
     review_state: Literal["unreviewed", "reviewed"]
+    #: Bumped on every save/clear; the same value the response returns as ETag.
+    review_version: int = 0
     annotation: AnnotationOut | None = None
 
     @model_validator(mode="before")

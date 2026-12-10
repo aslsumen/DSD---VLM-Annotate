@@ -71,7 +71,15 @@ def create_app(
             allow_credentials=False,
             allow_methods=["*"],
             allow_headers=["*"],
-            expose_headers=["Content-Range", "Accept-Ranges", "Content-Length"],
+            expose_headers=[
+                "Content-Range",
+                "Accept-Ranges",
+                "Content-Length",
+                # Review preconditions: a cross-origin UI must be able to read
+                # the version token and the rollout marker (contract §5).
+                "ETag",
+                "X-Review-Precondition",
+            ],
         )
 
     register_error_handlers(app)

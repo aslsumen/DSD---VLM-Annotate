@@ -1,6 +1,7 @@
 # Review decision contract (Beta)
 
-**Status:** draft for team review · **Date:** 2026-12-08 · **Owner:** Lluís (review integrity, #68)
+**Status:** D1–D5 agreed by Gioele on 9 Dec (formal PO sign-off pending); phases 1 and 2 implemented
+**Date:** 2026-12-08, updated 2026-12-09 · **Owner:** Lluís (review integrity, #68)
 **Refs:** #68 · REV-3 / REV-5 · reversible review (5 Dec 2026) · `docs/QA_FRONTEND_DATASET_SEARCH_BETA.md`
 **Verified against:** `main` @ `2f5cee5`
 
@@ -53,10 +54,13 @@ is a membership row; `administrator` is global.
 
 The `reviewer` text column is not an identity. Proposal:
 
-- Add **`annotations.reviewer_user_id`** — nullable FK to `users.id`, indexed. **This column decides
-  ownership.** Nullable because existing rows and legacy rows have no owner.
+- Add **`annotations.reviewer_user_id`** — nullable FK to `users.id` with `ON DELETE SET NULL`,
+  indexed. **This column decides ownership.** Nullable because existing rows and legacy rows have no
+  owner; `SET NULL` because a deleted account must not take reviewed work with it, and a reused id
+  must never inherit somebody else's decisions.
 - Keep `annotations.reviewer` as the **display name**, written by the server from the authenticated
-  user. It is no longer read from the request.
+  user. It is widened to 200 characters, the same limit as `users.full_name`, so the full name is
+  stored. It is no longer read from the request.
 
 `AnnotationOut` already returns `reviewer`, `created_at` and `updated_at`; the proposal adds
 `reviewer_user_id` (nullable) so the UI can tell "mine" from "someone else's" without guessing.
@@ -124,23 +128,36 @@ A client that already holds a decision sends it back with the write:
 
 ```
 PUT /api/v1/candidates/42/annotation
-If-Match: "2026-12-08T10:14:33.882041Z"
+If-Match: "7"
 ```
 
-The value is `annotation.updated_at` exactly as returned by any read (`AnnotationOut.updated_at`).
-The server applies the update as a compare-and-swap inside the transaction:
+The value is the `ETag` returned by the previous save or read: `candidates.review_version`, a counter
+bumped by every save and every clear. A counter is used instead of a timestamp because a clock can
+repeat or move backwards, and because a decision that is cleared and re-created must not hand the new
+version the old one's token.
+
+The server claims the next version with a conditional bump and writes the decision in the same
+transaction:
 
 ```sql
-UPDATE annotations SET ... WHERE id = :id AND updated_at = :expected_updated_at
+UPDATE candidates SET review_version = review_version + 1
+WHERE id = :id AND review_version = :expected
 ```
 
-If the row was changed in between, the statement matches nothing:
+If the version moved in between, the bump matches nothing and the request answers `412` (below).
 
 - **`412 REVIEW_STALE_WRITE`**, with `details.current` holding the annotation that won.
 - The losing write changes nothing. The first decision and its interval remain intact.
 
-`200` responses also return `ETag: "<updated_at>"` so the UI can refresh its precondition without a
-second request.
+A conditional save whose decision **no longer exists** (it was cleared, or never saved) also answers
+`412` with `details.current: null`: the caller is updating a version that is gone, and re-creating it
+would resurrect a decision nobody asked to restore.
+
+`GET /api/v1/candidates/{id}` returns the same `ETag` when the candidate is reviewed, so a client that
+reopens a decision after a reload has the token to send back without converting the timestamp itself.
+
+A successful save returns the quoted `review_version`, for example `ETag: "7"`. The UI sends this
+value verbatim in `If-Match` on its next edit or clear.
 
 ### 5.2 Two first reviews at the same time
 
@@ -159,6 +176,12 @@ today's `500`.
 Phase 1 is safe on its own and closes attribution and ownership. Phase 3 is what actually removes
 silent overwrites; the UI must ship first so it does not break the current screens.
 
+**Implemented 2026-12-09:** phases 1 and 2. A save (or delete) carrying a matching `ETag` succeeds and
+returns the next one; a stale one is refused with `412 REVIEW_STALE_WRITE` and the winner in
+`details.current`. Without the header the write keeps the old last-write-wins behaviour and the
+response says `X-Review-Precondition: optional`, so phase 3 can flip it to required once the UI sends
+the header.
+
 ---
 
 ## 6. Error contract
@@ -171,7 +194,7 @@ All errors use the existing envelope: `{"code", "message", "details"}`.
 | 403 | `REVIEW_FORBIDDEN` | not the owner and no override role (§4) | `{"owner": "<reviewer display name>"}` when known |
 | 404 | `CANDIDATE_NOT_FOUND` | unknown candidate, or no membership on its dataset | — |
 | 409 | `REVIEW_CONFLICT` | two first reviews raced on the unique constraint | `{"current": <AnnotationOut>}` |
-| 412 | `REVIEW_STALE_WRITE` | `If-Match` did not match | `{"current": <AnnotationOut>}` |
+| 412 | `REVIEW_STALE_WRITE` | `If-Match` did not match, or the decision it names no longer exists | `{"current": <AnnotationOut>}` or `{"current": null}` |
 | 422 | `INVALID_CORRECTED_INTERVAL` | bounds outside the video or `end <= start` | `{"message"}` (existing behaviour) |
 
 ---
@@ -198,9 +221,13 @@ history, so this is the recommendation.
 
 - **`payload.reviewer`** stays in `AnnotationUpsert` for one release and is ignored when a session
   exists. Removing it from the schema is a separate change once the UI no longer sends it.
-- **Migration**: `annotations.reviewer_user_id` is nullable, so existing rows keep working. A one-off
-  backfill can match the stored `reviewer` text against `users.full_name` / `users.email` where the
-  match is unique; anything ambiguous stays `NULL` and becomes "unowned" (§4).
+- **Migration**: two revisions. `e7c1a4d9b2f6` adds `annotations.reviewer_user_id`; `f3c8b1a6d4e2`
+  attaches the `users.id` foreign key, widens `annotations.reviewer` to 200 characters and adds
+  `candidates.review_version`. They are split on purpose: the first one may already be applied to a
+  database, and rewriting a revision alembic has recorded would make it skip the new work. Existing
+  rows keep `NULL` as the owner. A one-off backfill can match the stored `reviewer` text against
+  `users.full_name` / `users.email` where the match is unique; anything ambiguous stays `NULL` and
+  becomes "unowned" (§4).
 - **Legacy project-owned candidates** keep their current open behaviour until the legacy path is
   retired; this contract does not widen or narrow it.
 - **No change** to the candidate listing filters, the read authorization, the export schema (Tariq,
@@ -219,6 +246,17 @@ history, so this is the recommendation.
 | **D5** | What should the reviewer column display? | **The full name**; identity is the FK, not the text | Cosmetic; does not block |
 
 Until D2 and D4 are answered, only the annotator column of §4 can be implemented.
+
+**Answered 2026-12-09.** Gioele checked the five questions against the requirements, the design
+document and the 4 December customer transcript: D1 yes, D2 yes (`administrator` and `dataset_admin`
+within their scope, supported by Gordan's feedback), D3 latest decision only (explicitly requested by
+Gordan), D4 yes as the safe default, D5 yes. Judith's formal confirmation is still pending, so the
+answers are treated as agreed but not signed off.
+
+**REV-5.** The same review recommends rewording REV-5 to match this model: several annotators may
+review different candidates of one video, and each saved decision belongs to the person who saved it.
+The requirement currently describes a final, video-wide decision; it should be updated when the PO
+confirms.
 
 ---
 
