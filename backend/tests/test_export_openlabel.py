@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import io
 import json
 import re
@@ -174,6 +175,37 @@ def test_labels_csv_neutralizes_formula_injection(client, worker) -> None:
         json={"verdict": "true_positive", "reviewer": "=HYPERLINK(\"http://evil.example\",\"x\")"},
     )
     with _export_zip(client, worker, project["id"]) as archive:
-        labels = archive.read("labels.csv").decode()
-    assert labels.count("'=") >= 1
-    assert "=HYPERLINK" in labels
+        rows = list(csv.DictReader(io.StringIO(archive.read("labels.csv").decode())))
+    row = next(r for r in rows if r["candidate_id"] == str(candidate["id"]))
+    assert row["reviewer"] == "'=HYPERLINK(\"http://evil.example\",\"x\")"
+
+
+def test_labels_csv_neutralizes_formula_after_leading_whitespace(client, worker) -> None:
+    """Upload sanitizes filenames, so inject via the raw note field instead."""
+    project = create_project(client, "CSV tab injection project")
+    action = create_action(client, project["id"])
+    video = upload_video(client, project["id"], "street.mp4")
+    client.post(f"/api/v1/videos/{video['id']}/jobs", json={"action_id": action["id"]})
+    worker.run_once()
+    candidates = client.get(f"/api/v1/projects/{project['id']}/candidates").json()
+    candidate = candidates[0]
+    client.put(
+        f"/api/v1/candidates/{candidate['id']}/annotation",
+        json={"verdict": "true_positive", "reviewer": "qa", "note": "\t=HYPERLINK(\"http://evil.example\",\"x\")"},
+    )
+    with _export_zip(client, worker, project["id"]) as archive:
+        rows = list(csv.DictReader(io.StringIO(archive.read("labels.csv").decode())))
+    row = next(r for r in rows if r["candidate_id"] == str(candidate["id"]))
+    # The annotation API strips the leading tab; the export guard still
+    # prefixes the formula. The raw tab case is pinned by the unit test below.
+    assert row["note"] == "'=HYPERLINK(\"http://evil.example\",\"x\")", row["note"]
+
+
+def test_csv_safe_prefixes_formula_after_leading_whitespace() -> None:
+    from app.services.pipeline import _csv_safe
+
+    assert _csv_safe("\t=cmd") == "'\t=cmd"
+    assert _csv_safe("  +SUM(1)") == "'  +SUM(1)"
+    assert _csv_safe("plain text") == "plain text"
+    assert _csv_safe(-0.5) == -0.5
+

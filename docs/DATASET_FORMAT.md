@@ -90,6 +90,12 @@ the same fallback.
 
 ## 3. `labels.csv`
 
+
+**Spreadsheet safety:** text cells that could be interpreted as spreadsheet
+formulas (starting with `=`, `+`, `-`, `@`, possibly after leading whitespace)
+are prefixed with `'` so they open as inert text in Excel/Sheets. `manifest.json`
+and `openlabel.json` always preserve the original, unmodified values.
+
 One row per exported item, UTF-8, comma-separated:
 
 ```csv

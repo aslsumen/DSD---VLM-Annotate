@@ -880,7 +880,10 @@ def _run_export_job(
 
 
 def _csv_safe(value: Any) -> Any:
-    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@"):
+    # Check the first VISIBLE character: spreadsheet apps strip leading
+    # whitespace/control characters, so "\t=cmd..." would still execute
+    # (review feedback: Emma).
+    if isinstance(value, str) and value.lstrip()[:1] in ("=", "+", "-", "@"):
         return "'" + value
     return value
 
