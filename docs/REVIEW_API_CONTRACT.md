@@ -161,9 +161,20 @@ value verbatim in `If-Match` on its next edit or clear.
 
 ### 5.2 Two first reviews at the same time
 
-`annotations.candidate_id` is unique (column-level `unique=True`). The second concurrent create fails
-on that constraint and is answered with **`409 REVIEW_CONFLICT`** plus `details.current`, instead of
-today's `500`.
+After observing an unreviewed candidate, a client can send `If-None-Match: *` on
+annotation PUT. It creates a decision only while the annotation is absent, including
+after a clear. Success returns `200` with the new ETag. If an authorized editor's
+request arrives after another save or loses a concurrent insert, it returns
+`412 REVIEW_STALE_WRITE` with the winning annotation in `details.current`.
+If the version moved and the decision has since been cleared, `details.current` is null.
+The loser changes neither the decision nor its version. Dataset access and the
+ownership rules in §4 take precedence.
+
+Only a single wildcard is supported on this PUT. Combining it with `If-Match`,
+repeating the field, or supplying any other value returns `400 INVALID_REVIEW_PRECONDITION`.
+Without either header the existing upsert behavior applies:
+an authorized editor may update an existing row, and overlapping inserts on the
+unique `annotations.candidate_id` still return `409 REVIEW_CONFLICT` to the loser.
 
 ### 5.3 Rollout
 
@@ -190,11 +201,12 @@ All errors use the existing envelope: `{"code", "message", "details"}`.
 
 | Status | Code | When | `details` |
 |---|---|---|---|
+| 400 | `INVALID_REVIEW_PRECONDITION` | unsupported or ambiguous create-only header (§5.2) | — |
 | 401 | `UNAUTHENTICATED` | anonymous write on a dataset-owned candidate | — |
 | 403 | `REVIEW_FORBIDDEN` | not the owner and no override role (§4) | `{"owner": "<reviewer display name>"}` when known |
 | 404 | `CANDIDATE_NOT_FOUND` | unknown candidate, or no membership on its dataset | — |
-| 409 | `REVIEW_CONFLICT` | two first reviews raced on the unique constraint | `{"current": <AnnotationOut>}` |
-| 412 | `REVIEW_STALE_WRITE` | `If-Match` did not match, or the decision it names no longer exists | `{"current": <AnnotationOut>}` or `{"current": null}` |
+| 409 | `REVIEW_CONFLICT` | headerless first review lost an insert race | `{"current": <AnnotationOut>}` |
+| 412 | `REVIEW_STALE_WRITE` | `If-Match` did not match, the decision it names no longer exists, or create-only PUT found a decision | `{"current": <AnnotationOut>}` or `{"current": null}` |
 | 422 | `INVALID_CORRECTED_INTERVAL` | bounds outside the video or `end <= start` | `{"message"}` (existing behaviour) |
 
 ---
@@ -269,13 +281,22 @@ confirms.
 | 3 | Annotator deletes another annotator's decision | `403`; the decision is still there |
 | 4 | Approved override (role per D2) | `200`; the override is recorded, the display name changes |
 | 5 | Two competing writes with the same `If-Match` | exactly one `200`; the other `412`; the first decision is intact |
-| 6 | Two first reviews of the same candidate | one `200`, one `409 REVIEW_CONFLICT` |
+| 6 | Two first reviews of the same candidate | winner `200`; losing create-only PUT `412`, losing headerless insert `409` |
 | 7 | Unowned legacy row, annotator vs `dataset_admin` | `403` / `200` (per D4) |
 | 8 | Clear a decision, then export | the candidate is `unreviewed` and excluded by default |
 | 9 | Edit the interval, then export | `final` equals the corrected interval; `proposal` keeps the model output |
 
 Tests 1, 2, 5 and 6 are the four the Beta plan requires (Gio, 6 Dec). They run against the existing
 in-process fixtures; no GPU and no network.
+
+**Backend QA, 10 Dec 2026 (#68).** On `032457b`, after both users read an
+unreviewed candidate, a delayed dataset-admin PUT replaced the annotator's note
+and owner and returned `200` with version 2. An overlapping insert returned
+`409`. With create-only PUT, both timings returned `412` with the winner.
+A fresh GET retained the winner's full annotation and ETag. The headerless
+insert race still returned `409`. From `backend/`, run
+`python -m pytest -q tests/test_review_ownership.py -k create_only` to repeat
+these cases and the ownership, legacy, malformed-header and CORS checks.
 
 ---
 

@@ -252,6 +252,7 @@ def upsert_annotation(
     payload: AnnotationUpsert,
     response: Response,
     if_match: str | None = Header(default=None, alias="If-Match"),
+    if_none_match: list[str] | None = Header(default=None, alias="If-None-Match"),
     principal: Principal = Depends(get_optional_principal),
     session: Session = Depends(get_db),
 ) -> Candidate:
@@ -286,6 +287,16 @@ def upsert_annotation(
     owner_enforced = dataset_for_candidate(session, candidate) is not None
     _enforce_review_ownership(session, principal, candidate, annotation)
 
+    create_only = if_none_match is not None
+    if create_only:
+        if if_match is not None or len(if_none_match) != 1 or if_none_match[0].strip() != "*":
+            raise ApiError(
+                400, "INVALID_REVIEW_PRECONDITION",
+                "send If-None-Match: * alone for a create-only save",
+            )
+        if annotation is not None:
+            raise _stale_write(annotation)
+
     expected = _if_match_token(if_match)
     if expected is not None and (
         annotation is None or not _matches_version(expected, version)
@@ -317,12 +328,16 @@ def upsert_annotation(
         .where(Candidate.id == identifier)
         .values(review_version=Candidate.review_version + 1)
     )
-    if expected is not None:
+    if expected is not None or create_only:
         bump = bump.where(Candidate.review_version == version)
     if session.execute(bump).rowcount == 0:
         session.rollback()
+        current = _current_annotation(session, identifier)
+        if create_only:
+            _enforce_review_ownership(session, principal, candidate, current)
+            raise _stale_write(current)
         _raise_write_conflict(
-            _current_annotation(session, identifier),
+            current,
             _current_version(session, identifier),
             principal,
             expected,
@@ -367,6 +382,9 @@ def upsert_annotation(
             concurrent = _current_annotation(session, identifier)
             if concurrent is None:
                 raise
+            if create_only:
+                _enforce_review_ownership(session, principal, candidate, concurrent)
+                raise _stale_write(concurrent) from exc
             raise ApiError(
                 409,
                 "REVIEW_CONFLICT",
@@ -385,7 +403,7 @@ def upsert_annotation(
         response,
         refreshed.review_version,
         reviewed=refreshed.annotation is not None,
-        expected=expected,
+        expected="*" if create_only else expected,
     )
     return refreshed
 
