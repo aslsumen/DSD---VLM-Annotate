@@ -105,3 +105,61 @@ def test_password_reset_token_never_logged_in_production(auth_client, caplog, mo
         response = _request_reset(auth_client)
     assert response.status_code == 202
     assert not any("reset token" in r.getMessage() for r in caplog.records)
+
+def test_session_revoke_claim_is_atomic_single_use(auth_client) -> None:
+    """The conditional UPDATE behind refresh rotation claims the row exactly
+    once: first claim wins (rowcount 1), a second claim on the same token
+    finds it already revoked (rowcount 0). This is the invariant that stops
+    a stolen refresh token being redeemed twice concurrently."""
+    from app.db import SessionLocal
+    from app.models import UserSession, utcnow
+    from app.security import hash_token
+    from sqlalchemy import update
+
+    bootstrap_admin(auth_client, email="admin@example.com", password="admin-password")
+    tokens = login_user(auth_client, "admin@example.com", "admin-password")
+    token_hash = hash_token(tokens["access_token"])
+
+    claim = (
+        update(UserSession)
+        .where(UserSession.token_hash == token_hash)
+        .where(UserSession.revoked_at.is_(None))
+        .values(revoked_at=utcnow())
+    )
+    with SessionLocal() as db:
+        assert db.execute(claim).rowcount == 1
+        assert db.execute(claim).rowcount == 0
+        db.commit()
+
+
+def test_reset_token_claim_is_atomic_single_use(auth_client) -> None:
+    """Same invariant for password reset: the conditional UPDATE that burns
+    a reset token can only succeed once, so a token cannot be double-redeemed."""
+    from datetime import timedelta
+
+    from app.db import SessionLocal
+    from app.models import PasswordResetToken, User, utcnow
+    from sqlalchemy import select, update
+
+    bootstrap_admin(auth_client, email="admin@example.com", password="admin-password")
+
+    with SessionLocal() as db:
+        user_id = db.scalar(select(User.id).where(User.email == "admin@example.com"))
+        db.add(
+            PasswordResetToken(
+                user_id=user_id,
+                token_hash="a" * 64,
+                expires_at=utcnow() + timedelta(minutes=30),
+            )
+        )
+        db.commit()
+
+        claim = (
+            update(PasswordResetToken)
+            .where(PasswordResetToken.token_hash == "a" * 64)
+            .where(PasswordResetToken.used_at.is_(None))
+            .values(used_at=utcnow())
+        )
+        assert db.execute(claim).rowcount == 1
+        assert db.execute(claim).rowcount == 0
+        db.commit()

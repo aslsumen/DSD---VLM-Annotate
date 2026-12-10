@@ -8,7 +8,7 @@ import secrets
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, Header, Request, Response, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from ..config import Settings
@@ -228,7 +228,18 @@ def refresh_session(
     if user is None or not user.is_active:
         raise ApiError(401, "INVALID_SESSION", "the session token is invalid or revoked")
 
-    record.revoked_at = now
+    # Atomic claim: exactly one concurrent refresh can win this UPDATE.
+    # The losing request sees rowcount 0 and is rejected (Emma's review:
+    # check-then-set left a race where a stolen token could be redeemed twice).
+    claimed = session.execute(
+        update(UserSession)
+        .where(UserSession.token_hash == record.token_hash)
+        .where(UserSession.revoked_at.is_(None))
+        .values(revoked_at=now)
+    ).rowcount
+    if claimed != 1:
+        session.rollback()
+        raise ApiError(401, "INVALID_SESSION", "the session token is invalid or revoked")
     settings = request.app.state.settings
     new_token, expires_at = _issue_session(session, user, settings.auth_session_hours)
     session.refresh(user)
@@ -398,7 +409,17 @@ def confirm_password_reset(payload: PasswordResetConfirm, session: Session = Dep
     user.password_hash = hash_password(payload.new_password)
     user.failed_login_count = 0
     user.locked_until = None
-    record.used_at = now
+    # Atomic claim: burn the token in one conditional UPDATE so two
+    # concurrent confirms cannot both redeem it (same race as refresh).
+    claimed = session.execute(
+        update(PasswordResetToken)
+        .where(PasswordResetToken.token_hash == record.token_hash)
+        .where(PasswordResetToken.used_at.is_(None))
+        .values(used_at=now)
+    ).rowcount
+    if claimed != 1:
+        session.rollback()
+        raise ApiError(400, "INVALID_RESET_TOKEN", "the reset token is invalid, already used, or expired")
     for user_session in session.scalars(
         select(UserSession).where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None))
     ):
