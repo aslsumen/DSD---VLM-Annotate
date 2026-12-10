@@ -27,6 +27,7 @@ const annotation: Annotation = {
   corrected_start_seconds: null,
   corrected_end_seconds: null,
   note: "",
+  reviewer_user_id: 1,
   reviewer: "ana",
   created_at: "2026-12-04T10:00:00Z",
   updated_at: "2026-12-04T10:00:00Z",

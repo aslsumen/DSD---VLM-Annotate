@@ -9,9 +9,7 @@
  *   model times stay stored for the timestamp-precision KPI (NFR-5).
  * - Accept / reject is reversible (REV-3): a reviewer can change the verdict or clear
  *   the decision and return the candidate to "unreviewed" at any time.
- * - One reviewer per video (REV-5): the first person who decides a candidate of a
- *   video owns it; others see that video read-only. Enforced in the client until the
- *   backend lock (Video.reviewer_id) exists.
+ * - Saved decisions belong to individual reviewers per candidate.
  */
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
@@ -38,7 +36,7 @@ import {
   partialLoadMessage,
   reviewStatus,
   summarizeSearch,
-  videoReviewers,
+  canReview,
   withSavedReviews,
   type ReviewStatus,
   type SavedReview,
@@ -181,12 +179,8 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   }, [mediaPath, protectedMedia, mediaAttempt]);
   const mediaSrc = protectedMedia ? (media?.path === mediaPath ? media?.url : undefined) : mediaPath ?? undefined;
 
-  // One pass per list change: rows look their video's owner up instead of rescanning the list.
-  const owners = useMemo(() => videoReviewers(candidates), [candidates]);
-  const owner = selected ? owners.get(selected.video_id) ?? null : null;
-  const lockedByOther = Boolean(owner && owner !== reviewer && session.user);
+  const lockedByOther = Boolean(selected && !canReview(selected, session.user));
   const decided = Boolean(selected?.annotation);
-  // Reversible review: only another reviewer's video is read-only, never our own decision.
   const readOnly = lockedByOther;
 
   const drafts = session.reviewDrafts;
@@ -287,7 +281,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
         verdict,
         ...(adjusted ? { corrected_start_seconds: interval.start, corrected_end_seconds: interval.end } : {}),
         note: note.trim(),
-        reviewer,
+        ...(session.user ? {} : { reviewer }),
       });
       if (drafts.get(draftKey(selected.id)) === draft) drafts.delete(draftKey(selected.id));
       keepSaved(withAnnotation(selected, result.annotation));
@@ -540,8 +534,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
               const bounds = finalBounds(candidate);
               const video = videoById.get(candidate.video_id);
               const status = reviewStatus(candidate);
-              const ownerName = owners.get(candidate.video_id) ?? null;
-              const lock = Boolean(session.user && ownerName && ownerName !== reviewer);
+              const lock = !canReview(candidate, session.user);
               return (
                 <li key={candidate.id}>
                   <button
@@ -817,7 +810,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
 
               {lockedByOther ? (
                 <Notice tone="warning" title="Reviewed by someone else">
-                  {owner} reviews this video (one reviewer per video). Its candidates are read-only for you.
+                  This decision is read-only for your account.
                 </Notice>
               ) : null}
 
@@ -825,7 +818,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                 <div className="review-decision-current">
                   <Notice
                     tone={selected.annotation.verdict === "true_positive" ? "ok" : "danger"}
-                    title={`${reviewStatus(selected) === "accepted" ? "Accepted" : "Rejected"} — you can change this decision`}
+                    title={`${reviewStatus(selected) === "accepted" ? "Accepted" : "Rejected"} ${readOnly ? "— read-only" : "— you can change this decision"}`}
                   >
                     By {selected.annotation.reviewer || "anonymous"}
                     {selected.annotation.note ? ` · “${selected.annotation.note}”` : ""}
