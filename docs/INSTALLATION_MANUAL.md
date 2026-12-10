@@ -110,6 +110,12 @@ On Windows use `scripts\vlm.ps1` with `-Detach`, `-BindHost`, `-Port`, `-EnvFile
 at live processes, `start` refuses (only one worker may run per GPU machine; a second one can run out of GPU
 memory). If either process exits, the other is stopped and the script exits non-zero.
 
+On Windows, `start` also creates `<data dir>\tmp` and points `TEMP` and `TMP` at it for both processes. This
+matters for uploads: Starlette spools every multipart part over 1 MB to a temporary file, so a Windows temp
+directory that is missing, read-only, full, or watched by antivirus turns each such upload into `400 HTTP_400`
+before the handler ever runs. `start` writes a 2 MB probe file into that directory first and refuses to start if
+the write fails. On macOS and Linux the system temp directory is used unchanged.
+
 To run the two processes by hand instead (from `backend/`; `--once` processes at most one job and `--drain`
 processes the queue then exits):
 
@@ -280,6 +286,7 @@ without `data/storage/` has no videos or clips. Restore by copying it back befor
 | `422 MEDIA_PROBE_FAILED` on upload | File is not decodable / truncated | Re-export the video; check `GET /api/v1/system/media` |
 | `415 UNRECOGNISED_CONTAINER` | Wrong extension or non-video bytes | Use mp4/mov/m4v/webm/mkv; do not rename a file's extension |
 | `413 UPLOAD_TOO_LARGE` | Above `VLM_MAX_UPLOAD_BYTES` | Raise the limit or compress the video |
+| `400 HTTP_400` "There was an error parsing the body" on upload | Starlette spools parts over 1 MB to the temp directory; that write failed (temp dir missing, read-only, full, or held by antivirus) | **Windows:** `scripts\vlm.ps1 start` points `TEMP`/`TMP` at `<data dir>\tmp` and verifies it is writable. **macOS/Linux:** point `TMPDIR` at a writable directory before starting, or start through `scripts/vlm.sh` with a healthy `/tmp` |
 | Job stays `queued` | Worker not running | `scripts/vlm.sh start` (or `python -m app.worker --loop` from `backend/`) |
 | Job `running` but nothing happens | Worker died mid-job | Restart the worker: after 3 missed heartbeats (`VLM_WORKER_HEARTBEAT_SECONDS`) the job is requeued with `WORKER_LOST`; or cancel it in the UI |
 | Job `failed` with `FFMPEG_NOT_FOUND` | No ffmpeg binary | `pip install imageio-ffmpeg` or set `VLM_FFMPEG_BINARY` |
