@@ -1,18 +1,19 @@
 /**
- * Dataset members (USR-3, USR-4): list, add an existing account, or invite a new
- * one. Shown to Administrators and Dataset Administrators. The API has no route
- * to remove a membership yet.
+ * Dataset members (USR-3, USR-4): list, add an existing account, invite a new one,
+ * or remove a member. Shown to Administrators and Dataset Administrators; the
+ * removal rules mirror the API, which keeps the person's review decisions.
  */
-import { useCallback, useState, type FormEvent } from "react";
+import { useCallback, useRef, useState, type FormEvent } from "react";
 
 import { api, toApiError, type ApiError } from "../lib/api";
 import { formatDate } from "../lib/format";
 import { useApiData } from "../lib/hooks";
-import { assignableUsers, memberErrorMessage } from "../lib/members";
+import { assignableUsers, canRemoveMember, memberErrorMessage, removeMemberErrorMessage } from "../lib/members";
 import { ROLE_LABEL } from "../lib/search";
 import { useSession } from "../lib/session";
+import type { DatasetMember } from "../types";
 import { InviteDialog } from "./InviteDialog";
-import { ErrorNotice, Icon, Loading, Notice } from "./ui";
+import { Dialog, ErrorNotice, Icon, Loading, Notice } from "./ui";
 
 export function MembersPanel({ datasetId }: { datasetId: number }) {
   const session = useSession();
@@ -21,11 +22,18 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
   // Only Administrators may list accounts; Dataset Administrators type the address.
   const users = useApiData((signal) => (isAdmin ? api.listUsers(signal) : Promise.resolve([])), [isAdmin]);
   const [email, setEmail] = useState("");
-  const [busy, setBusy] = useState(false);
+  // One operation at a time; which one sets the button labels.
+  const [busy, setBusy] = useState<"add" | "remove" | null>(null);
   const [failure, setFailure] = useState<{ email: string; error: ApiError } | null>(null);
   const [added, setAdded] = useState("");
   const [invite, setInvite] = useState<string | null>(null);
   const closeInvite = useCallback(() => setInvite(null), []);
+  const [removing, setRemoving] = useState<DatasetMember | null>(null);
+  const [removeFailure, setRemoveFailure] = useState<ApiError | null>(null);
+  const emailField = useRef<HTMLInputElement>(null);
+  // The removed member's row goes with its Remove button, so focus then goes to the add form.
+  const memberGone = useRef(false);
+  const viewer = { role: session.role, userId: session.user?.id ?? null };
 
   const suggestions = assignableUsers(users.data ?? [], members.data ?? []);
 
@@ -33,7 +41,7 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
     event.preventDefault();
     const target = email.trim();
     if (!target || busy) return;
-    setBusy(true);
+    setBusy("add");
     setFailure(null);
     setAdded("");
     try {
@@ -44,7 +52,50 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
     } catch (error) {
       setFailure({ email: target, error: toApiError(error) });
     } finally {
-      setBusy(false);
+      setBusy(null);
+    }
+  }
+
+  function confirmRemoval(member: DatasetMember) {
+    memberGone.current = false;
+    setRemoveFailure(null);
+    setRemoving(member);
+  }
+
+  function closeRemoval() {
+    if (!busy) setRemoving(null);
+  }
+
+  async function remove(member: DatasetMember) {
+    if (busy) return;
+    const name = member.full_name || member.email;
+    setBusy("remove");
+    setRemoveFailure(null);
+    setFailure(null);
+    setAdded("");
+    try {
+      await api.removeMember(datasetId, member.user_id);
+      setAdded(
+        member.role === "administrator"
+          ? `${name} is no longer listed as a member. As an Administrator, they still open every dataset.`
+          : `${name} was removed from this dataset. Their review decisions are kept.`,
+      );
+      memberGone.current = true;
+      setRemoving(null);
+      members.reload();
+    } catch (error) {
+      const failure = toApiError(error);
+      if (failure.code === "MEMBER_NOT_FOUND") {
+        // Removed elsewhere in the meantime: the list was out of date.
+        setAdded(removeMemberErrorMessage(failure, name));
+        memberGone.current = true;
+        setRemoving(null);
+        members.reload();
+      } else {
+        setRemoveFailure(failure);
+      }
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -60,6 +111,7 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
           <label htmlFor="member-email">Email of an existing account</label>
           <input
             id="member-email"
+            ref={emailField}
             className="input"
             type="email"
             list={suggestions.length > 0 ? "member-suggestions" : undefined}
@@ -76,8 +128,8 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
             ))}
           </datalist>
         </div>
-        <button type="submit" className="btn btn-primary" disabled={!email.trim() || busy}>
-          {busy ? "Adding…" : "Add member"}
+        <button type="submit" className="btn btn-primary" disabled={!email.trim() || busy !== null}>
+          {busy === "add" ? "Adding…" : "Add member"}
         </button>
         <button type="button" className="btn btn-secondary" onClick={() => setInvite(email.trim())}>
           <Icon name="plus" />
@@ -108,6 +160,9 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
                 <th>User</th>
                 <th>Role</th>
                 <th>Added</th>
+                <th>
+                  <span className="sr-only">Actions</span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -121,6 +176,19 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
                   </td>
                   <td>{ROLE_LABEL[member.role]}</td>
                   <td className="muted">{formatDate(member.created_at)}</td>
+                  <td className="members__actions">
+                    {canRemoveMember(viewer, member) ? (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        aria-label={`Remove ${member.full_name || member.email}`}
+                        disabled={busy !== null}
+                        onClick={() => confirmRemoval(member)}
+                      >
+                        Remove
+                      </button>
+                    ) : null}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -130,8 +198,45 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
       {members.data?.length === 0 ? <Notice>No members yet. Administrators can open every dataset without being added.</Notice> : null}
 
       <p className="muted small">
-        {isAdmin ? "" : "You can add Annotators. "}Removing a member is not available yet.
+        {isAdmin ? "" : "You can add and remove Annotators. "}Removing a member keeps their review decisions.
       </p>
+
+      {removing ? (
+        <Dialog
+          title={`Remove ${removing.full_name || removing.email}?`}
+          onClose={closeRemoval}
+          returnFocus={() => (memberGone.current ? emailField.current : null)}
+          busy={busy !== null}
+          actions={
+            <>
+              <button type="button" className="btn btn-ghost" disabled={busy !== null} onClick={closeRemoval}>
+                Cancel
+              </button>
+              <button type="button" className="btn btn-danger" disabled={busy !== null} onClick={() => void remove(removing)}>
+                {busy === "remove" ? "Removing…" : "Remove member"}
+              </button>
+            </>
+          }
+        >
+          {removing.role === "administrator" ? (
+            <p>
+              {removing.email} is an Administrator. Only the membership is removed: Administrators open every dataset,
+              so they keep access to this one.
+            </p>
+          ) : (
+            <p>
+              {removing.email} will no longer open this dataset or its searches. The review decisions they saved are
+              kept.
+            </p>
+          )}
+          {removeFailure ? (
+            <div className="field-error" role="alert">
+              <Icon name="info" size={16} />
+              <span>{removeMemberErrorMessage(removeFailure, removing.full_name || removing.email)}</span>
+            </div>
+          ) : null}
+        </Dialog>
+      ) : null}
 
       {invite !== null ? (
         <InviteDialog

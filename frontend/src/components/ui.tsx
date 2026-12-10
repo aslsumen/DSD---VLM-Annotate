@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { useEffect, useRef } from "react";
 
 import type { ApiError } from "../lib/api";
+import { FOCUSABLE, trappedFocus } from "../lib/focus";
 import { percent } from "../lib/format";
 import type { ReviewStatus, SearchStatus } from "../lib/search";
 
@@ -361,36 +362,82 @@ export function Dialog({
   children,
   actions,
   onClose,
+  returnFocus,
+  busy = false,
 }: {
   title: string;
   children: ReactNode;
   actions: ReactNode;
   onClose: () => void;
+  /**
+   * A request started from the dialog is running: Escape and a click outside do not close
+   * it, so that nobody takes a running deletion or creation for a canceled one. The caller
+   * disables its own Cancel button.
+   */
+  busy?: boolean;
+  /** Where focus goes when the dialog closes, when not the element focused before it opened. */
+  returnFocus?: () => HTMLElement | null;
 }) {
   const panel = useRef<HTMLDivElement>(null);
+  // Read through refs, so that new functions on each render of the parent do not
+  // rerun the effect, which would send focus to the page behind and back.
+  const close = useRef(onClose);
+  close.current = onClose;
+  const returnTo = useRef(returnFocus);
+  returnTo.current = returnFocus;
+  const running = useRef(busy);
+  running.current = busy;
 
   useEffect(() => {
+    const root = panel.current;
+    if (!root) return;
     const previous = document.activeElement as HTMLElement | null;
-    const first = panel.current?.querySelector<HTMLElement>(
-      "input, textarea, select, button:not([disabled])",
-    );
-    first?.focus();
+    const enabled = () =>
+      [...root.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((element) => !element.matches(":disabled"));
+    // First field or button, as before; the dialog itself when all are disabled.
+    (root.querySelector<HTMLElement>("input:enabled, textarea:enabled, select:enabled, button:enabled") ?? root).focus();
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") {
+        if (!running.current) close.current();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      // Tab and Shift+Tab stay inside the dialog until it closes.
+      const target = trappedFocus(enabled(), document.activeElement as HTMLElement | null, event.shiftKey);
+      event.preventDefault();
+      (target === "dialog" ? root : target).focus();
     };
+    // A request in flight disables the focused button: Chromium then moves focus to the
+    // page and WebKit leaves it on the disabled button. A control can also be removed.
+    // Either way focus comes back to the dialog at once, not at the next Tab.
+    const keepInside = new MutationObserver(() => {
+      const active = document.activeElement;
+      if (!root.isConnected || (active && root.contains(active) && !active.matches(":disabled"))) return;
+      root.focus();
+    });
+    keepInside.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ["disabled"] });
     window.addEventListener("keydown", onKey);
     return () => {
+      keepInside.disconnect();
       window.removeEventListener("keydown", onKey);
-      previous?.focus();
+      (returnTo.current?.() ?? previous)?.focus();
     };
-  }, [onClose]);
+  }, []);
 
   return (
-    <div className="dialog-backdrop" onMouseDown={onClose}>
+    <div
+      className="dialog-backdrop"
+      onMouseDown={(event) => {
+        // While busy, a click outside neither closes the dialog nor takes focus out of it.
+        if (busy) event.preventDefault();
+        else onClose();
+      }}
+    >
       <div
         ref={panel}
         className="dialog"
         role="dialog"
+        tabIndex={-1}
         aria-modal="true"
         aria-label={title}
         onMouseDown={(event) => event.stopPropagation()}

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { api, candidateClipUrl, fetchMedia, setWorkspaceSession, getStoredToken, storeToken, videoStreamUrl, watchSessionUnauthorized } from "./api";
+import { api, candidateClipUrl, candidateThumbnailUrl, fetchMedia, setWorkspaceSession, getStoredToken, storeToken, videoStreamUrl, watchSessionUnauthorized } from "./api";
 import { endSession, monitorSession, resolveSession, SESSION_ENDED } from "./sessionLifecycle";
 
 const user = {
@@ -44,6 +44,7 @@ describe("protected media destinations", () => {
     "/api/v1/../videos/1/stream", "/api/v1/auth/users", "data:text/plain,video",
     "https://other.example/api/v1/exports/1/download", "/api/v1/exports/invalid/download",
     "/api/v1/exports/1/download/extra", "/api/v1/exports/1",
+    "/api/v1/candidates/1/thumbnail/extra", "/api/v1/candidates/x/thumbnail", "/api/v1/candidates/1/thumbnails",
     "https://[invalid", "https://user@workspace.example/api/v1/videos/1/stream",
   ])("rejects %s before making a request", async path => {
     storeToken("current");
@@ -51,7 +52,7 @@ describe("protected media destinations", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it.each([videoStreamUrl(3), candidateClipUrl(8), "/api/v1/exports/9/download"])("loads authenticated media at %s", async path => {
+  it.each([videoStreamUrl(3), candidateClipUrl(8), candidateThumbnailUrl(5), "/api/v1/exports/9/download"])("loads authenticated media at %s", async path => {
     storeToken("current");
     fetchMock.mockResolvedValueOnce(new Response("media"));
     const blob = await fetchMedia(path, signal());

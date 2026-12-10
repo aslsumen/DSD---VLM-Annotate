@@ -35,9 +35,10 @@ import {
   countReview,
   finalBounds,
   hiddenCandidates,
+  partialLoadMessage,
   reviewStatus,
   summarizeSearch,
-  videoReviewer,
+  videoReviewers,
   withSavedReviews,
   type ReviewStatus,
   type SavedReview,
@@ -180,7 +181,9 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   }, [mediaPath, protectedMedia, mediaAttempt]);
   const mediaSrc = protectedMedia ? (media?.path === mediaPath ? media?.url : undefined) : mediaPath ?? undefined;
 
-  const owner = selected ? videoReviewer(candidates, selected.video_id) : null;
+  // One pass per list change: rows look their video's owner up instead of rescanning the list.
+  const owners = useMemo(() => videoReviewers(candidates), [candidates]);
+  const owner = selected ? owners.get(selected.video_id) ?? null : null;
   const lockedByOther = Boolean(owner && owner !== reviewer && session.user);
   const decided = Boolean(selected?.annotation);
   // Reversible review: only another reviewer's video is read-only, never our own decision.
@@ -422,10 +425,11 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
     );
   }
 
-  const { dataset, search, jobs, partialError } = data.data;
+  const { dataset, search, jobs, partialError, changed } = data.data;
   const adapters = summarizeSearch(jobs).adapters;
   const reviewed = counts.accepted + counts.rejected;
-  const hidden = hiddenCandidates(search, candidates);
+  // When the list changed while it loaded, the server's total is stale: only the loaded count is known.
+  const hidden = changed ? 0 : hiddenCandidates(search, candidates);
   const sameVideo = selected ? candidates.filter((candidate) => candidate.video_id === selected.video_id) : [];
   const adjusted =
     selected &&
@@ -471,16 +475,16 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
         </button>
       </header>
 
-      {hidden > 0 && (
+      {(hidden > 0 || partialError) && (
         <Notice
           tone={partialError ? "warning" : undefined}
-          title={`Showing ${candidates.length} of ${search.candidates_total} candidates`}
+          title={hidden > 0 ? `Showing ${candidates.length} of ${search.candidates_total} candidates` : "Some candidates may be missing"}
         >
           {partialError
-            ? `The other candidates could not be loaded (${partialError.message}). The ones shown can be reviewed. `
-            : "The counts above cover the loaded candidates. Review some, then load the next ones. "}
+            ? `${partialLoadMessage(partialError)} The ones shown can be reviewed. `
+            : "The search found more candidates after this list was loaded. "}
           <button type="button" className="btn btn-secondary btn-sm" disabled={data.loading} onClick={data.reload}>
-            {data.loading ? "Loading…" : partialError ? "Retry" : "Load more"}
+            {data.loading ? "Loading…" : partialError ? "Retry" : "Refresh"}
           </button>
         </Notice>
       )}
@@ -536,7 +540,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
               const bounds = finalBounds(candidate);
               const video = videoById.get(candidate.video_id);
               const status = reviewStatus(candidate);
-              const ownerName = videoReviewer(candidates, candidate.video_id);
+              const ownerName = owners.get(candidate.video_id) ?? null;
               const lock = Boolean(session.user && ownerName && ownerName !== reviewer);
               return (
                 <li key={candidate.id}>

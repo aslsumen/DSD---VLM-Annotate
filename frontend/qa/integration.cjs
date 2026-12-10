@@ -99,7 +99,14 @@ async function context(s, use, viewport) {
     if (/\/api\/v1\/(projects|actions)(\/|$)/.test(new URL(req.url()).pathname)) errors.push('Legacy API request in native workspace');
   });
   ctx.on('page', p => { p.setDefaultTimeout(6_500); p.on('pageerror', err => errors.push(err.message)); });
-  try { await use(ctx, await ctx.newPage()); assert.deepEqual(errors, []); } finally { await ctx.close(); }
+  // QA_TRACE=<folder> keeps a Playwright trace of each failing context (open it with `npx playwright show-trace`).
+  const traces = process.env.QA_TRACE;
+  if (traces) await ctx.tracing.start({ screenshots: true, snapshots: true });
+  let failed = true;
+  try { await use(ctx, await ctx.newPage()); assert.deepEqual(errors, []); failed = false; } finally {
+    if (traces) await ctx.tracing.stop(failed ? { path: path.join(traces, `failure-${Date.now()}.zip`) } : undefined);
+    await ctx.close();
+  }
 }
 async function open(s, p, hash = '#/', token) {
   if (token) {
@@ -111,6 +118,51 @@ async function open(s, p, hash = '#/', token) {
     }, {key, token});
   }
   await p.goto(s.base + '/' + hash);
+}
+/**
+ * Confirms a dialog while holding the request it starts, and checks that nothing can close the
+ * dialog meanwhile: Cancel is disabled, Escape and a click outside do nothing, and focus is on the
+ * dialog. When the dialog has a field, Enter in it must not send the request again. Returns a
+ * function that lets the request through and removes the route.
+ */
+async function holdDialogRequest(p, method, path, confirm) {
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const matches = url => url.pathname.startsWith('/api/v1' + path);
+  // The page may be closing when a failed check releases the request: ignore that late error.
+  let sent = 0;
+  const handler = async route => {
+    if (route.request().method() === method) {
+      sent += 1;
+      await held;
+    }
+    await route.continue().catch(() => undefined);
+  };
+  await p.route(matches, handler);
+  const done = async () => { release(); await p.unroute(matches, handler); };
+  try {
+    const dialog = p.getByRole('dialog');
+    await dialog.getByRole('button', {name: confirm, exact: true}).click();
+    await dialog.locator('button:disabled', {hasText: 'Cancel'}).waitFor();
+    await p.keyboard.press('Escape');
+    await p.mouse.click(4, 4);
+    await turns(p);
+    assert.equal(await dialog.count(), 1, 'the dialog stays open while its request runs');
+    assert.equal(await p.evaluate(() => document.activeElement?.getAttribute('role')), 'dialog');
+    // A form with one field submits on Enter even while its button is disabled.
+    const field = dialog.locator('input:not([type=hidden])').first();
+    if (await field.count()) {
+      await field.focus();
+      await p.keyboard.press('Enter');
+      await turns(p);
+    }
+    assert.equal(sent, 1, 'the dialog sends its request once');
+  } catch (error) {
+    // A failed check still lets the request go, so the context closes cleanly and keeps its trace.
+    await done();
+    throw error;
+  }
+  return done;
 }
 function hold(p, url, method = 'GET', forward = true) {
   const started = defer(), release = defer(), failed = defer(), done = defer();
@@ -419,9 +471,11 @@ async function boundary(s, p, project) {
   await review(s, p, project, await login(s));
   for (const [label, verdict] of [['Accept candidate (A)', 'true_positive'], ['Reject candidate (R)', 'false_positive']]) {
     assert.equal(Number(await field(p,'end').inputValue()), video.duration_seconds);
-    const saved = p.waitForResponse(r => annotation(r.request()));
-    await p.getByRole('button',{name:label,exact:true}).click();
-    const response = await saved;
+    // Awaited together, so a timeout of either is caught here and QA_TRACE can still save the trace.
+    const [response] = await Promise.all([
+      p.waitForResponse(r => annotation(r.request())),
+      p.getByRole('button',{name:label,exact:true}).click(),
+    ]);
     assert.equal(response.status(),200);
     const record = await response.json();
     assert.equal(record.annotation.verdict, verdict);
@@ -459,7 +513,8 @@ async function datasetLifecycle(s, p, fixture) {
   await p.getByRole('button', {name:'New dataset'}).click();
   assert.equal(await p.getByText(fixture.name, {exact:true}).count(), 0);
   await p.getByLabel('Name', {exact:true}).fill(title);
-  await p.getByRole('button', {name:'Create dataset'}).click();
+  const created = await holdDialogRequest(p, 'POST', '/datasets', 'Create dataset');
+  await created();
   await head(p,title).waitFor();
   await p.getByText(/MP4 files only.*Tested profile/).waitFor();
   const datasetId = Number(p.url().split('/').pop());
@@ -494,9 +549,10 @@ async function datasetLifecycle(s, p, fixture) {
   }, {times:1});
   await p.getByRole('button',{name:'Run search'}).click();
   await p.getByText('Search launch could not be confirmed',{exact:true}).waitFor();
-  const created = p.waitForResponse(r => r.url().endsWith(base+'/searches') && r.request().method()==='POST');
-  await p.getByRole('button',{name:'Retry starting search'}).click();
-  const replay = await created;
+  const [replay] = await Promise.all([
+    p.waitForResponse(r => r.url().endsWith(base+'/searches') && r.request().method()==='POST'),
+    p.getByRole('button',{name:'Retry starting search'}).click(),
+  ]);
   assert.ok(keys[0]);
   assert.equal(replay.request().headers()['idempotency-key'],keys[0]);
   const history = await s.json('get',base+'/searches',200,{headers:admin});
@@ -526,9 +582,11 @@ async function datasetLifecycle(s, p, fixture) {
   await dbEdit(s, "UPDATE processing_jobs SET status='failed', error_message='Synthetic worker failure' WHERE id=? AND status='canceled'",String(failed));
   await p.reload();
   await p.getByText('1 canceled · 1 failed · Synthetic worker failure',{exact:true}).waitFor();
-  const retried = p.waitForResponse(r => r.url().endsWith('/retry'));
-  await p.getByRole('button',{name:'Retry failed videos'}).click();
-  const updated = await (await retried).json();
+  const [retried] = await Promise.all([
+    p.waitForResponse(r => r.url().endsWith('/retry')),
+    p.getByRole('button',{name:'Retry failed videos'}).click(),
+  ]);
+  const updated = await retried.json();
   assert.equal(updated.queued_videos,1);
   assert.notEqual(updated.videos[0].job_id,failed);
   assert.equal(updated.videos[1].job_id,result.videos[1].job_id);
@@ -588,8 +646,12 @@ async function datasetLifecycle(s, p, fixture) {
   await p.goto(s.base + '/#/workspace' + base);
   await p.getByRole('link',{name:/Two videos/}).waitFor();
   await p.getByRole('button',{name:'Delete second.mp4'}).click();
-  await p.getByRole('button',{name:'Delete video',exact:true}).click();
+  // Escape, a click outside or Cancel during the DELETE must not look like a canceled deletion.
+  const deleted = await holdDialogRequest(p, 'DELETE', '/videos/', 'Delete video');
+  await deleted();
   await p.getByText('second.mp4',{exact:true}).waitFor({state:'detached'});
+  // The deleted row took its Delete button: focus goes to the Videos heading, not to the page.
+  assert.equal(await p.evaluate(() => document.activeElement?.id), 'videos-heading');
   assert.equal((await s.json('get',base+'/videos',200,{headers:admin})).length,1);
   await p.goto(s.base + '/#/workspace/datasets/' + fixture.id);
   await p.getByRole('alert').waitFor();
@@ -652,7 +714,8 @@ async function annotatorAccess(s,p,fixture) {
         return;
       }
       const datasetUi = () => require('./dataset-ui.cjs').runDatasetUi({server:s, context:use => context(s,use),
-        freshFixture:() => makeFixtures(s), open, login, uiLogin, auth, head, run, python, password:secret, emailA, emailB});
+        freshFixture:() => makeFixtures(s), open, login, uiLogin, auth, head, run, python, password:secret, emailA, emailB,
+        holdDialogRequest});
       if (process.argv.includes('--dataset-ui')) return datasetUi();
       if (process.argv.includes('--beta')) {
         const { runBeta } = require('./beta.cjs');

@@ -64,6 +64,9 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
   const session = useSession();
   const data = useApiData((signal) => loadDataset(datasetId, signal), [datasetId]);
   const fileInput = useRef<HTMLInputElement>(null);
+  const videosHeading = useRef<HTMLHeadingElement>(null);
+  // The deleted video's row goes with its Delete button, so focus then goes to the Videos heading.
+  const videoGone = useRef(false);
   const [dragging, setDragging] = useState(false);
   const [upload, setUpload] = useState<UploadState | null>(null);
   const [actionError, setActionError] = useState<ApiError | null>(null);
@@ -114,6 +117,7 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
     setActionError(null);
     try {
       await api.deleteVideo(video.id);
+      videoGone.current = true;
       setToast(`${video.original_filename} deleted.`);
     } catch (failure) {
       setActionError(toApiError(failure));
@@ -188,7 +192,7 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
       <div className="two-col">
         <section className="stack" aria-labelledby="videos-heading">
           <div className="section-title">
-            <h3 id="videos-heading">Videos</h3>
+            <h3 id="videos-heading" ref={videosHeading} tabIndex={-1}>Videos</h3>
             <span className="muted tabular">{videos.length}</span>
           </div>
 
@@ -282,7 +286,10 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
                           <button
                             type="button"
                             className="btn btn-ghost btn-sm btn-icon"
-                            onClick={() => setDeletingVideo(video)}
+                            onClick={() => {
+                              videoGone.current = false;
+                              setDeletingVideo(video);
+                            }}
                             aria-label={`Delete ${video.original_filename}`}
                             title="Delete video"
                           >
@@ -334,9 +341,11 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
         <Dialog
           title={`Delete ${deletingVideo.original_filename}?`}
           onClose={() => setDeletingVideo(null)}
+          returnFocus={() => (videoGone.current ? videosHeading.current : null)}
+          busy={deleteBusy}
           actions={
             <>
-              <button type="button" className="btn btn-ghost" onClick={() => setDeletingVideo(null)}>
+              <button type="button" className="btn btn-ghost" disabled={deleteBusy} onClick={() => setDeletingVideo(null)}>
                 Cancel
               </button>
               <button

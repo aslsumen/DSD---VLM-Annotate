@@ -33,8 +33,10 @@ export const API_BASE = "/api/v1";
 // Holds the session token returned by POST /auth/login (or a deployment-wide
 // VLM_API_TOKEN in older setups). Sent as `Authorization: Bearer <token>`.
 export const TOKEN_STORAGE_KEY = "vlm-annotate.api-token";
-/** Largest `limit` accepted by `GET /searches/{id}/candidates`, which has no offset. */
+/** Largest `limit` accepted by `GET /searches/{id}/candidates`; larger searches are read with `offset`. */
 export const CANDIDATE_PAGE_LIMIT = 1000;
+/** Full reads of a candidate list that keeps changing before the client reports it. */
+export const CANDIDATE_READ_ATTEMPTS = 3;
 
 export class ApiError extends Error {
   readonly status: number;
@@ -312,6 +314,10 @@ export function candidateClipUrl(candidateId: number): string {
   return `${API_BASE}/candidates/${candidateId}/clip`;
 }
 
+export function candidateThumbnailUrl(candidateId: number): string {
+  return `${API_BASE}/candidates/${candidateId}/thumbnail`;
+}
+
 // --------------------------------------------------------------------------- //
 // Endpoints
 // --------------------------------------------------------------------------- //
@@ -358,36 +364,65 @@ export const api = {
     request<SearchDetail>(`/datasets/${datasetId}/searches/${id}/${operation}`, { method: "POST" }),
 
   /**
-   * Candidates of a search. The route returns at most 1,000 rows and has no
-   * offset, so a full page is completed with one request per review status. That
-   * reaches up to 1,000 unreviewed, accepted and rejected candidates each, and
-   * reviewing brings the next unreviewed ones within reach. When one of those
-   * requests fails on the server or network side, the rows already read are
-   * returned with the failure in `partialError`.
+   * Every candidate of a search, read in pages of 1,000 with `offset`. The server
+   * orders rows by (video, start, rank, id). A row inserted before the offset while
+   * the pages are read shifts the later ones, so a row seen twice means the list
+   * changed and one row may be missing: the read still goes to the last page, then
+   * starts over, a few times at most, then reports `CANDIDATES_CHANGED` with the rows
+   * of every read. When a page after the very first one fails on
+   * the server or network side, including the first page of a new read, the rows
+   * already read are kept and the failure is returned in `partialError`. `changed` says
+   * the search's `candidates_total` is out of date: it is true when the list changed
+   * during every read, or when a failure ended the loading after a change was seen.
+   * A later complete read that sees no change clears it, since that read stands alone.
    */
   async searchCandidates(
     id: number,
     signal?: AbortSignal,
-  ): Promise<{ candidates: Candidate[]; partialError: ApiError | null }> {
-    const page = (filter: string) =>
-      request<Candidate[]>(`/searches/${id}/candidates?limit=${CANDIDATE_PAGE_LIMIT}${filter}`, { signal });
-    const first = await page("");
-    if (first.length < CANDIDATE_PAGE_LIMIT) return { candidates: first, partialError: null };
-    let partialError: ApiError | null = null;
-    const rest = await Promise.all(
-      ["&review_state=unreviewed", "&verdict=true_positive", "&verdict=false_positive"].map((filter) =>
-        page(filter).catch((failure: unknown) => {
-          // Cancellation and access errors (401, 403, 404) still fail the whole load.
-          if (!(failure instanceof ApiError) || (failure.status !== 0 && failure.status < 500)) throw failure;
-          partialError = failure;
-          return [];
-        })),
-    );
-    const byId = new Map([first, ...rest].flat().map((candidate) => [candidate.id, candidate]));
-    const candidates = [...byId.values()].sort(
-      (a, b) => a.video_id - b.video_id || a.start_seconds - b.start_seconds || a.rank - b.rank,
-    );
-    return { candidates, partialError: partialError as ApiError | null };
+  ): Promise<{ candidates: Candidate[]; partialError: ApiError | null; changed: boolean }> {
+    // Rows from the reads that were interrupted by a change, kept in case a later read fails.
+    const earlier = new Map<number, Candidate>();
+    let read = new Map<number, Candidate>();
+    const kept = () => serverOrder([...new Map([...earlier, ...read]).values()]);
+    for (let attempt = 0; attempt < CANDIDATE_READ_ATTEMPTS; attempt += 1) {
+      for (const [key, candidate] of read) earlier.set(key, candidate);
+      read = new Map();
+      let changed = false;
+      // A shift only repeats rows, so the read continues to the end and loses none of the later pages.
+      for (let offset = 0; ; offset += CANDIDATE_PAGE_LIMIT) {
+        let page: Candidate[];
+        try {
+          page = await request<Candidate[]>(
+            `/searches/${id}/candidates?limit=${CANDIDATE_PAGE_LIMIT}&offset=${offset}`,
+            { signal },
+          );
+        } catch (failure) {
+          // Nothing read yet, cancellation and access errors (401, 403, 404) fail the whole load.
+          const nothingRead = attempt === 0 && offset === 0;
+          if (nothingRead || !(failure instanceof ApiError) || (failure.status !== 0 && failure.status < 500)) {
+            throw failure;
+          }
+          // A failed new read, or a shift already seen in this one, still means the list changed.
+          return { candidates: kept(), partialError: failure, changed: changed || attempt > 0 };
+        }
+        for (const candidate of page) {
+          if (read.has(candidate.id)) changed = true;
+          read.set(candidate.id, candidate);
+        }
+        if (page.length < CANDIDATE_PAGE_LIMIT) break;
+      }
+      // A read that saw no change stands alone: rows from earlier reads may have been deleted since.
+      if (!changed) return { candidates: [...read.values()], partialError: null, changed: false };
+    }
+    return {
+      candidates: kept(),
+      partialError: new ApiError(
+        0,
+        "CANDIDATES_CHANGED",
+        "The search added candidates while the list was loading, so some may be missing.",
+      ),
+      changed: true,
+    };
   },
 
   listMembers: (datasetId: number, signal?: AbortSignal) =>
@@ -395,6 +430,9 @@ export const api = {
 
   addMember: (datasetId: number, email: string) =>
     request<DatasetMember>(`/datasets/${datasetId}/members`, { method: "POST", body: { email } }),
+
+  removeMember: (datasetId: number, userId: number) =>
+    request<void>(`/datasets/${datasetId}/members/${userId}`, { method: "DELETE" }),
 
   listVideos: (datasetId: number, signal?: AbortSignal) =>
     request<Video[]>(`/datasets/${datasetId}/videos`, { signal }),
@@ -567,7 +605,7 @@ export async function fetchMedia(path: string, localSignal: AbortSignal): Promis
   const url = URL.canParse(path, origin) ? new URL(path, origin) : null;
   if (!url || !["http:", "https:"].includes(url.protocol) || url.origin !== origin ||
       url.username || url.password || !url.pathname.startsWith(API_BASE + "/") ||
-      !/^\/(?:videos\/\d+\/stream|candidates\/\d+\/clip|exports\/\d+\/download)$/.test(url.pathname.slice(API_BASE.length))) {
+      !/^\/(?:videos\/\d+\/stream|candidates\/\d+\/(?:clip|thumbnail)|exports\/\d+\/download)$/.test(url.pathname.slice(API_BASE.length))) {
     throw new ApiError(0, "INVALID_MEDIA_URL", "The requested media address is invalid.");
   }
   const { token, signal } = workspaceRequest(localSignal);
@@ -597,6 +635,12 @@ export async function downloadExport(exportId: number, filename: string): Promis
   anchor.click();
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+/** The candidate listing order: (video, start, rank, id). */
+function serverOrder(candidates: Candidate[]): Candidate[] {
+  return candidates.sort((a, b) =>
+    a.video_id - b.video_id || a.start_seconds - b.start_seconds || a.rank - b.rank || a.id - b.id);
 }
 
 export function isApiError(value: unknown): value is ApiError {

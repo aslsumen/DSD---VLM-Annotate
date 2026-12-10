@@ -1,0 +1,151 @@
+Member removal, server thumbnails and offset paging — 9 December 2026
+Branch feat/beta-members-thumbnails-paging on main 520cbb1 (uncommitted at the time of the run).
+macOS arm64, Node 26.11.1, npm 11.20.0, Vitest 4.1.12, Playwright 1.62.1, mock model, temporary SQLite.
+
+== npm test
+ Test Files  12 passed (12)
+      Tests  192 passed (192)
+
+== npm run build
+✓ built in 430ms
+
+== ENGINE=webkit node qa/integration.cjs (integration + dataset UI, last of three passing reruns)
+BROWSER webkit 26.5 darwin arm64
+PASS reauthentication, pending save, SQLite and OpenLABEL
+PASS draft recovered after 503; cross-tab logout and account replacement discarded prior drafts
+PASS pending upload canceled on heartbeat 503
+PASS dataset administrator membership, two uploads, native search history, cancel/retry, protected source/clip and deletion
+PASS unedited Accept and Reject at video end
+PASS annotator can review assigned candidates and cannot manage or export
+PASS administrator adds, invites, assigns after acceptance and removes members
+PASS dataset administrator adds and removes Annotators only, and never lists accounts
+PASS annotator sees no member controls
+PASS protected candidate thumbnails render once per candidate
+PASS Refresh replaces a decision saved earlier with the server state
+PASS thumbnail fallback for a missing, corrupt or non-image reply; failed clips still get a picture
+PASS every candidate of a queue larger than one API page is listed
+PASS a failing later page keeps the first one and is reported
+
+Other runs, exit code and PASS count:
+- chromium qa/integration.cjs --dataset-ui: exit 0, 8 PASS
+- webkit qa/integration.cjs --dataset-ui: exit 0, 8 PASS
+- chromium qa/integration.cjs: exit 0, 14 PASS
+- chromium / webkit qa/integration.cjs --review-ux: exit 0, 5 PASS each
+- chromium / webkit qa/session-recovery.mjs: exit 0, 4 PASS each
+- webkit qa/integration.cjs: first run exit 1 after 10 PASS (Playwright TimeoutError; the log was overwritten), then three reruns exit 0 with 14 PASS
+
+Not run: --beta suite, scale fixture, Firefox, physical devices, backend suite (no backend change).
+
+== Review fixes (same day): pages that overlap, Administrator removal, reviewer lookup
+npm test: 12 files, 197 tests passed. npm run build: passed.
+The two new candidatePages tests (row added between pages; list that keeps changing) fail on the paging code of
+commit 6c8c9b5 and pass on the fix.
+- chromium qa/integration.cjs --dataset-ui: exit 0, 9 PASS (adds "a candidate added between two pages is listed")
+- webkit qa/integration.cjs --dataset-ui: exit 0, 9 PASS
+- chromium qa/integration.cjs: exit 0, 15 PASS
+- chromium / webkit qa/integration.cjs --review-ux: exit 0, 5 PASS each
+- chromium / webkit qa/session-recovery.mjs: exit 0, 4 PASS each
+Not rerun after the fixes: full webkit qa/integration.cjs (its dataset UI part ran above).
+
+== Second review (same day): failing reread, unknown total on the search page
+npm test: 12 files, 204 tests passed. npm run build: passed.
+The four new reread tests (503, 500, network failure on the first page of a new read; list that keeps changing keeps
+every row) fail on commit e22d746 and pass on the fix.
+- chromium qa/integration.cjs --dataset-ui: exit 0, 11 PASS (adds "a new read that fails keeps the candidates already
+  read" and "a list that keeps changing gives the known count and offers Retry")
+- webkit qa/integration.cjs --dataset-ui: exit 0, 11 PASS
+- chromium qa/integration.cjs: exit 0, 17 PASS
+Not rerun in this round: review UX and session recovery (ReviewPage unchanged), full webkit qa/integration.cjs.
+
+== Third review (same day): every read reaches the last page; loaded count only when the list changed
+npm test: 12 files, 206 tests passed. npm run build: passed.
+The new test "reads every page of a large list that changes during every read" (3,005 rows, a row added before every
+read) fails on the paging code of commit 11e8be2 and passes on the fix.
+- chromium qa/integration.cjs --dataset-ui: exit 0, 11 PASS
+- webkit qa/integration.cjs --dataset-ui: exit 0, 11 PASS
+Not rerun in this round: full qa/integration.cjs, review UX and session recovery.
+
+== Fourth review (same day): "loaded" in the title and Done step; change kept when a page then fails
+npm test: 12 files, 207 tests passed. npm run build: passed.
+Eight paging tests that check the new `changed` flag fail on the paging code of commit bcb4c61 and pass on the fix,
+among them "reports the change when a later page fails after a shift in the same read" (3,005 rows, shift before
+offset 1000, 503 at offset 2000: 1,999 rows kept, changed = true).
+- chromium qa/integration.cjs --dataset-ui: exit 0, 11 PASS (the changing-list check now also asserts the title
+  "N candidates loaded from 1 video" and the Done step; the failing-reread check asserts no "Showing X of Y")
+- webkit qa/integration.cjs --dataset-ui: exit 0, 11 PASS
+- chromium qa/integration.cjs: exit 0, 17 PASS
+Not rerun in this round: full webkit qa/integration.cjs, review UX and session recovery.
+
+== Fifth review (same day): member action labels, `changed` wording, WebKit intermittence
+npm test: 12 files, 207 tests passed. npm run build: passed.
+- chromium / webkit qa/integration.cjs --dataset-ui: exit 0, 11 PASS each. The administrator check now holds the
+  DELETE of a removal and asserts "Removing…" in the dialog and "Add member" (disabled) on the form; with the
+  previous MembersPanel it fails in chromium ("Adding…" !== "Add member").
+- webkit qa/integration.cjs (full), branch with these changes: 7 runs, 6 exit 0 with 17 PASS, 1 exit 1 after 10 PASS:
+  "page.waitForResponse: Timeout 6500ms exceeded" at qa/dataset-ui.cjs:245 (accept in the Refresh check, no PUT
+  response). Four of the seven ran with QA_TRACE set; all four passed, so no trace was kept.
+- webkit qa/integration.cjs (full), main 520cbb1 in a separate worktree: 3 runs, exit 0, 14 PASS each.
+Cause of the WebKit intermittence not established.
+
+== Sixth review (2026-12-10): traces kept for click-then-response timeouts; meaningful lock assertion
+npm test: 12 files, 207 tests passed. npm run build: passed.
+- Mutation, chromium --dataset-ui: Add member without `busy !== null` -> exit 1 at
+  "assert.ok(await submit.isDisabled())".
+- Mutation, chromium --dataset-ui with QA_TRACE: Accept always disabled -> exit 1 (TimeoutError) and one
+  failure-*.zip trace written (about 8 MB).
+- chromium / webkit qa/integration.cjs --dataset-ui, code restored: exit 0, 11 PASS each.
+Not rerun in this round: full qa/integration.cjs in either engine.
+
+== PR #90 review (2026-12-10): dialog focus, thumbnail canceled during conversion
+npm test: 13 files, 214 tests passed. tsc -b and npm run build: passed.
+- New thumbnails test "does not cache a picture that arrives after its read was canceled" fails on the previous store.
+- First version of the focus trap let the browser move focus between two dialog controls: webkit --dataset-ui
+  failed (Tab from Cancel went to a page input, since WebKit skips buttons on Tab). Fixed by moving focus on every Tab.
+- Mutation, chromium --dataset-ui with the previous Dialog: exit 1, Shift+Tab focus "outside: Remove".
+- chromium / webkit qa/integration.cjs --dataset-ui: exit 0, 11 PASS each
+- chromium qa/integration.cjs (full): exit 0, 17 PASS
+- chromium / webkit qa/integration.cjs --review-ux: exit 0, 5 PASS each
+- chromium / webkit qa/session-recovery.mjs: exit 0, 4 PASS each
+Not rerun in this round: full webkit qa/integration.cjs.
+
+== PR #90, second review (2026-12-10): focus while a removal runs and after it; click and network awaited together
+npm test: 13 files, 214 tests passed. tsc -b and npm run build: passed.
+Mutations, qa/integration.cjs --dataset-ui:
+- Dialog without the MutationObserver: chromium exit 1, focus "outside: BODY" instead of "dialog" right after Enter
+  on Remove member; webkit exit 1, focus on the disabled "Removing…" button.
+- MembersPanel without returnFocus: chromium and webkit exit 1, focus lost instead of "#member-email".
+- Full webkit run with the new video-deletion assertion and the previous DatasetPage build: exit 1, focus on
+  "main" instead of "videos-heading" (as the review saw for members).
+With every fix:
+- chromium qa/integration.cjs (standard suite, includes dataset UI; the Beta checks need --beta): exit 0, 17 PASS
+- webkit qa/integration.cjs (full): exit 0, 17 PASS
+- chromium / webkit qa/integration.cjs --review-ux: exit 0, 5 PASS each
+- chromium / webkit qa/session-recovery.mjs: exit 0, 4 PASS each
+
+== PR #90, third review (2026-12-10): dialogs stay open while their request runs; Beta scale stream abort
+npm test: 13 files, 214 tests passed. tsc -b and npm run build: passed.
+Mutations, chromium:
+- Dialog without the busy guard (Escape and backdrop close again): --review-ux exit 1 and --dataset-ui exit 1,
+  "the dialog stays open while its request runs".
+- DatasetPage as in ab5c967: --review-ux exit 1 at the video deletion (Cancel never disabled), with QA_TRACE set:
+  one failure-*.zip written.
+- A first run of that mutation found that a backdrop click moved focus to BODY in the new dataset dialog while
+  busy; fixed with preventDefault on the backdrop's mousedown.
+With every fix, each engine:
+- qa/integration.cjs (standard suite; includes dataset UI, not the Beta checks): exit 0, 17 PASS
+- qa/integration.cjs --review-ux: exit 0, 5 PASS
+- qa/session-recovery.mjs: exit 0, 4 PASS
+- qa/integration.cjs --beta: exit 0, 4 PASS
+- qa/integration.cjs --beta --scale: exit 0, 5 PASS; "Scale review 94 candidates / 20 videos; object URLs 6
+  created / 6 revoked; peak live blob bytes 721617056 end 0"
+
+== Branch review before re-requesting review (2026-12-10): one request per dialog; removed videoReviewer
+npm test: 13 files, 214 tests passed. tsc -b and npm run build: passed.
+Mutation, chromium, create() and send() without the busy guard: --review-ux exit 1 (new dataset) and
+--dataset-ui exit 1 (invitation), "the dialog sends its request once: 2 !== 1".
+With the guards, each engine:
+- qa/integration.cjs (standard suite, includes dataset UI): exit 0, 17 PASS
+- qa/integration.cjs --review-ux: exit 0, 5 PASS
+- qa/session-recovery.mjs: exit 0, 4 PASS
+- qa/integration.cjs --beta: exit 0, 4 PASS
+Not rerun in this round: --beta --scale (beta.cjs and the review screen unchanged since its last pass).
