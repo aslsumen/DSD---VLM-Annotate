@@ -41,9 +41,9 @@ Consequences, all confirmed:
   legacy path is retired.
 
 The export is already "latest saved decision": `_run_export_job` reads the current annotation row, uses
-the corrected interval as `final` when present, and carries `reviewer` and `reviewed_at`
-(`app/services/pipeline.py:709-773`). A candidate with no row is `unreviewed` and is skipped unless
-`include_unreviewed=true`.
+the corrected interval as `final` when present, and currently carries `reviewer` and `reviewed_at`
+(`app/services/pipeline.py:709-773`). The confirmed export contract below excludes the annotator's
+name. A candidate with no row is `unreviewed` and is skipped unless `include_unreviewed=true`.
 
 ---
 
@@ -201,12 +201,13 @@ All errors use the existing envelope: `{"code", "message", "details"}`.
 
 ## 7. Export semantics
 
-Already true today; stated here so it is contractual rather than accidental:
+The following rules define the confirmed export contract:
 
 - The export contains the **latest saved decision only**. There is no review history in the archive.
 - `final.start_seconds` / `final.end_seconds` are the corrected bounds when the annotator set them,
   otherwise the model proposal. `proposal` and `corrected` are both kept, so the original is never lost.
-- `reviewed_at` is the row's `updated_at`. Whether the export must include the reviewer's full name remains an open question (§9).
+- `reviewed_at` is the row's `updated_at`.
+- The export must **not include the annotator's name** (the reviewer's full name/display name).
 - A cleared decision exports as `unreviewed`, and is excluded unless the export was requested with
   `include_unreviewed=true`. **A cleared decision is never exported as a rejection.**
 - The export is a snapshot taken when the job runs. Editing a decision afterwards does not modify an
@@ -251,8 +252,9 @@ review different candidates from one video, and each saved decision belongs to i
 may edit or clear their decision; an Administrator or Dataset Administrator may override within
 their authority. Permissions apply per candidate, not to the video as a whole.
 
-**Open question — export reviewer name.** Should exports include the reviewer's full name? This is
-separate from D5, which confirms the identity used for ownership and the name displayed in the review UI.
+**Export reviewer name — confirmed by Judith, Product Owner, 10 Dec 2026:** the annotator's name
+must not be included in exports. D5's full-name requirement applies to display in the review UI;
+ownership continues to use the authenticated user's ID.
 
 ---
 
