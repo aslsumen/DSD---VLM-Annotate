@@ -28,6 +28,9 @@ class Settings(BaseSettings):
 
     app_name: str = "VLM Annotate"
     environment: str = "development"
+    # Explicit opt-in: log password reset tokens to the server log.
+    # Local development only; never enable on a real deployment.
+    auth_dev_log_reset_tokens: bool = False
     api_version: str = "v1"
 
     # --- persistence -------------------------------------------------

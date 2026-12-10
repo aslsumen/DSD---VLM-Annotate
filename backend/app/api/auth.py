@@ -61,12 +61,23 @@ def _is_email(email: str) -> bool:
     )
 
 
-
 def normalise_email(value: str) -> str:
     email = value.strip().lower()
     if len(email) > 320 or not _is_email(email):
         raise ApiError(422, "INVALID_EMAIL", "a valid email address is required")
     return email
+
+
+def _enforce_password_policy(password: str, settings: Settings) -> None:
+    """Single password policy shared by bootstrap, invitations and resets."""
+    if len(password) < settings.password_min_length:
+        raise ApiError(
+            422,
+            "PASSWORD_TOO_SHORT",
+            f"password must be at least {settings.password_min_length} characters",
+        )
+    if len(password) > 200:
+        raise ApiError(422, "PASSWORD_TOO_LONG", "password must be at most 200 characters")
 
 
 def create_user(
@@ -80,12 +91,7 @@ def create_user(
 ) -> User:
     """Validate and add a new user (not committed); shared by HTTP bootstrap and the CLI."""
     email = normalise_email(email)
-    if len(password) < settings.password_min_length:
-        raise ApiError(
-            422,
-            "PASSWORD_TOO_SHORT",
-            f"password must be at least {settings.password_min_length} characters",
-        )
+    _enforce_password_policy(password, settings)
     if session.scalar(select(User).where(User.email == email)) is not None:
         raise ApiError(409, "EMAIL_ALREADY_EXISTS", "an account with this email already exists")
     user = User(
@@ -216,9 +222,8 @@ def refresh_session(
     """Rotate a session: revoke the presented token, issue a fresh one.
 
     Works while the session is valid and for a short grace period after
-    expiry.  The presented token stops working immediately (rotation), so a
-    stolen token can only be used once before the real user's next refresh
-    kills it.  Beyond the grace period, a fresh sign-in is required.
+    expiry. The presented token stops working immediately (rotation); beyond
+    the grace period, a fresh sign-in is required.
     """
     token = _bearer_token(request)
     if not token:
@@ -242,8 +247,8 @@ def refresh_session(
         raise ApiError(401, "INVALID_SESSION", "the session token is invalid or revoked")
 
     # Atomic claim: exactly one concurrent refresh can win this UPDATE.
-    # The losing request sees rowcount 0 and is rejected (Emma's review:
-    # check-then-set left a race where a stolen token could be redeemed twice).
+    # The losing request sees rowcount 0 and is rejected; check-then-set
+    # would leave a race where a stolen token could be redeemed twice.
     claimed = session.execute(
         update(UserSession)
         .where(UserSession.token_hash == record.token_hash)
@@ -279,12 +284,7 @@ def accept_invitation(
     if invitation.expires_at <= now:
         raise ApiError(400, "INVITATION_EXPIRED", "this invitation has expired")
 
-    if len(payload.password) < settings.password_min_length:
-        raise ApiError(
-            422,
-            "PASSWORD_TOO_SHORT",
-            f"password must be at least {settings.password_min_length} characters",
-        )
+    _enforce_password_policy(payload.password, settings)
     existing = session.scalar(select(User).where(User.email == invitation.email))
     if existing is not None:
         raise ApiError(409, "EMAIL_ALREADY_EXISTS", "an account with this email already exists")
@@ -399,16 +399,17 @@ def request_password_reset(
             )
         )
         session.commit()
-        if settings.environment != "production":
-                        # Dev/test delivery: no email service exists yet, so the token goes
-            # to the server log. Never logged in production (Emma's review).
+        if settings.auth_dev_log_reset_tokens:
+            # Local-dev delivery: no email service exists, so the token goes to
+            # the server log. Off by default; enable only on throwaway dev installs.
             logger.info("DEV password reset token for %s: %s", user.email, token)
         else:
-            logger.info("Password reset requested for %s (delivery pending email service)", user.email)
+            logger.info("Password reset requested (delivery pending email service)")
     return PASSWORD_RESET_RESPONSE
 
+
 @public_router.post("/password-reset/confirm")
-def confirm_password_reset(payload: PasswordResetConfirm, session: Session = Depends(get_db)) -> dict:
+def confirm_password_reset(payload: PasswordResetConfirm, request: Request, session: Session = Depends(get_db)) -> dict:
     """Redeem a reset token: set the new password, burn the token, revoke all sessions."""
     record = session.scalar(
         select(PasswordResetToken).where(PasswordResetToken.token_hash == hash_token(payload.token))
@@ -419,18 +420,22 @@ def confirm_password_reset(payload: PasswordResetConfirm, session: Session = Dep
     user = session.get(User, record.user_id)
     if user is None or not user.is_active:
         raise ApiError(400, "INVALID_RESET_TOKEN", "the reset token is invalid, already used, or expired")
+    settings = request.app.state.settings
+    _enforce_password_policy(payload.new_password, settings)
     user.password_hash = hash_password(payload.new_password)
     user.failed_login_count = 0
     user.locked_until = None
-    # Atomic claim: burn the token in one conditional UPDATE so two
-    # concurrent confirms cannot both redeem it (same race as refresh).
+    # Atomic claim: burn EVERY open reset token for this user in one
+    # conditional UPDATE. Two concurrent confirms cannot both succeed (the
+    # second sees rowcount 0), and other outstanding links die with the
+    # password change.
     claimed = session.execute(
         update(PasswordResetToken)
-        .where(PasswordResetToken.token_hash == record.token_hash)
+        .where(PasswordResetToken.user_id == record.user_id)
         .where(PasswordResetToken.used_at.is_(None))
         .values(used_at=now)
     ).rowcount
-    if claimed != 1:
+    if claimed < 1:
         session.rollback()
         raise ApiError(400, "INVALID_RESET_TOKEN", "the reset token is invalid, already used, or expired")
     for user_session in session.scalars(
@@ -439,4 +444,3 @@ def confirm_password_reset(payload: PasswordResetConfirm, session: Session = Dep
         user_session.revoked_at = now
     session.commit()
     return {"detail": "password updated; sign in with your new password"}
-
