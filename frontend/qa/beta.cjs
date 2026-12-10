@@ -46,11 +46,11 @@ async function concurrentReview({server,fixture,admin,annotator,secondAdminSessi
   const path = '/candidates/'+candidate.id;
   const url = server.base+server.api(path+'/annotation');
   const save = (actor, note, tag) => fetch(url, {
-    method:'PUT', headers:{...headers(actor),'content-type':'application/json', ...(tag ? {'If-Match':tag} : {})},
+    method:'PUT', headers:{...headers(actor),'content-type':'application/json', ...(tag ? {'If-Match':tag} : {'If-None-Match':'*'})},
     body:JSON.stringify({verdict:'true_positive',note}),
   });
   const read = () => server.json('get',path,200,{headers:headers(admin)});
-  // Both clients saw absence. A privileged client's delayed first save can become an override.
+  // Both clients observed absence before either created the annotation.
   for (const actor of [annotator,admin]) {
     const seen = await server.call('get',path,200,{headers:headers(actor)});
     assert.equal((await seen.json()).annotation,null);
@@ -58,14 +58,15 @@ async function concurrentReview({server,fixture,admin,annotator,secondAdminSessi
   }
   const first = await save(annotator,'first');
   assert.equal(first.status,200);
-  assert.equal((await save(admin,'delayed first save')).status,200);
-  assert.equal((await read()).annotation.note,'delayed first save');
-  console.log('KNOWN LIMITATION: delayed headerless create by an authorized actor overwrote first save');
+  assert.ok(first.headers.get('etag'));
+  const delayed = await save(admin,'delayed first save');
+  assert.equal(delayed.status,412);
+  assert.deepEqual((await delayed.json()).details.current,(await first.json()).annotation);
 
   // Use two sessions authorized throughout the race, including after either wins.
   const detail = await server.call('get',path,200,{headers:headers(admin)});
   const tag = detail.headers().etag;
-  assert.ok(tag);
+  assert.equal(tag,first.headers.get('etag'));
   const responses = await Promise.all([save(admin,'left',tag),save(secondAdminSession,'right',tag)]);
   assert.deepEqual(responses.map(r=>r.status).sort(),[200,412]);
   const winner = responses[0].ok ? 'left' : 'right';
@@ -77,20 +78,17 @@ async function concurrentReview({server,fixture,admin,annotator,secondAdminSessi
 
   const latest = responses.find(r=>r.ok).headers.get('etag');
   assert.equal((await fetch(url,{method:'DELETE',headers:{...headers(admin),'If-Match':latest}})).status,204);
-  const actors = [annotator,admin];
-  const competing = await Promise.all(actors.map((actor,i)=>save(actor,'create '+i)));
-  const stored = await read();
-  console.log('Concurrent headerless first-save observation',competing.map(r=>r.status),'persisted',stored.annotation.note);
-  assert.ok(competing.some(r=>r.ok));
-  for (const [i,r] of competing.entries()) {
-    if (r.ok) assert.equal(r.status,200);
-    else {
-      assert.ok([403,409].includes(r.status));
-      assert.equal((await r.json()).code,r.status===409 ? 'REVIEW_CONFLICT' : 'REVIEW_FORBIDDEN');
-      assert.notEqual(stored.annotation.note,'create '+i);
-    }
-  }
-  assert.ok(['create 0','create 1'].includes(stored.annotation.note));
+  const competing = await Promise.all([save(admin,'create 0'),save(secondAdminSession,'create 1')]);
+  assert.deepEqual(competing.map(r=>r.status).sort(),[200,412]);
+  const created = competing.find(r=>r.ok);
+  const winnerAnnotation = (await created.json()).annotation;
+  const rejected = await competing.find(r=>!r.ok).json();
+  assert.equal(rejected.code,'REVIEW_STALE_WRITE');
+  assert.deepEqual(rejected.details.current,winnerAnnotation);
+  const after = await server.call('get',path,200,{headers:headers(admin)});
+  assert.equal(after.headers().etag,created.headers.get('etag'));
+  const stored = await after.json();
+  assert.deepEqual(stored.annotation,winnerAnnotation);
   const obsolete = await save(admin,'stale after recreation',latest);
   assert.equal(obsolete.status,412);
   assert.equal((await read()).annotation.note,stored.annotation.note);
@@ -121,7 +119,7 @@ module.exports.runBeta = async function runBeta(env) {
   }
   await check('QA-004 filter and decision target', () => env.context((_,p) => hiddenDecision(env,p)));
   await check('QA-003 feedback immediately after editing', () => env.context((_,p) => immediateValidation(env,p)));
-  await check('REV-3 conditional edit race, stale clear and first-create limitation', async () => concurrentReview({...env,fixture:await env.freshFixture()}));
+  await check('REV-3 conditional edit race, stale clear and create-only race', async () => concurrentReview({...env,fixture:await env.freshFixture()}));
   await check('Legacy review bookmark identity', () => env.context((_,p) => oldBookmark(env,p)));
   if (process.argv.includes('--scale')) {
     await check('DS-4 / NFR-4 / NFR-7 scale, restart and media cleanup', () => scaleAndMedia(env));
