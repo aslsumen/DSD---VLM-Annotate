@@ -1,7 +1,7 @@
 # Requirements Definition — working repository copy
 
 **Project:** VLM Annotate · **Customer:** Visage Technologies (Gordan Kreković)
-**Version:** 1.3 (repository working copy) · **Date:** 2026-12-09 · **Status:** review rules (REV-3, REV-5) aligned with the implementation merged in PR #88; formal Product Owner sign-off pending
+**Version:** 1.3 (repository working copy) · **Date:** 2026-12-09 · **Status:** review rules (REV-3, REV-5) aligned with the implementation merged in PR #88; D1–D5 and revised REV-5 confirmed by the Product Owner on 10 Dec 2026 ([Judith’s formal confirmation](https://github.com/aslsumen/DSD---VLM-Annotate/pull/91#issuecomment-7571246477))
 **Supersedes:** this repository's v1.0 (2026-11-05). **Aligned with:** team's Requirements Definition v1.1
 (`docs/inputs/2026-11-12/VLM_Annotate_-_Requirements_Definition_v1.1.pdf`) **plus** the latest customer reply
 (CE-2).
@@ -227,7 +227,7 @@ invitation.
 | # | Open question | Affects | Owner | Status |
 |---|---|---|---|---|
 | 1 | May face-containing videos be sent to Gemini? Conditions? | NFR-8, DET-1 | Customer | **Open — ask 13 Nov** |
-| 2 | Must the export record the reviewer? One reviewer per candidate? | EXP-1, REV-3 | Customer | **Partly closed:** one owner per candidate decision (REV-5, team); latest decision only (CM3). The export currently records the reviewer's name; whether it is required is not confirmed |
+| 2 | Must the export record the reviewer? One reviewer per candidate? | EXP-1, REV-3 | Customer | **Partly closed:** Revised REV-5 confirms one owner per saved decision. Exports must omit reviewer display names (§7 of the review API contract). Current exports still include them. Whether to include reviewer email remains open |
 | 3 | Dataset = uploaded videos, labelled output, or both? Video in several datasets? | DS-1/2, EXP-1 | Customer | Open |
 | 4 | Confirm the JSON field list; MP4 clips in the export? | EXP-1 | Customer | Open — proposal due 17 Nov |
 | 5 | Include rejected candidates as negatives? | EXP-2 | Customer | Open |

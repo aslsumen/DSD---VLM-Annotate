@@ -1,7 +1,7 @@
 # Design Description — working repository copy
 
 **Project:** VLM Annotate · **Customer:** Visage Technologies
-**Version:** 1.5 (repository working copy) · **Date:** 2026-12-09 · **Status:** review design (§6.1) aligned with PR #88; formal Product Owner sign-off pending
+**Version:** 1.5 (repository working copy) · **Date:** 2026-12-09 · **Status:** review design (§6.1) aligned with PR #88; D1–D5 and revised REV-5 confirmed by the Product Owner on 10 Dec 2026 ([Judith’s formal confirmation](https://github.com/aslsumen/DSD---VLM-Annotate/pull/91#issuecomment-7571246477))
 **Aligned with:** team's Design Description v1.1 (`docs/inputs/2026-11-12/VLM_Annotate_Design_Description_v1.1.pdf`)
 and the latest customer reply (CE-2).
 
@@ -228,8 +228,9 @@ implementing. Sketch:
 }
 ```
 
-Open points for the customer: reject-as-negative block, whether clips must be included, whether reviewer
-identity is required (Q2), and whether `type` strings must match a controlled vocabulary.
+Open points for the customer: reject-as-negative block, whether clips must be included, whether to include the proposed
+`reviewer_email` field (Q2), and whether `type` strings must match a controlled vocabulary.
+Exports must omit reviewer display names. Current exports still include them.
 
 ## 10. API (target)
 

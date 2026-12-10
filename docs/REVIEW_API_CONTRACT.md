@@ -13,9 +13,7 @@ recorded**, **what happens when two people write at once**, and **what the expor
 decision that changed after it was first saved.
 
 This document fixes those four things in one place so the backend and the review UI can be built
-against the same rules. It describes the API as it is today, then the proposed behaviour. It is a
-proposal until the open decisions in §9 are answered by the Product Owner; the rows that depend on
-them are marked **[Dn]**.
+against the same rules. It describes the implementation and the agreed requirements. **[Dn]** refers to a confirmed decision in §9.
 
 ---
 
@@ -116,7 +114,7 @@ A signed-in user without membership always gets `404` (existence is not revealed
 
 Rationale for the annotator column: an annotator is the only person who can do the work, and the
 product is now reversible, so blocking them from correcting their own decision would be worse than the
-risk. The two override columns are the Product Owner's call — see **[D2]** and **[D4]**.
+risk. The Product Owner confirmed the override rules in **[D2]** and **[D4]**.
 
 ---
 
@@ -230,8 +228,8 @@ The following rules define the confirmed export contract:
   becomes "unowned" (§4).
 - **Legacy project-owned candidates** keep their current open behaviour until the legacy path is
   retired; this contract does not widen or narrow it.
-- **No change** to the candidate listing filters, the read authorization, the export schema (Tariq,
-  #61) or the review UI layout (Gioele).
+- **No change** to the candidate listing filters, the read authorization or the review UI layout (Gioele).
+- Current exports include reviewer display names. Omitting them is an outstanding implementation change (§7). Whether to include reviewer email remains open.
 
 ---
 
@@ -245,7 +243,7 @@ The following rules define the confirmed export contract:
 | **D4 — Unowned decisions** | Only privileged roles (Administrator or Dataset Administrator) can modify decisions without a recorded owner. | Annotators cannot modify unowned/legacy decisions. |
 | **D5 — Reviewer identity** | Use the authenticated user's ID for ownership and full name for display. | `reviewer_user_id` determines ownership; the authenticated user's full name is the display value. |
 
-**Formal confirmation — Judith, Product Owner, 10 Dec 2026:** D1–D5 are confirmed as stated above.
+**Formal confirmation — Judith, Product Owner, 10 Dec 2026:** D1–D5 and revised REV-5 are confirmed. See [Judith’s formal confirmation](https://github.com/aslsumen/DSD---VLM-Annotate/pull/91#issuecomment-7571246477).
 
 **REV-5 approved.** The revised candidate-level ownership model is confirmed: multiple annotators may
 review different candidates from one video, and each saved decision belongs to its owner. An owner
@@ -279,7 +277,7 @@ in-process fixtures; no GPU and no network.
 
 ## 11. Sequence
 
-1. Publish this contract; collect D1–D5. *(this change)*
+1. Record the PO decisions. Completed on 10 Dec 2026 (§9).
 2. Backend: identity, `reviewer_user_id`, migration, annotator ownership, `403`/`409`. Phase 1.
 3. Gioele: review UI sends `If-Match`, handles `412`/`409`, keeps the local draft on a rejected save.
 4. Backend: `412` compare-and-swap, `ETag`, phase 3 (require the header).
