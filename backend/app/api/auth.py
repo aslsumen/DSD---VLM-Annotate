@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 import secrets
 from datetime import datetime, timedelta
 
@@ -39,12 +38,26 @@ from ..security import (
 public_router = APIRouter(prefix="/auth", tags=["auth"])
 router = APIRouter(prefix="/auth", tags=["auth"])
 
-_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+def _is_email(email: str) -> bool:
+    r"""Same acceptance as the former ^[^@\s]+@[^@\s]+\.[^@\s]+$, in linear time.
+
+    Review feedback (Emma): the regex replacement changed acceptance for
+    legacy addresses (a@b..c etc.), risking login lockout; this string-based
+    check keeps the old rules exactly and cannot backtrack.
+    """
+    local, at, domain = email.partition("@")
+    return (
+        bool(at and local)
+        and "@" not in domain
+        and not any(c.isspace() for c in email)
+        and "." in domain[1:-1]
+    )
 
 
 def normalise_email(value: str) -> str:
     email = value.strip().lower()
-    if len(email) > 320 or not _EMAIL_RE.fullmatch(email):
+    if len(email) > 320 or not _is_email(email):
         raise ApiError(422, "INVALID_EMAIL", "a valid email address is required")
     return email
 
