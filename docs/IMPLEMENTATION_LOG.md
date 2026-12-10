@@ -1291,3 +1291,195 @@ helper; `fetchMedia` in `frontend/src/lib/api.ts` allowlists media paths and wou
 is added; there is no members screen), rerunning a search for newly uploaded videos is still unimplemented (PB-52),
 the candidate lists carry no total count, and reviewer identity is still taken from the request body rather than the
 session.
+
+## 2026-12-09 — Member removal, server thumbnails and full candidate paging
+
+**Goal:** use the three routes added on 2026-12-08 (PR #81) in the dataset and review screens (USR-3, USR-4, QA-002,
+large queues).
+
+**Changed:** `frontend/src` (`api.searchCandidates`, `api.removeMember`, `candidateThumbnailUrl`, `fetchMedia`
+allowlist, `lib/thumbnails.ts`, `lib/members.ts`, `MembersPanel`, `CandidateThumbnail`, review and search page
+banners), `frontend/qa/dataset-ui.cjs`. No backend change.
+
+**Decisions:**
+- Candidates are read in pages of 1,000 with `offset` until a page is incomplete, as `listSearches` already does,
+  because the listing has no total. Rows are deduplicated by id in case the search adds one between two pages.
+  This replaces the per-status reads and **Load more**.
+- A failure of a later page on the server or network side keeps the rows already read (with **Retry**); the first
+  page, access errors and cancellation still fail the load, as before.
+- Thumbnails are kept as data URLs (no release needed) in the per-screen store; four reads at a time because each
+  one runs ffmpeg on the server. The frame comes from the source video, so the clip status no longer matters.
+- The **Remove** button follows the API rules: Administrators remove anyone; Dataset Administrators remove Annotators
+  only and never themselves. A member already removed elsewhere (`404 MEMBER_NOT_FOUND`) reloads the list with a note.
+
+**Open items / blockers:**
+- Password reset / session refresh: `feat/auth-refresh-reset` has no PR yet; the reset token is not delivered
+  outside the server log, which needs a product decision.
+- Pending invitations cannot be listed or revoked.
+
+**Results:** 192 frontend unit tests and the build pass. Chromium and WebKit: dataset UI (8), integration (14),
+review UX (5) and session recovery (4) pass; one WebKit integration run of four timed out and passed on the three
+reruns. [Evidence](evidence/beta-dataset-ui-20261209.txt)
+
+**Review fixes (same day):**
+- A candidate inserted before the offset between two pages was dropped silently (the shifted row was deduplicated and
+  the total, read first, still matched). A row seen twice now restarts the read, three times at most, then the
+  screens warn with **Retry**. The unit test that expected the old length now expects the new candidate.
+- Removing an Administrator member no longer claims to revoke access: Administrators open every dataset.
+- `videoReviewers` builds the video → first reviewer table once per list change; the review list looked it up by
+  rescanning the whole list for each row, which full paging made quadratic (about 85 ms per render for 10,000 rows,
+  measured in review).
+- Results: 197 unit tests and the build pass; dataset UI (9) in Chromium and WebKit, integration (15) in Chromium,
+  review UX (5) and session recovery (4) in both. The new paging tests fail on the previous code.
+
+**Second review (same day):**
+- A new read that failed on its first page emptied the review list: the rows of the interrupted read were dropped and
+  any failure at offset 0 was treated as the initial load failing. The rows of earlier reads are now kept and returned
+  with the failure (5xx, network); access errors and cancellation still fail the load. A read that completes stands
+  alone, since rows from earlier reads may have been deleted since.
+- When the list changed during every read, the search page showed "N of N candidates are loaded" next to "some may be
+  missing". It now gives the known count only.
+- Results: 204 unit tests and the build pass (the four new reread tests fail on `e22d746`); dataset UI (11) in Chromium
+  and WebKit, integration (17) in Chromium.
+
+**Third review (same day):**
+- A read stopped at the page where it saw a repeated row, so on a list of more than two pages that changed during
+  every read, the later pages were never loaded and the search page showed a stale total (for example "2001 of 3005").
+  Each read now goes to the last page, and when the list changed (`CANDIDATES_CHANGED`) both screens show only the
+  number loaded.
+- Results: 206 unit tests and the build pass (the new 3,005-row test fails on `11e8be2`); dataset UI (11) in Chromium
+  and WebKit.
+
+**Fourth review (same day):**
+- The search title and the Done step still read "3007 candidates in 1 video" when the list had changed. They now say
+  "3007 candidates loaded from 1 video" and "3007 candidates loaded" (`candidateCount` in `lib/search.ts`).
+- When a page failed (503) after a shift had been seen, only the 503 came back, so both screens showed "1999 of 3005"
+  from the stale total. `searchCandidates` now returns `changed` beside `partialError`, true when the list shifted
+  during every read or when a failure ended the loading after a shift (a later complete read without a shift clears
+  it); the screens use it instead of the error code, so they show the loaded count with the 503 and **Retry**.
+- Results: 207 unit tests and the build pass (eight paging tests that check `changed` fail on `bcb4c61`); dataset UI
+  (11) in Chromium and WebKit, integration (17) in Chromium.
+
+**Fifth review (same day):**
+- Adding and removing a member shared one `busy` flag, so during a removal the add button read "Adding…" behind the
+  dialog. The flag now names the running operation: both forms stay locked, and only the dialog says "Removing…".
+  A browser check holds the DELETE request and reads both buttons; it fails on the previous panel.
+- The README and the JSDoc described `changed` more broadly than the code: a later complete read without a shift
+  clears it. Both now say so.
+- Full WebKit integration is intermittent on this branch: the reviewer saw 1 pass in 3 (a reject that got no
+  "Candidate rejected." within 6.5 s, and an end field reading 2.264 right after 1.2 was typed); here 6 passes in 7
+  (one accept whose save got no response within 6.5 s, in the Refresh check). `main` passed 4 in 4 (3 here, 1 for the
+  reviewer). The failures are on the review screen, where the branch changes only the reviewer lookup and the
+  banner; thumbnails, now made by ffmpeg on the server four at a time, are the main runtime difference, but the
+  cause is not established. `QA_TRACE=<folder>` now keeps a Playwright trace of a failing check; four traced runs
+  all passed, so no trace has been captured yet.
+
+**Sixth review (same day):**
+- The Refresh check started `waitForResponse`, awaited the click, then the response. A response wait that timed out
+  during the click was an unhandled rejection, so Node exited before `QA_TRACE` wrote the archive. The click and
+  the response are now awaited together (accept and Refresh). The same pattern predates this branch in
+  `qa/integration.cjs`, `qa/beta.cjs` and `qa/session-recovery.mjs`; it is left as is there.
+- The removal check asserted a disabled Add member button while the e-mail field was empty, which disables it
+  anyway. It now types an address first, checks that the button is enabled, then disabled during the removal, and
+  enabled again after it.
+- Checked by mutation in Chromium: without `busy !== null` on Add member the removal check fails; with Accept
+  always disabled, the Refresh check fails and a trace archive is written.
+
+**PR #90 review (2026-12-10):**
+- Keyboard focus could leave the member-removal confirmation: Shift+Tab from Cancel reached the "Remove …" button
+  behind it. `Dialog` (shared by six dialogs) now moves focus itself on every Tab and Shift+Tab, wrapping at both
+  ends (`trappedFocus` in `lib/focus.ts`). It does so for every move, not only at the ends, because WebKit, like
+  Safari, skips buttons on Tab by default and left the dialog for a page field. While every control is disabled
+  (a removal in flight), focus stays on the dialog itself. `onClose` is read through a ref: the effect depended on
+  it, and a parent that passed a new function on each render sent focus to the page behind and back.
+- A thumbnail whose row was canceled while `toDataUrl` converted its bytes still entered the screen's cache. The
+  store now checks the signal after extraction, before caching.
+- The browser check of the removal now reads the focused element: Cancel first, Tab and Shift+Tab inside, and the
+  dialog itself while the removal runs. With the previous `Dialog` it fails in Chromium (focus on "Remove …").
+  The new thumbnail test fails on the previous store.
+- Results: 214 unit tests, type check and build pass; dataset UI (11) in Chromium and WebKit; full integration (17)
+  in Chromium; review UX (5) and session recovery (4) in both. The WebKit intermittence reported in the review
+  (2 passes in 3, a review note found empty after an authentication outage) is still open.
+
+**PR #90, second review (2026-12-10):**
+- Confirming a removal with Enter disabled both dialog buttons: Chromium then dropped focus to `BODY`, WebKit kept
+  it on the disabled button, and the dialog got it back only at the next Tab. A `MutationObserver` in `Dialog` now
+  moves focus to the dialog as soon as the focused control is disabled or removed. The previous check pressed Tab
+  before reading focus; it now reads focus first.
+- After a removal, `Dialog` gave focus back to the row's Remove button, which then left with the row (`BODY` in
+  Chromium, `main#main` in WebKit). `Dialog` takes an optional `returnFocus`; the members panel passes the e-mail
+  field after a removal (also when the member was already gone), and Cancel or Escape still return focus to the
+  opening button. The video deletion dialog had the same loss and now gives focus to the Videos heading.
+- The browser check drives the removal from the keyboard (Enter to open, Escape to cancel, Tab and Enter to
+  confirm) and reads focus at each step. Checked by mutation: without the observer it fails in Chromium (`BODY`)
+  and WebKit (`Removing…`); without `returnFocus` it fails in both. The integration lifecycle check reads the focus
+  after a video is deleted.
+- The click-then-response pattern is gone from the remaining suites: `boundary`, the search start retry and the
+  failed-video retry in `qa/integration.cjs`, the accept in `qa/beta.cjs` and the two waits in
+  `qa/session-recovery.mjs` now await the click and the network event together.
+
+**PR #90, third review (2026-12-10):**
+- During a video deletion only "Delete video" was disabled: Cancel, Escape or a click outside closed the dialog
+  while the DELETE went on, so the deletion looked canceled. `Dialog` takes `busy`: Escape and a click outside do
+  nothing while it is set, and the backdrop keeps focus in the dialog (a click on it otherwise moved focus to
+  `BODY`). The video, new dataset and invitation dialogs pass it and disable their Cancel button; the invitation
+  case also lost the one-time link. The member dialog passes it too.
+- `holdDialogRequest` in `qa/integration.cjs` holds the request a dialog starts and checks that Cancel is disabled,
+  that Escape and a click outside leave the dialog open, and that focus is on it; it then releases the request. It
+  runs for the dataset creation and the video deletion (then focus on the Videos heading) and, in the dataset UI
+  check, for the invitation. On a failed check it still releases the request, so the context closes cleanly and
+  `QA_TRACE` keeps the trace. Checked by mutation in Chromium: without the `busy` guard in `Dialog` the review UX
+  and dataset UI checks fail ("the dialog stays open"); with the previous video dialog the deletion check fails.
+- `qa/beta.cjs --scale` recorded the absolute URL that `fetchMedia` passes to `fetch` while checking for an API
+  path, so the stream abort was never recognized and the check timed out. It now records the path. `fetchMedia`
+  already passed `url.href` on `main`.
+- The evidence file said the standard suite includes the Beta checks; they need `--beta`.
+
+**Branch review before re-requesting review (2026-12-10):**
+- The new dataset and invitation forms have one field and no submit button inside the form, so Enter submits them
+  even while Create is disabled. `create()` and `send()` had no busy guard: a second Enter during the request
+  created a second dataset or invitation. Both now return while busy. `holdDialogRequest` presses Enter in the
+  dialog's field during the held request and checks that one request was sent; without the guards it fails in
+  Chromium for both forms ("2 !== 1"). The defect predates this branch.
+- `videoReviewer` was only used by its tests and is removed; the test reads `videoReviewers` instead.
+- The `holdDialogRequest` comment described its return value wrongly.
+- Not changed: the search page still reads every candidate page on each 2.5 s refresh while a search runs, only to
+  count review states (several requests per refresh above 1,000 candidates). A follow-up could use
+  `candidates_total` and `reviewed_total` while the search is active.
+## 2026-12-10 — Uploads spool to a temp dir the launcher controls
+
+**Goal:** dataset video uploads failed with `400 HTTP_400` / "There was an error parsing the body" for files over
+1 MB, and worked only after `TEMP`/`TMP` were repointed at a writable directory by hand.
+
+**Cause.** Starlette spools every multipart part over 1 MB to a real file in the system temp directory
+(`spool_max_size = 1024 * 1024`, `SpooledTemporaryFile(max_size=…)` in `starlette/formparsers.py`). When that write
+raises `OSError` — temp dir missing, read-only, full, or held by antivirus — FastAPI's blanket handler
+(`fastapi/routing.py:495-499`, `except Exception`) turns it into a bare 400 with that message, so the request never
+reaches `ingest_video` and nothing is logged. Malformed multipart is excluded: it would surface as
+`"Invalid multipart data."`, and an oversized file part is never size-checked at parse time.
+
+**Changed:**
+- `scripts/vlm.ps1` — new `Use-DataTempDir` runs on `start`, before the API and worker are spawned: it creates
+  `<data dir>/tmp`, writes a 2 MB probe file to prove the directory is writable (and throws naming the directory
+  otherwise), then sets `$env:TEMP` and `$env:TMP` so both child processes inherit it.
+- `docs/INSTALLATION_MANUAL.md` — §3.2 describes the Windows temp dir and why it exists; §8 gained a row for
+  `400 HTTP_400` "There was an error parsing the body" on upload.
+- `.gitignore` — `.tmp/` ignored (the hand-made directory from the debugging session).
+
+**Verification:** confirmed by the user's own run, not by this session — the same 11 MB upload that returned 400
+before returned `201 Created` once `TEMP`/`TMP` pointed at a writable directory, with the API and worker restarted
+through `scripts\vlm.ps1 start`. The shell executor here is a no-op, so the script was not executed or tested, and
+the probe's 2 MB write was not exercised.
+
+**Decisions / trade-offs:** Windows only. An earlier revision also changed `scripts/vlm.sh` (a `TMPDIR` export plus
+the same probe); it was reverted because macOS already worked, the change could not be tested from this session, and
+it would have moved a working platform's temp files into the data dir. The temp dir lives under `VLM_DATA_DIR` rather
+than a fixed `.tmp` at the repository root, so it follows the data source (including `-EnvFile`/`VLM_DATA_DIR`
+overrides) and is covered by the same backup/cleanup boundary as uploads and logs. The launcher sets the variables
+for the child processes only; starting `uvicorn` by hand still depends on the machine's temp dir, which the
+troubleshooting row documents.
+
+**Open items / blockers:** no automated test covers the temp-dir setup (the script has no test harness); the 2 MB
+probe adds a start-up write; uploads spool to the data drive, so a full data volume now fails uploads earlier than
+before; and a spool file left behind by a crashed API is never pruned, since `storage_gc` only sweeps `storage/`.
+

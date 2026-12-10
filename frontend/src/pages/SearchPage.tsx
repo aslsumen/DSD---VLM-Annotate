@@ -9,7 +9,7 @@ import { api, toApiError, type ApiError } from "../lib/api";
 import { formatDateTime, percent } from "../lib/format";
 import { useApiData, useStatusPolling } from "../lib/hooks";
 import { loadSearch } from "../lib/operations";
-import { countReview, hiddenCandidates, isActive, summarizeSearch } from "../lib/search";
+import { countReview, hiddenCandidates, candidateCount, isActive, partialLoadMessage, summarizeSearch } from "../lib/search";
 import { useSession } from "../lib/session";
 import type { Job } from "../types";
 
@@ -63,11 +63,13 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
     );
   }
 
-  const { dataset, search, videos, jobs, candidates, partialError } = data.data;
+  const { dataset, search, videos, jobs, candidates, partialError, changed } = data.data;
   const videoName = new Map(videos.map((video) => [video.id, video.original_filename]));
   const counts = countReview(candidates);
-  const hidden = hiddenCandidates(search, candidates);
+  // When the list changed while it loaded, the server's total is stale: only the loaded count is known.
+  const hidden = changed ? 0 : hiddenCandidates(search, candidates);
   const total = counts.all + hidden;
+  const videoCount = changed ? new Set(candidates.map(candidate => candidate.video_id)).size : search.done_videos;
   const summary = summarizeSearch(jobs);
   const jobsById = new Map(jobs.map(job => [job.id, job]));
   const rows = search.videos.map(row => {
@@ -101,7 +103,7 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
     {
       label: status === "partial" ? "Partial results ready" : status === "canceled" ? "Canceled" :
         status === "incomplete" ? "Did not complete" : status === "failed" ? "Failed" : "Done",
-      sub: terminal ? `${total} candidates` : "—",
+      sub: terminal ? candidateCount(total, changed) : "—",
       state: finished ? "done" : status === "failed" ? "failed" : terminal ? "stopped" : "todo",
     },
   ];
@@ -138,17 +140,14 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
       {data.error ? <ErrorNotice error={data.error} onRetry={reload} title="Refresh failed" /> : null}
       {actionError ? <ErrorNotice error={actionError} title="The action failed" /> : null}
 
-      {hidden > 0 && (
+      {(hidden > 0 || partialError) && (
         <Notice tone={partialError ? "warning" : undefined}>
-          {candidates.length} of {total} candidates are loaded. The review status counts cover the loaded ones.
-          {partialError ? (
-            <>
-              {" "}The others could not be loaded.{" "}
-              <button type="button" className="btn btn-secondary btn-sm" disabled={data.loading} onClick={data.reload}>
-                Retry
-              </button>
-            </>
-          ) : null}
+          {hidden > 0 ? `${candidates.length} of ${total} candidates are loaded.` : `${candidates.length} candidates are loaded.`}{" "}
+          The review status counts cover the loaded ones.{" "}
+          {partialError ? `${partialLoadMessage(partialError)} ` : "The search found more after this page was loaded. "}
+          <button type="button" className="btn btn-secondary btn-sm" disabled={data.loading} onClick={data.reload}>
+            {partialError ? "Retry" : "Refresh"}
+          </button>
         </Notice>
       )}
       <Frame className="status-frame">
@@ -182,8 +181,8 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
         {finished && counts.all > 0 ? (
           <>
             <h3>
-              {total} {total === 1 ? "candidate" : "candidates"} in {search.done_videos}{" "}
-              {search.done_videos === 1 ? "video" : "videos"}
+              {candidateCount(total, changed)} {changed ? "from" : "in"} {videoCount}{" "}
+              {videoCount === 1 ? "video" : "videos"}
             </h3>
             <p className="muted">
               {counts.unreviewed} unreviewed · {counts.accepted} accepted · {counts.rejected} rejected

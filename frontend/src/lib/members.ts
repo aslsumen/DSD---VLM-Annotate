@@ -24,6 +24,29 @@ export function assignableUsers(users: User[], members: DatasetMember[]): User[]
     .sort((a, b) => a.full_name.localeCompare(b.full_name) || a.email.localeCompare(b.email));
 }
 
+/**
+ * Whether the viewer may remove this member (`DELETE /datasets/{id}/members/{user_id}`):
+ * Administrators remove anyone; Dataset Administrators only Annotators, never themselves.
+ */
+export function canRemoveMember(
+  viewer: { role: UserRole | null; userId: number | null },
+  member: Pick<DatasetMember, "user_id" | "role">,
+): boolean {
+  if (viewer.role === "administrator") return true;
+  return viewer.role === "dataset_admin" && member.role === "annotator" && member.user_id !== viewer.userId;
+}
+
+export function removeMemberErrorMessage(error: ApiError, name: string): string {
+  switch (error.code) {
+    case "MEMBER_NOT_FOUND":
+      return `${name} is no longer a member of this dataset.`;
+    case "FORBIDDEN":
+      return "Dataset Administrators can only remove Annotators, and not themselves.";
+    default:
+      return error.message;
+  }
+}
+
 export function memberErrorMessage(error: ApiError, email: string): string {
   switch (error.code) {
     case "USER_NOT_FOUND":

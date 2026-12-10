@@ -150,7 +150,9 @@ async function scaleAndMedia({server:s, admin, open, ffmpeg, run, context, hold}
       const originalFetch = window.fetch.bind(window);
       window.fetch = (input,opts) => {
         if (typeof input === 'string' && input.endsWith('/stream')) {
-          opts?.signal?.addEventListener('abort',() => stats.aborts.push(input),{once:true});
+          // fetchMedia passes an absolute URL; the check below compares API paths.
+          const path = new URL(input, location.href).pathname;
+          opts?.signal?.addEventListener('abort',() => stats.aborts.push(path),{once:true});
         }
         return originalFetch(input,opts);
       };
@@ -197,9 +199,11 @@ async function scaleAndMedia({server:s, admin, open, ffmpeg, run, context, hold}
     for (const name of ['camera-04.mp4','camera-09.mp4','camera-01.mp4','camera-20.mp4']) await row(name).click();
     await decoded();
     await sample('afterSwitchKiB');
-    const decision = p.waitForResponse(r=>r.request().method()==='PUT' && r.url().endsWith('/annotation'));
-    await p.getByRole('button',{name:'Accept candidate (A)',exact:true}).click();
-    assert.equal((await decision).status(),200);
+    const [decision] = await Promise.all([
+      p.waitForResponse(r=>r.request().method()==='PUT' && r.url().endsWith('/annotation')),
+      p.getByRole('button',{name:'Accept candidate (A)',exact:true}).click(),
+    ]);
+    assert.equal(decision.status(),200);
     await p.getByRole('tab',{name:/^Accepted/}).click();
     await p.waitForFunction(() => document.querySelectorAll('.cand-list button').length===1);
     await p.getByRole('tab',{name:/^Unreviewed/}).click();

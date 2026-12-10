@@ -49,6 +49,33 @@ $logDir = Join-Path $dataDir "logs"
 $apiPid = Join-Path $runDir "api.pid"
 $workerPid = Join-Path $runDir "worker.pid"
 $stopCmd = "scripts\vlm.ps1 stop" + $(if ($EnvFile) { " -EnvFile `"$($env:VLM_ENV_FILE)`"" } else { "" })
+$tmpDir = Join-Path $dataDir "tmp"
+
+# Starlette spools every upload part over 1 MB to the system temp directory
+# (spool_max_size in starlette/formparsers.py).  If %TEMP% is missing, read-only,
+# full, or watched by antivirus, that write raises OSError, FastAPI turns it into
+# HTTP 400 "There was an error parsing the body", and the upload never reaches the
+# handler.  Keep the spool files inside the data dir instead of trusting the machine.
+function Use-DataTempDir {
+    New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+    # Fail here, loudly, instead of at upload time with a bare 400.
+    $probe = Join-Path $tmpDir ("probe-" + [guid]::NewGuid().ToString("N") + ".tmp")
+    try {
+        # Real bytes, not SetLength: a sparse file would pass on a full disk.
+        $fs = [System.IO.File]::Create($probe)
+        try {
+            $chunk = New-Object byte[] (1MB)
+            $fs.Write($chunk, 0, $chunk.Length)
+            $fs.Write($chunk, 0, $chunk.Length)   # 2 MB > Starlette's 1 MB spool limit
+            $fs.Flush()
+        }
+        finally { $fs.Dispose() }
+    }
+    catch { throw "temp dir $tmpDir is not writable: $($_.Exception.Message)" }
+    finally { Remove-Item $probe -Force -ErrorAction SilentlyContinue }
+    $env:TEMP = $tmpDir
+    $env:TMP = $tmpDir
+}
 
 function Invoke-Migrate {
     $prev = $ErrorActionPreference
@@ -122,6 +149,7 @@ switch ($Command) {
         }
         Invoke-Migrate
         New-Item -ItemType Directory -Force -Path $runDir, $logDir | Out-Null
+        Use-DataTempDir   # inherited by both child processes
         $apiLog = Join-Path $logDir "api.log"
         $workerLog = Join-Path $logDir "worker.log"
         Start-Logged $apiPid $apiLog "-m uvicorn app.main:app --host $BindHost --port $Port"

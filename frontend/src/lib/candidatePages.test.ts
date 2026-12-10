@@ -1,40 +1,39 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Candidate } from "../types";
-import { api, CANDIDATE_PAGE_LIMIT, setWorkspaceSession } from "./api";
+import { api, CANDIDATE_PAGE_LIMIT, CANDIDATE_READ_ATTEMPTS, setWorkspaceSession } from "./api";
 import { hiddenCandidates, withSavedReviews } from "./search";
 
 type Verdict = "true_positive" | "false_positive" | null;
 
-/** Mirrors the server: filter, order by (video, start, rank), cut at `limit`. No offset. */
-function server(rows: { candidate: Candidate; verdict: Verdict }[]) {
+/** Mirrors the server: order by (video, start, rank, id), then `offset` and `limit`. */
+function server(rows: Candidate[]) {
   const requests: string[] = [];
   vi.stubGlobal("fetch", vi.fn(async (input: string) => {
     requests.push(input);
     const query = new URL(input, "http://api.test").searchParams;
-    const matching = rows
-      .filter((row) => query.get("review_state") !== "unreviewed" || row.verdict === null)
-      .filter((row) => !query.has("verdict") || row.verdict === query.get("verdict"))
-      .map((row) => row.candidate)
-      .sort((a, b) => a.video_id - b.video_id || a.start_seconds - b.start_seconds || a.rank - b.rank);
-    return new Response(JSON.stringify(matching.slice(0, Number(query.get("limit")))));
+    const offset = Number(query.get("offset") ?? 0);
+    const ordered = [...rows].sort((a, b) =>
+      a.video_id - b.video_id || a.start_seconds - b.start_seconds || a.rank - b.rank || a.id - b.id);
+    return new Response(JSON.stringify(ordered.slice(offset, offset + Number(query.get("limit")))));
   }));
   return requests;
 }
 
-const rows = (count: number, verdict: (index: number) => Verdict = () => null) =>
-  Array.from({ length: count }, (_, index) => ({
-    candidate: { id: index + 1, video_id: 1, start_seconds: index, rank: index + 1 } as Candidate,
-    verdict: verdict(index),
-  }));
+const rows = (count: number) =>
+  Array.from({ length: count }, (_, index) =>
+    ({ id: index + 1, video_id: 1 + Math.floor(index / 700), start_seconds: index % 700, rank: 1 }) as Candidate);
 
 const load = async () => (await api.searchCandidates(3)).candidates;
+const url = (offset: number) => `/api/v1/searches/3/candidates?limit=${CANDIDATE_PAGE_LIMIT}&offset=${offset}`;
 
-/** A full first page, then `failure` instead of the accepted candidates. */
-function failingSupplement(failure: () => Response) {
-  const full = rows(CANDIDATE_PAGE_LIMIT).map((row) => row.candidate);
-  vi.stubGlobal("fetch", vi.fn(async (input: string) =>
-    input.includes("verdict=true_positive") ? failure() : new Response(JSON.stringify(full))));
+/** Full pages, then `failure` instead of the page at `offset`. */
+function failingPage(failure: () => Response, offset = CANDIDATE_PAGE_LIMIT) {
+  const all = rows(CANDIDATE_PAGE_LIMIT * 3);
+  vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+    const from = Number(new URL(input, "http://api.test").searchParams.get("offset"));
+    return from === offset ? failure() : new Response(JSON.stringify(all.slice(from, from + CANDIDATE_PAGE_LIMIT)));
+  }));
 }
 
 const apiFailure = (status: number) => () =>
@@ -47,87 +46,228 @@ function interruptedResponse(status: number) {
   }), { status });
 }
 
-describe("searchCandidates beyond the page limit", () => {
+describe("searchCandidates paging", () => {
   beforeEach(() => void setWorkspaceSession(""));
   afterEach(() => vi.unstubAllGlobals());
 
   it.each([0, 1, CANDIDATE_PAGE_LIMIT - 1])("uses one request for %i candidates", async (count) => {
     const requests = server(rows(count));
     await expect(load()).resolves.toHaveLength(count);
-    expect(requests).toEqual(["/api/v1/searches/3/candidates?limit=1000"]);
+    expect(requests).toEqual([url(0)]);
   });
 
-  it("checks each status when the first page is exactly full", async () => {
+  it("asks for one more page when a page is exactly full", async () => {
     const requests = server(rows(CANDIDATE_PAGE_LIMIT));
-    await expect(load()).resolves.toHaveLength(1000);
-    expect(requests).toHaveLength(4);
+    await expect(load()).resolves.toHaveLength(CANDIDATE_PAGE_LIMIT);
+    expect(requests).toEqual([url(0), url(CANDIDATE_PAGE_LIMIT)]);
   });
 
-  it("reaches reviewed rows past the first page, without duplicates and in server order", async () => {
-    // The last 300 are reviewed and sit beyond the first 1,000 rows.
-    server(rows(1300, (index) => (index < 1000 ? null : index % 2 ? "true_positive" : "false_positive")));
+  it("reads every candidate of a large search, in server order and without duplicates", async () => {
+    const data = rows(2500);
+    const requests = server(data);
     const result = await load();
-    expect(result.map((candidate) => candidate.id)).toEqual(Array.from({ length: 1300 }, (_, i) => i + 1));
+    expect(result.map((candidate) => candidate.id)).toEqual(data.map((candidate) => candidate.id));
+    expect(requests).toEqual([url(0), url(1000), url(2000)]);
+    expect(hiddenCandidates({ candidates_total: 2500 }, result)).toBe(0);
   });
 
-  it("reaches unreviewed rows hidden behind reviewed ones", async () => {
-    server(rows(1500, (index) => (index < 1000 ? "true_positive" : null)));
-    const result = await load();
-    expect(result).toHaveLength(1500);
-    expect(hiddenCandidates({ candidates_total: 1500 }, result)).toBe(0);
-  });
-
-  it("reports what one status cannot return, and recovers it once rows are reviewed", async () => {
-    const data = rows(1200);
+  it("does not depend on review status: accepted, rejected and unreviewed are all listed", async () => {
+    const data = rows(1800).map((candidate, index) => ({
+      ...candidate,
+      annotation: index % 3 ? null : { verdict: index % 2 ? "true_positive" : "false_positive" },
+    }) as Candidate);
     server(data);
-    const before = await load();
-    expect(before).toHaveLength(1000);
-    expect(hiddenCandidates({ candidates_total: 1200 }, before)).toBe(200);
-    for (const row of data.slice(0, 200)) row.verdict = "true_positive";
-    const after = await load();
-    expect(after).toHaveLength(1200);
+    const result = await load();
+    expect(result).toHaveLength(1800);
+    expect(result.filter((candidate) => candidate.annotation).length).toBe(600);
   });
 
-  it.each([500, 503])("keeps the first page when a status request answers %i", async (status) => {
-    failingSupplement(apiFailure(status));
+  it("starts over when a candidate is added between two pages, and lists it", async () => {
+    const data = rows(CANDIDATE_PAGE_LIMIT + 10);
+    const added = { ...data[0], id: 9999, start_seconds: -1 } as Candidate;
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      requests.push(input);
+      const offset = Number(new URL(input, "http://api.test").searchParams.get("offset"));
+      // The new row, ordered first, appears after the first page: every later row shifts by one.
+      const current = requests.length === 1 ? data : [added, ...data];
+      return new Response(JSON.stringify(current.slice(offset, offset + CANDIDATE_PAGE_LIMIT)));
+    }));
+    const result = await api.searchCandidates(3);
+    const ids = result.candidates.map((candidate) => candidate.id);
+    expect(ids).toContain(9999);
+    expect(ids).toHaveLength(CANDIDATE_PAGE_LIMIT + 11);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(result.partialError).toBeNull();
+    // The second read saw no change, so the server's total can be trusted again.
+    expect(result.changed).toBe(false);
+    expect(requests).toEqual([url(0), url(1000), url(0), url(1000)]);
+  });
+
+  it("reports a list that keeps changing instead of reading forever", async () => {
+    let size = CANDIDATE_PAGE_LIMIT + 10;
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      requests.push(input);
+      const offset = Number(new URL(input, "http://api.test").searchParams.get("offset"));
+      // Each first page is followed by a new row ordered first.
+      const current = rows(size).map((candidate) => ({ ...candidate, start_seconds: candidate.start_seconds + 1 }));
+      const extra = Array.from({ length: size - CANDIDATE_PAGE_LIMIT - 10 }, (_, i) =>
+        ({ id: 100_000 + i, video_id: 0, start_seconds: i, rank: 1 }) as Candidate);
+      const list = [...extra, ...current];
+      if (offset === 0) size += 1;
+      return new Response(JSON.stringify(list.slice(offset, offset + CANDIDATE_PAGE_LIMIT)));
+    }));
+    const result = await api.searchCandidates(3);
+    expect(result.partialError).toMatchObject({ code: "CANDIDATES_CHANGED" });
+    expect(result.changed).toBe(true);
+    // The rows of every read are kept, once each: every original row and the added ones that were read.
+    const ids = result.candidates.map((candidate) => candidate.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toEqual(expect.arrayContaining([...rows(CANDIDATE_PAGE_LIMIT + 10).map((c) => c.id), 100_000, 100_001]));
+    expect(requests).toHaveLength(2 * CANDIDATE_READ_ATTEMPTS);
+  });
+
+  it("reads every page of a large list that changes during every read", async () => {
+    const original = rows(3005);
+    let added = 0;
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      requests.push(input);
+      const offset = Number(new URL(input, "http://api.test").searchParams.get("offset"));
+      // After each first page, a new row ordered first shifts every later page.
+      const extra = Array.from({ length: added }, (_, i) => ({ id: 50_000 + i, video_id: 0, start_seconds: i, rank: 1 }) as Candidate);
+      if (offset === 0) added += 1;
+      return new Response(JSON.stringify([...extra, ...original].slice(offset, offset + CANDIDATE_PAGE_LIMIT)));
+    }));
+    const result = await api.searchCandidates(3);
+    expect(result.partialError).toMatchObject({ code: "CANDIDATES_CHANGED" });
+    const ids = new Set(result.candidates.map((candidate) => candidate.id));
+    // No original row is lost, even on the third and fourth pages.
+    expect(original.every((candidate) => ids.has(candidate.id))).toBe(true);
+    expect(ids.size).toBe(result.candidates.length);
+    // Each read goes to the last page: offsets 0, 1000, 2000 and 3000, three times.
+    expect(requests).toHaveLength(4 * CANDIDATE_READ_ATTEMPTS);
+  });
+
+  /** A row added after the first page, then `reread` answers the first page of the new read. */
+  function overlapThen(reread: () => Response) {
+    const data = rows(CANDIDATE_PAGE_LIMIT + 5);
+    const added = { ...data[0], id: 9999, start_seconds: -1 } as Candidate;
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      requests.push(input);
+      if (requests.length === 3) return reread();
+      const offset = Number(new URL(input, "http://api.test").searchParams.get("offset"));
+      const current = requests.length === 1 ? data : [added, ...data];
+      return new Response(JSON.stringify(current.slice(offset, offset + CANDIDATE_PAGE_LIMIT)));
+    }));
+    return { data, requests };
+  }
+
+  it.each([503, 500])("keeps the rows read before a new read whose first page answers %i", async (status) => {
+    const { data, requests } = overlapThen(apiFailure(status));
+    const result = await api.searchCandidates(3);
+    expect(requests).toEqual([url(0), url(1000), url(0)]);
+    // Every row of the interrupted read, in server order: nothing that was shown is lost.
+    expect(result.candidates.map((candidate) => candidate.id)).toEqual(data.map((candidate) => candidate.id));
+    expect(result.partialError).toMatchObject({ status, code: "BOOM" });
+    expect(result.changed).toBe(true);
+  });
+
+  it("reports the change when a later page fails after a shift in the same read", async () => {
+    const data = rows(3005);
+    const added = { ...data[0], id: 9999, start_seconds: -1 } as Candidate;
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      requests.push(input);
+      const offset = Number(new URL(input, "http://api.test").searchParams.get("offset"));
+      // A row inserted before the second page, then the third page fails.
+      if (offset === 2 * CANDIDATE_PAGE_LIMIT) return apiFailure(503)();
+      const current = requests.length === 1 ? data : [added, ...data];
+      return new Response(JSON.stringify(current.slice(offset, offset + CANDIDATE_PAGE_LIMIT)));
+    }));
+    const result = await api.searchCandidates(3);
+    expect(requests).toEqual([url(0), url(1000), url(2000)]);
+    expect(result.candidates).toHaveLength(2 * CANDIDATE_PAGE_LIMIT - 1);
+    expect(result.partialError).toMatchObject({ status: 503, code: "BOOM" });
+    // The 503 is the error shown, but the total of 3,005 is known to be out of date.
+    expect(result.changed).toBe(true);
+  });
+
+  it("keeps the rows read before a new read that cannot reach the server", async () => {
+    overlapThen(() => { throw new TypeError("offline"); });
+    const result = await api.searchCandidates(3);
+    expect(result.candidates).toHaveLength(CANDIDATE_PAGE_LIMIT + 5);
+    expect(result.partialError).toMatchObject({ status: 0 });
+  });
+
+  it.each([401, 403, 404])("still fails as a whole when a new read answers %i", async (status) => {
+    overlapThen(apiFailure(status));
+    await expect(api.searchCandidates(3)).rejects.toMatchObject({ status });
+  });
+
+  it("still stops at a cancellation during a new read", async () => {
+    const controller = new AbortController();
+    overlapThen(() => {
+      controller.abort();
+      return controller.signal.throwIfAborted() as never;
+    });
+    await expect(api.searchCandidates(3, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  it.each([500, 503])("keeps the pages already read when a later page answers %i", async (status) => {
+    failingPage(apiFailure(status), 2 * CANDIDATE_PAGE_LIMIT);
     const result = await api.searchCandidates(3);
     expect(result.candidates.map((candidate) => candidate.id)).toEqual(
-      Array.from({ length: CANDIDATE_PAGE_LIMIT }, (_, i) => i + 1));
+      Array.from({ length: 2 * CANDIDATE_PAGE_LIMIT }, (_, i) => i + 1));
     expect(result.partialError).toMatchObject({ status, code: "BOOM" });
+    // Nothing shifted, so the server's total still tells how many are missing.
+    expect(result.changed).toBe(false);
   });
 
-  it("keeps the first page when a status request cannot reach the server", async () => {
-    failingSupplement(() => { throw new TypeError("offline"); });
+  it("keeps the first page when a later page cannot reach the server", async () => {
+    failingPage(() => { throw new TypeError("offline"); });
     const result = await api.searchCandidates(3);
     expect(result.candidates).toHaveLength(CANDIDATE_PAGE_LIMIT);
     expect(result.partialError).toMatchObject({ status: 0 });
   });
 
-  it.each([401, 403, 404])("fails as a whole when a status request answers %i", async (status) => {
-    failingSupplement(apiFailure(status));
+  it.each([401, 403, 404])("fails as a whole when a later page answers %i", async (status) => {
+    failingPage(apiFailure(status));
     await expect(api.searchCandidates(3)).rejects.toMatchObject({ status });
   });
 
-  it("keeps all first-page candidates when a supplemental response body is interrupted", async () => {
-    failingSupplement(() => interruptedResponse(200));
+  it("keeps the first page when a later response body is interrupted", async () => {
+    failingPage(() => interruptedResponse(200));
     const result = await api.searchCandidates(3);
-    expect(result.candidates).toEqual(rows(CANDIDATE_PAGE_LIMIT).map((row) => row.candidate));
+    expect(result.candidates).toEqual(rows(CANDIDATE_PAGE_LIMIT));
     expect(result.partialError).toMatchObject({ status: 0, code: "NETWORK_ERROR" });
   });
 
   it.each([401, 403, 404])("preserves HTTP %i when its error body is interrupted", async (status) => {
-    failingSupplement(() => interruptedResponse(status));
+    failingPage(() => interruptedResponse(status));
     await expect(api.searchCandidates(3)).rejects.toMatchObject({ status });
   });
 
-  it("fails when the first page fails", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => apiFailure(500)()));
-    await expect(api.searchCandidates(3)).rejects.toMatchObject({ status: 500 });
+  it.each([500, 0])("fails when the first page fails (status %i)", async (status) => {
+    failingPage(status ? apiFailure(status) : () => { throw new TypeError("offline"); }, 0);
+    await expect(api.searchCandidates(3)).rejects.toMatchObject({ status });
+  });
+
+  it("stops at a cancellation instead of returning a partial list", async () => {
+    const controller = new AbortController();
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => {
+      if (input.endsWith(`offset=${CANDIDATE_PAGE_LIMIT}`)) controller.abort();
+      controller.signal.throwIfAborted();
+      return new Response(JSON.stringify(rows(CANDIDATE_PAGE_LIMIT)));
+    }));
+    await expect(api.searchCandidates(3, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
   });
 
   it("reports no partial error when everything loads", async () => {
     server(rows(CANDIDATE_PAGE_LIMIT));
-    await expect(api.searchCandidates(3)).resolves.toMatchObject({ partialError: null });
+    await expect(api.searchCandidates(3)).resolves.toMatchObject({ partialError: null, changed: false });
   });
 });
 

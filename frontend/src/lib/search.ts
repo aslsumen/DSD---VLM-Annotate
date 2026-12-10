@@ -154,21 +154,20 @@ export function finalBounds(candidate: Candidate): { start: number; end: number 
 
 /**
  * REV-5 (one reviewer per video). The backend does not lock videos yet, so the
- * client derives the owner from the first saved decision on that video.
+ * client derives each video's owner from its first saved decision. One pass over
+ * the list, so a screen can look owners up per row without rescanning it.
  */
-export function videoReviewer(candidates: Candidate[], videoId: number): string | null {
-  let first: { at: string; reviewer: string } | null = null;
+export function videoReviewers(candidates: Candidate[]): Map<number, string> {
+  const first = new Map<number, { at: string; reviewer: string }>();
   for (const candidate of candidates) {
-    if (candidate.video_id !== videoId || !candidate.annotation) {
-      continue;
-    }
+    if (!candidate.annotation) continue;
     const at = candidate.annotation.created_at;
-    if (!first || at < first.at) {
-      first = { at, reviewer: candidate.annotation.reviewer };
-    }
+    const current = first.get(candidate.video_id);
+    if (!current || at < current.at) first.set(candidate.video_id, { at, reviewer: candidate.annotation.reviewer });
   }
-  return first?.reviewer ?? null;
+  return new Map([...first].map(([videoId, owner]) => [videoId, owner.reviewer]));
 }
+
 
 export function canManage(role: UserRole): boolean {
   return role === "administrator" || role === "dataset_admin";
@@ -195,7 +194,17 @@ export function withSavedReviews(
   });
 }
 
-/** Candidates the server holds for a search but did not return (API page limit). */
+/** "3 candidates", or "3 candidates loaded" when the list changed while it was read and the true total is unknown. */
+export function candidateCount(count: number, changed: boolean): string {
+  return `${count} ${count === 1 ? "candidate" : "candidates"}${changed ? " loaded" : ""}`;
+}
+
+/** Why some candidates are missing from a list that loaded only in part. */
+export function partialLoadMessage(error: { code: string; message: string }): string {
+  return error.code === "CANDIDATES_CHANGED" ? error.message : `The other candidates could not be loaded (${error.message}).`;
+}
+
+/** Candidates the server counts for a search but the list lacks (a failed page, or rows added since). */
 export function hiddenCandidates(search: { candidates_total: number }, loaded: unknown[]): number {
   return Math.max(0, search.candidates_total - loaded.length);
 }

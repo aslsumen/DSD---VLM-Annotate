@@ -1,5 +1,45 @@
 # Release Notes
 
+## Unreleased — Beta: member removal, server thumbnails, full candidate paging (2026-12-09)
+
+### Added
+
+- **Remove** a member from the dataset page, after a confirmation (USR-3, USR-4). Administrators can remove anyone;
+  Dataset Administrators can remove Annotators only, never themselves. The person's review decisions are kept.
+
+### Changed
+
+- Thumbnails come from `GET /api/v1/candidates/{id}/thumbnail` (a small JPEG made by the server) instead of
+  downloading and decoding each preview clip. A candidate whose preview clip failed still gets a picture.
+- The review screen and search page list **every** candidate, read in pages of 1,000 with `offset`. **Load more**
+  is gone, and the limit of 1,000 accepted or rejected candidates per search no longer applies. If a later page
+  fails, the pages already read stay available with **Retry**. A candidate added while the pages are read makes the
+  client read the list again (three times at most, then a warning with **Retry**). Each read goes to the last page,
+  and the screens then give only the number of candidates loaded ("3007 candidates loaded"), since the count from
+  the first read is out of date. This also holds when a page fails after the list was seen to change. A new read
+  that fails keeps the candidates already read.
+- Removing an Administrator member says that they keep access, since Administrators open every dataset.
+- The review list looks up each video's reviewer in a table built once per list change, instead of rescanning the
+  whole list for every row.
+- Dialogs keep keyboard focus inside while open: Tab and Shift+Tab cycle through their controls (also in Safari,
+  which skips buttons by default), and focus moves to the dialog as soon as its buttons are disabled by a request in
+  flight. A parent re-render no longer sends focus to the page behind and back. After a member or a video is
+  removed, focus goes to the member e-mail field or the Videos heading instead of being lost with the row; Cancel
+  and Escape still return it to the button that opened the dialog.
+- While a deletion or creation started from a dialog is running (video deletion, member removal, new dataset,
+  invitation), Cancel is disabled and neither Escape nor a click outside closes the dialog, so a running request
+  never looks canceled. An invitation link is no longer lost by closing the dialog during its creation, and
+  pressing Enter again in the name or e-mail field no longer creates a second dataset or invitation.
+- A thumbnail whose row was canceled while its bytes were being converted no longer enters the screen's cache.
+
+### Known limitations
+
+- Password reset and session refresh are not integrated: their API is not on `main`.
+- Pending invitations cannot be listed or revoked.
+- A candidate **deleted** (with its video) while the pages are read can make one remaining row slip past the
+  offset; the listing has no total to detect it. **Refresh** or reopening the screen lists it.
+- Preview playback includes context around the candidate interval (REV-1 partial).
+
 ## Unreleased — Beta: dataset members, candidate thumbnails, large queues (2026-12-07)
 
 ### Added
@@ -16,17 +56,20 @@
 
 ### Known limitations
 
-- Memberships can be removed through the API, not from the dataset page.
+- Memberships could only be removed through the API (fixed 2026-12-09).
 - Password reset and session refresh are not integrated: their API is not on `main`.
-- Thumbnails download preview clips; the image route is not used yet.
-- More than 1,000 accepted or rejected candidates in one search cannot all be listed (`offset` is not used yet).
+- Thumbnails downloaded preview clips (replaced by the image route 2026-12-09).
+- More than 1,000 accepted or rejected candidates in one search could not all be listed (fixed 2026-12-09).
 - Preview playback includes context around the candidate interval (REV-1 partial).
 
 ## Unreleased — `feat/datasets-searches` (2026-11-26)
 
 Development snapshot; not a course release. The dataset/search domain and session authentication are implemented
 in the backend alongside the untouched project/action slice. The SPA is cut over to datasets, searches, review and
-dataset-scoped exports (2026-12-08); candidate paging, thumbnails and membership revocation are API-only for now.
+dataset-scoped exports (2026-12-08); since 2026-12-09 it also uses candidate paging, thumbnails and membership revocation.
+
+### Fixed
+- Security: export `labels.csv` prefixes text cells starting with `=`, `+`, `-`, `@` (including after leading tabs or carriage returns) with `'` against spreadsheet formula injection; `manifest.json` and `openlabel.json` keep the raw values.
 
 ### Added
 
@@ -65,11 +108,9 @@ dataset-scoped exports (2026-12-08); candidate paging, thumbnails and membership
   export exists since 2026-12-08 (`POST/GET /api/v1/datasets/{id}/exports`, covering every search of a dataset) and
   the SPA has an export screen for it; there is no per-search export scope.
 - A dataset membership can now be revoked (`DELETE /api/v1/datasets/{id}/members/{user_id}`, 2026-12-08); the
-  `PATCH` route in the target contract still does not exist, and the dataset page adds members but cannot remove them
-  yet.
+  `PATCH` route in the target contract still does not exist, and the dataset page adds and removes members (2026-12-09).
 - Candidate listings accept `limit`/`offset` and there is a per-candidate thumbnail route
-  (`GET /api/v1/candidates/{id}/thumbnail`); the SPA does not use `offset` yet, and its thumbnails come from
-  preview clips (its `fetchMedia` allowlist would reject the thumbnail path today).
+  (`GET /api/v1/candidates/{id}/thumbnail`); the SPA uses both since 2026-12-09.
 - Rerunning an existing search for newly uploaded videos is not implemented.
 - Password reset and user deactivation are not implemented.
 - Protected media playback still needs signed URLs (R-18): a browser `<video>` element cannot send a bearer token.
