@@ -38,6 +38,8 @@ export function InviteDialog({
   const link = created ? invitationLink(window.location, created.token) : "";
 
   async function send() {
+    // Enter in the e-mail field submits the form even while the Create button is disabled.
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {

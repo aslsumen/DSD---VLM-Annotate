@@ -122,15 +122,20 @@ async function open(s, p, hash = '#/', token) {
 /**
  * Confirms a dialog while holding the request it starts, and checks that nothing can close the
  * dialog meanwhile: Cancel is disabled, Escape and a click outside do nothing, and focus is on the
- * dialog. Returns `release`, which lets the request through.
+ * dialog. When the dialog has a field, Enter in it must not send the request again. Returns a
+ * function that lets the request through and removes the route.
  */
 async function holdDialogRequest(p, method, path, confirm) {
   let release;
   const held = new Promise(resolve => { release = resolve; });
   const matches = url => url.pathname.startsWith('/api/v1' + path);
   // The page may be closing when a failed check releases the request: ignore that late error.
+  let sent = 0;
   const handler = async route => {
-    if (route.request().method() === method) await held;
+    if (route.request().method() === method) {
+      sent += 1;
+      await held;
+    }
     await route.continue().catch(() => undefined);
   };
   await p.route(matches, handler);
@@ -144,6 +149,14 @@ async function holdDialogRequest(p, method, path, confirm) {
     await turns(p);
     assert.equal(await dialog.count(), 1, 'the dialog stays open while its request runs');
     assert.equal(await p.evaluate(() => document.activeElement?.getAttribute('role')), 'dialog');
+    // A form with one field submits on Enter even while its button is disabled.
+    const field = dialog.locator('input:not([type=hidden])').first();
+    if (await field.count()) {
+      await field.focus();
+      await p.keyboard.press('Enter');
+      await turns(p);
+    }
+    assert.equal(sent, 1, 'the dialog sends its request once');
   } catch (error) {
     // A failed check still lets the request go, so the context closes cleanly and keeps its trace.
     await done();

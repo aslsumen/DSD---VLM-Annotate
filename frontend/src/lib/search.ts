@@ -168,9 +168,6 @@ export function videoReviewers(candidates: Candidate[]): Map<number, string> {
   return new Map([...first].map(([videoId, owner]) => [videoId, owner.reviewer]));
 }
 
-export function videoReviewer(candidates: Candidate[], videoId: number): string | null {
-  return videoReviewers(candidates).get(videoId) ?? null;
-}
 
 export function canManage(role: UserRole): boolean {
   return role === "administrator" || role === "dataset_admin";

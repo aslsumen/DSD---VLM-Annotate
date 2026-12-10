@@ -28,7 +28,8 @@
   and Escape still return it to the button that opened the dialog.
 - While a deletion or creation started from a dialog is running (video deletion, member removal, new dataset,
   invitation), Cancel is disabled and neither Escape nor a click outside closes the dialog, so a running request
-  never looks canceled. An invitation link is no longer lost by closing the dialog during its creation.
+  never looks canceled. An invitation link is no longer lost by closing the dialog during its creation, and
+  pressing Enter again in the name or e-mail field no longer creates a second dataset or invitation.
 - A thumbnail whose row was canceled while its bytes were being converted no longer enters the screen's cache.
 
 ### Known limitations

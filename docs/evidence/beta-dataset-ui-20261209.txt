@@ -138,3 +138,14 @@ With every fix, each engine:
 - qa/integration.cjs --beta: exit 0, 4 PASS
 - qa/integration.cjs --beta --scale: exit 0, 5 PASS; "Scale review 94 candidates / 20 videos; object URLs 6
   created / 6 revoked; peak live blob bytes 721617056 end 0"
+
+== Branch review before re-requesting review (2026-12-10): one request per dialog; removed videoReviewer
+npm test: 13 files, 214 tests passed. tsc -b and npm run build: passed.
+Mutation, chromium, create() and send() without the busy guard: --review-ux exit 1 (new dataset) and
+--dataset-ui exit 1 (invitation), "the dialog sends its request once: 2 !== 1".
+With the guards, each engine:
+- qa/integration.cjs (standard suite, includes dataset UI): exit 0, 17 PASS
+- qa/integration.cjs --review-ux: exit 0, 5 PASS
+- qa/session-recovery.mjs: exit 0, 4 PASS
+- qa/integration.cjs --beta: exit 0, 4 PASS
+Not rerun in this round: --beta --scale (beta.cjs and the review screen unchanged since its last pass).

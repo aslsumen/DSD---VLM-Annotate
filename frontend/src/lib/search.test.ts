@@ -8,7 +8,6 @@ import {
   summarizeSearch,
   candidateCount,
   partialLoadMessage,
-  videoReviewer,
   videoReviewers,
 } from "./search";
 
@@ -146,8 +145,9 @@ describe("review helpers", () => {
       candidate({ id: 2, annotation: annotation({ reviewer: "first", created_at: "2026-11-19T09:00:00Z" }) }),
       candidate({ id: 3, video_id: 2, annotation: annotation({ reviewer: "other" }) }),
     ];
-    expect(videoReviewer(list, 1)).toBe("first");
-    expect(videoReviewer(list, 3)).toBeNull();
+    const owners = videoReviewers(list);
+    expect(owners.get(1)).toBe("first");
+    expect(owners.get(3)).toBeUndefined();
   });
 
   it("maps every video to its first reviewer in one pass, skipping undecided videos", () => {

@@ -68,6 +68,8 @@ function NewDatasetDialog({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState<ApiError | null>(null);
 
   async function create() {
+    // Enter in the name field submits the form even while the Create button is disabled.
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {

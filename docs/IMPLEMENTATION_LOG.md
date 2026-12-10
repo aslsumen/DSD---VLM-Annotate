@@ -1434,3 +1434,15 @@ reruns. [Evidence](evidence/beta-dataset-ui-20261209.txt)
   path, so the stream abort was never recognized and the check timed out. It now records the path. `fetchMedia`
   already passed `url.href` on `main`.
 - The evidence file said the standard suite includes the Beta checks; they need `--beta`.
+
+**Branch review before re-requesting review (2026-12-10):**
+- The new dataset and invitation forms have one field and no submit button inside the form, so Enter submits them
+  even while Create is disabled. `create()` and `send()` had no busy guard: a second Enter during the request
+  created a second dataset or invitation. Both now return while busy. `holdDialogRequest` presses Enter in the
+  dialog's field during the held request and checks that one request was sent; without the guards it fails in
+  Chromium for both forms ("2 !== 1"). The defect predates this branch.
+- `videoReviewer` was only used by its tests and is removed; the test reads `videoReviewers` instead.
+- The `holdDialogRequest` comment described its return value wrongly.
+- Not changed: the search page still reads every candidate page on each 2.5 s refresh while a search runs, only to
+  count review states (several requests per refresh above 1,000 candidates). A follow-up could use
+  `candidates_total` and `reviewed_total` while the search is active.
