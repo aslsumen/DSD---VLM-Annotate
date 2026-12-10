@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { withAnnotation } from "./api";
+import { api, withAnnotation } from "./api";
 import type { Annotation, Candidate } from "../types";
 
 const base = {
@@ -42,5 +42,32 @@ describe("reversible review state", () => {
     const cleared = withAnnotation(reviewed, null);
     expect(cleared.review_state).toBe("unreviewed");
     expect(cleared.annotation).toBeNull();
+  });
+});
+
+describe("review preconditions", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("round trips detail and save validators verbatim, omitting If-Match for creates", async () => {
+    const calls: (string | null)[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+      calls.push(new Headers(init.headers).get("If-Match"));
+      return init.method === "DELETE" ? new Response(null, { status: 204 })
+        : Response.json(base, { headers: { ETag: `"${calls.length}"` } });
+    });
+    const read = await api.getReview(1);
+    const save = await api.upsertAnnotation(1, { verdict: "true_positive" }, read.etag);
+    await api.deleteAnnotation(1, save.etag!);
+    await api.upsertAnnotation(2, { verdict: "false_positive" }, null);
+    expect(calls).toEqual([null, '"1"', '"2"', null]);
+  });
+
+  it("preserves absent validators and structured conflict details", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(Response.json(base))
+      .mockResolvedValueOnce(Response.json({ code: "REVIEW_STALE_WRITE", message: "cleared", details: { current: null } }, { status: 412 })));
+    expect((await api.getReview(1)).etag).toBeNull();
+    await expect(api.upsertAnnotation(1, { verdict: "true_positive" }, '"7"')).rejects.toMatchObject({
+      status: 412, code: "REVIEW_STALE_WRITE", details: { current: null },
+    });
   });
 });

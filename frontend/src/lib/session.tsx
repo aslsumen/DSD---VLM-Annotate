@@ -11,6 +11,9 @@ import { resetWorkspaceRoute } from "./router";
 import { endSession, monitorSession, resolveSession, SESSION_ENDED, type SessionSnapshot } from "./sessionLifecycle";
 
 export interface ReviewDraft {
+  base: string | null;
+  action?: "true_positive" | "false_positive" | "clear";
+  conflict?: string;
   startText: string;
   endText: string;
   note: string;

@@ -129,8 +129,42 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
     }
     return list;
   }, [candidates, sort]);
-  const visible = useMemo(() => ordered.filter((candidate) => filter === "all" || reviewStatus(candidate) === filter), [ordered, filter]);
-  const selected = visible.find((candidate) => candidate.id === selectedId) ?? null;
+  const drafts = session.reviewDrafts;
+  const draftKey = (id: number) => `${datasetId}/${searchId}/${id}`;
+  const visible = ordered.filter(candidate => filter === "all" || reviewStatus(candidate) === filter
+    || (candidate.id === selectedId && drafts.get(draftKey(candidate.id))?.conflict !== undefined));
+  const row = visible.find(candidate => candidate.id === selectedId) ?? null;
+  const rowId = row?.id;
+  const [detail, setDetail] = useState<Awaited<ReturnType<typeof api.getReview>> | null>(null);
+  const detailRead = useRef<{ id: number; controller: AbortController } | null>(null);
+  const [detailError, setDetailError] = useState<ApiError | null>(null);
+  const [attempt, reloadDetail] = useReducer(value => value + 1, 0);
+  useEffect(() => {
+    setDetail(null);
+    setDetailError(null);
+    if (rowId === undefined) return;
+    const controller = new AbortController();
+    detailRead.current = { id: rowId, controller };
+    api.getReview(rowId, controller.signal).then(result => {
+      if (!controller.signal.aborted) {
+        const key = draftKey(result.candidate.id);
+        const local = drafts.get(key);
+        if (local && local.base !== result.etag && !local.conflict) {
+          drafts.set(key, { ...local, conflict: "The decision changed since you started editing." });
+        }
+        setDetail(result);
+        keepSaved(result.candidate);
+      }
+    }).catch(error => {
+      if (!controller.signal.aborted) setDetailError(toApiError(error));
+    });
+    return () => {
+      controller.abort();
+      detailRead.current = null;
+    };
+  }, [rowId, attempt, datasetId, searchId, session.user?.id, data.data?.startedAt]);
+  const snapshot = detail?.candidate.id === rowId ? detail : null;
+  const selected = row && (snapshot?.candidate ?? row);
   const selectedVideo = selected ? videoById.get(selected.video_id) ?? null : null;
   const duration = selectedVideo?.duration_seconds ?? (selected ? selected.preview_end_seconds : 0);
 
@@ -183,9 +217,11 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   const decided = Boolean(selected?.annotation);
   const readOnly = lockedByOther;
 
-  const drafts = session.reviewDrafts;
-  const draftKey = (id: number) => `${datasetId}/${searchId}/${id}`;
-  const draft = selected && !readOnly ? drafts.get(draftKey(selected.id)) : undefined;
+  const draft = selected ? drafts.get(draftKey(selected.id)) : undefined;
+  const missingTag = Boolean(snapshot?.candidate.annotation && !snapshot.etag);
+  const conflict = draft?.conflict || (snapshot && draft && draft.base !== snapshot.etag
+    ? "The saved decision changed since you started editing." : "");
+  const unavailable = !snapshot || missingTag || Boolean(detailError);
 
   const bounds = selected ? finalBounds(selected) : { start: 0, end: 0 };
   const startText = draft?.startText ?? String(bounds.start);
@@ -196,11 +232,11 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   const dirty = draft && ("error" in interval || interval.start !== bounds.start || interval.end !== bounds.end || note !== (selected?.annotation?.note ?? ""));
   const startValue = reviewSeconds(startText) ?? bounds.start;
   const endValue = reviewSeconds(endText) ?? bounds.end;
-  const editingDisabled = readOnly || (selected !== null && savingId === selected.id);
+  const editingDisabled = readOnly || unavailable || Boolean(conflict) || (selected !== null && savingId === selected.id);
 
   function editDraft(changes: Partial<ReviewDraft>) {
     if (!selected || editingDisabled) return;
-    drafts.set(draftKey(selected.id), { startText, endText, note, ...changes });
+    drafts.set(draftKey(selected.id), { base: snapshot!.etag, ...draft, startText, endText, note, ...changes });
     refreshDraft();
   }
 
@@ -216,8 +252,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
       setSelectedId(visible[Math.min(slot, visible.length - 1)].id);
       return;
     }
-    const first = visible.find((candidate) => !candidate.annotation
-      && drafts.has(`${datasetId}/${searchId}/${candidate.id}`))
+    const first = visible.find((candidate) => drafts.has(`${datasetId}/${searchId}/${candidate.id}`))
       ?? visible.find((candidate) => !candidate.annotation) ?? visible[0];
     setSelectedId(first.id);
   }, [visible, selected, selectedId, filter, sort, drafts, datasetId, searchId]);
@@ -271,8 +306,30 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
     setSaved((current) => ({ ...current, [candidate.id]: review }));
   }
 
+  function applyMutation(result: Awaited<ReturnType<typeof api.getReview>>) {
+    keepSaved(result.candidate);
+    if (detailRead.current?.id === result.candidate.id) {
+      detailRead.current.controller.abort();
+      setDetailError(null);
+      setDetail(result);
+    }
+  }
+
+  function rejectMutation(failure: unknown, candidate: Candidate, attempted: ReviewDraft) {
+    const error = toApiError(failure);
+    setSaveError({ id: candidate.id, error });
+    if (["REVIEW_FORBIDDEN", "REVIEW_CONFLICT", "REVIEW_STALE_WRITE"].includes(error.code)) {
+      drafts.set(draftKey(candidate.id), { ...attempted, conflict: error.message });
+      refreshDraft();
+      // Refetch the representation and validator together. Only the user may rebase a draft.
+      setDetail(null);
+      reloadDetail();
+    }
+  }
+
   async function decide(verdict: "true_positive" | "false_positive") {
-    if (!selected || readOnly || savingId !== null || "error" in interval) return;
+    if (!selected || editingDisabled || !snapshot || savingId !== null || "error" in interval) return;
+    const attempted = { base: snapshot.etag, startText, endText, note, action: verdict };
     const adjusted = interval.start !== selected.start_seconds || interval.end !== selected.end_seconds;
     setSavingId(selected.id);
     setSaveError(null);
@@ -282,9 +339,9 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
         ...(adjusted ? { corrected_start_seconds: interval.start, corrected_end_seconds: interval.end } : {}),
         note: note.trim(),
         ...(session.user ? {} : { reviewer }),
-      });
+      }, snapshot.etag);
       if (drafts.get(draftKey(selected.id)) === draft) drafts.delete(draftKey(selected.id));
-      keepSaved(withAnnotation(selected, result.annotation));
+      applyMutation(result);
       setLive(`Candidate ${verdict === "true_positive" ? "accepted" : "rejected"}.`);
       if (autoAdvance) {
         const index = visible.findIndex((candidate) => candidate.id === selected.id);
@@ -293,7 +350,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
         if (next) setSelectedId((current) => current === selected.id ? next.id : current);
       }
     } catch (failure) {
-      setSaveError({ id: selected.id, error: toApiError(failure) });
+      rejectMutation(failure, selected, attempted);
     } finally {
       setSavingId(null);
     }
@@ -301,16 +358,18 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
 
   /** Clear a decision: the candidate goes back to "unreviewed" and can be redone. */
   async function resetDecision() {
-    if (!selected || readOnly || savingId !== null) return;
+    if (!selected || editingDisabled || !snapshot?.etag || savingId !== null) return;
     setSavingId(selected.id);
     setSaveError(null);
+    const attempted = { base: snapshot.etag, startText, endText, note, action: "clear" as const };
     try {
-      await api.deleteAnnotation(selected.id);
+      await api.deleteAnnotation(selected.id, snapshot.etag);
       drafts.delete(draftKey(selected.id));
-      keepSaved(withAnnotation(selected, null));
+      const cleared = withAnnotation(selected, null);
+      applyMutation({ candidate: cleared, etag: null });
       setLive("Decision cleared. Candidate is unreviewed again.");
     } catch (failure) {
-      setSaveError({ id: selected.id, error: toApiError(failure) });
+      rejectMutation(failure, selected, attempted);
     } finally {
       setSavingId(null);
     }
@@ -501,7 +560,12 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                   role="tab"
                   aria-selected={filter === item.value}
                   className={filter === item.value ? "seg-filter__opt is-on" : "seg-filter__opt"}
-                  onClick={() => setFilter(item.value)}
+                  onClick={() => {
+                    if (item.value !== filter && item.value !== "all" && selected && reviewStatus(selected) !== item.value) {
+                      setSelectedId(null);
+                    }
+                    setFilter(item.value);
+                  }}
                 >
                   <span>{item.label}</span>
                   <span className="tabular strong">{counts[item.value]}</span>
@@ -827,7 +891,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
-                      disabled={savingId !== null}
+                      disabled={editingDisabled || savingId !== null}
                       onClick={() => void resetDecision()}
                     >
                       Clear decision (mark unreviewed)
@@ -841,7 +905,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                   <button
                     type="button"
                     className="decide__btn decide__btn--reject blueprint"
-                    disabled={savingId !== null || Boolean(inputError)}
+                    disabled={editingDisabled || savingId !== null || Boolean(inputError)}
                     onClick={() => void decide("false_positive")}
                     aria-label="Reject candidate (R)"
                   >
@@ -852,7 +916,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                   <button
                     type="button"
                     className="decide__btn decide__btn--accept blueprint"
-                    disabled={savingId !== null || Boolean(inputError)}
+                    disabled={editingDisabled || savingId !== null || Boolean(inputError)}
                     onClick={() => void decide("true_positive")}
                     aria-label="Accept candidate (A)"
                   >
@@ -862,6 +926,23 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                   </button>
                 </div>
               ) : null}
+              {detailError && <ErrorNotice error={detailError} title="Could not reload the saved decision" onRetry={reloadDetail} />}
+              {missingTag && <Notice tone="warning" title="Saved version unavailable">
+                <button type="button" onClick={reloadDetail}>Reload decision</button>
+              </Notice>}
+              {conflict && draft && <Notice tone="warning" title="Your draft is preserved">
+                <p>{conflict} {draft.action && `Attempted action: ${draft.action}.`}</p>
+                {snapshot && <p>Current saved decision: {snapshot.candidate.annotation
+                  ? `${snapshot.candidate.annotation.verdict} by ${snapshot.candidate.annotation.reviewer} · ${finalBounds(snapshot.candidate).start}–${finalBounds(snapshot.candidate).end}s · ${snapshot.candidate.annotation.note}`
+                  : "Unreviewed"}.</p>}
+                <button type="button" onClick={() => {
+                  drafts.delete(draftKey(selected.id)); setSaveError(null); refreshDraft();
+                }}>Discard local draft</button>
+                {!readOnly && !unavailable && <button type="button" onClick={() => {
+                  drafts.set(draftKey(selected.id), { ...draft, base: snapshot!.etag, conflict: "" });
+                  setSaveError(null); refreshDraft();
+                }}>Use my draft with this version</button>}
+              </Notice>}
               {saveError?.id === selected.id ? <ErrorNotice error={saveError.error} title="The decision was not saved" /> : null}
 
               <div className="review__nav">
