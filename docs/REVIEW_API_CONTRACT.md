@@ -168,6 +168,12 @@ If the version moved and the decision has since been cleared, `details.current` 
 The loser changes neither the decision nor its version. Dataset access and the
 ownership rules in §4 take precedence.
 
+On a create-only first save, keep the draft and reload the candidate to show the
+winning decision (or its cleared state) on either `412 REVIEW_STALE_WRITE` or
+`403 REVIEW_FORBIDDEN` with `details.owner`. The latter occurs when another
+annotator owns the winner. Handle other authorization failures through the
+usual access-error flow. Never retry a rejected first save as a headerless PUT.
+
 Only a single wildcard is supported on this PUT. Combining it with `If-Match`,
 repeating the field, or supplying any other value returns `400 INVALID_REVIEW_PRECONDITION`.
 Without either header the existing upsert behavior applies:
@@ -277,7 +283,7 @@ ownership continues to use the authenticated user's ID.
 | 3 | Annotator deletes another annotator's decision | `403`; the decision is still there |
 | 4 | Approved override (role per D2) | `200`; the override is recorded, the display name changes |
 | 5 | Two competing writes with the same `If-Match` | exactly one `200`; the other `412`; the first decision is intact |
-| 6 | Two first reviews of the same candidate | winner `200`; losing create-only PUT `412`, losing headerless insert `409` |
+| 6 | Two first reviews of the same candidate | winner `200`; losing create-only PUT `412` for an authorized editor or `403 REVIEW_FORBIDDEN` for another annotator; losing headerless insert `409` |
 | 7 | Unowned legacy row, annotator vs `dataset_admin` | `403` / `200` (per D4) |
 | 8 | Clear a decision, then export | the candidate is `unreviewed` and excluded by default |
 | 9 | Edit the interval, then export | `final` equals the corrected interval; `proposal` keeps the model output |

@@ -615,18 +615,25 @@ def test_candidate_scoped_mutation_rolls_back_after_row_id_reuse(auth_client, me
 
 
 @pytest.mark.parametrize(
-    ("overlap", "create_only", "status"),
-    [(False, True, 412), (True, True, 412), (True, False, 409)],
-    ids=["delayed", "overlapping", "headerless-race"],
+    ("overlap", "create_only", "loser", "status"),
+    [
+        (False, True, "dataset_admin", 412),
+        (True, True, "dataset_admin", 412),
+        (True, False, "dataset_admin", 409),
+        (True, True, "second_annotator", 403),
+    ],
+    ids=["delayed", "overlapping", "headerless-race", "two-annotators"],
 )
-def test_create_only_preserves_first_decision(auth_client, monkeypatch, overlap, create_only, status):
+def test_create_only_preserves_first_decision(auth_client, monkeypatch, overlap, create_only, loser, status):
     from app.api import candidates as candidates_api
 
-    _, _, people, candidates = _dataset_review(auth_client)
+    admin, dataset, people, candidates = _dataset_review(auth_client)
+    if loser == "second_annotator":
+        people[loser] = _second_annotator(auth_client, admin, dataset["id"])
     candidate_id = candidates[0]
     path = f"/api/v1/candidates/{candidate_id}"
     first = {**_headers(people, "annotator"), "If-None-Match": "*"}
-    second = {**_headers(people, "dataset_admin"), "If-None-Match": "*"}
+    second = {**_headers(people, loser), "If-None-Match": "*"}
     if not create_only:
         del second["If-None-Match"]
     for headers in (first, second):
@@ -637,7 +644,7 @@ def test_create_only_preserves_first_decision(auth_client, monkeypatch, overlap,
 
     def pause_after_read(session, principal, candidate, annotation):
         original(session, principal, candidate, annotation)
-        if overlap and annotation is None and principal.user.id == people["dataset_admin"]["user_id"]:
+        if overlap and annotation is None and principal.user.id == people[loser]["user_id"]:
             selected.set()
             assert resume.wait(10)
 
@@ -657,10 +664,15 @@ def test_create_only_preserves_first_decision(auth_client, monkeypatch, overlap,
     assert refused.status_code == status, refused.text
     winner = saved.json()["annotation"]
     assert winner["reviewer_user_id"] == people["annotator"]["user_id"]
-    assert refused.json()["code"] == ("REVIEW_STALE_WRITE" if create_only else "REVIEW_CONFLICT")
-    assert refused.json()["details"]["current"] == winner
+    if status == 403:
+        assert refused.json()["code"] == "REVIEW_FORBIDDEN"
+        assert refused.json()["details"] == {"owner": winner["reviewer"]}
+    else:
+        assert refused.json()["code"] == ("REVIEW_STALE_WRITE" if create_only else "REVIEW_CONFLICT")
+        assert refused.json()["details"]["current"] == winner
     kept = auth_client.get(path, headers=first)
     assert kept.json()["annotation"] == winner
+    assert kept.json()["review_version"] == saved.json()["review_version"]
     assert kept.headers["etag"] == saved.headers["etag"]
     assert "X-Review-Precondition" not in saved.headers
 
