@@ -49,6 +49,7 @@ VLM_Annotate_Beta_Work_Distribution_and_Action_Plan_*.pdf
 # ---- Agent/editor scratch ----
 .audit-tmp/
 tmp/
+.tmp/
 *.db
 *.sqlite
 *.sqlite3
