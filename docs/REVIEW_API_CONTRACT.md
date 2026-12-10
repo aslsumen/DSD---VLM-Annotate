@@ -1,7 +1,7 @@
 # Review decision contract (Beta)
 
-**Status:** D1–D5 agreed by Gioele on 9 Dec (formal PO sign-off pending); phases 1 and 2 implemented
-**Date:** 2026-12-08, updated 2026-12-09 · **Owner:** Lluís (review integrity, #68)
+**Status:** D1–D5 and REV-5 formally confirmed by Judith (Product Owner) on 10 Dec 2026; phases 1 and 2 implemented
+**Date:** 2026-12-10 · **Owner:** Lluís (review integrity, #68)
 **Refs:** #68 · REV-3 / REV-5 · reversible review (5 Dec 2026) · `docs/QA_FRONTEND_DATASET_SEARCH_BETA.md`
 **Verified against:** `main` @ `2f5cee5`
 
@@ -206,14 +206,13 @@ Already true today; stated here so it is contractual rather than accidental:
 - The export contains the **latest saved decision only**. There is no review history in the archive.
 - `final.start_seconds` / `final.end_seconds` are the corrected bounds when the annotator set them,
   otherwise the model proposal. `proposal` and `corrected` are both kept, so the original is never lost.
-- `reviewer` is the saved display name and `reviewed_at` is the row's `updated_at`.
+- `reviewed_at` is the row's `updated_at`. Whether the export must include the reviewer's full name remains an open question (§9).
 - A cleared decision exports as `unreviewed`, and is excluded unless the export was requested with
   `include_unreviewed=true`. **A cleared decision is never exported as a rejection.**
 - The export is a snapshot taken when the job runs. Editing a decision afterwards does not modify an
   archive that already exists.
 
-**[D3]** asks the Product Owner to confirm "latest only, no history" — the customer never asked for
-history, so this is the recommendation.
+**D3 confirmed:** the export contains the latest saved decision only; review history is not included.
 
 ---
 
@@ -235,28 +234,25 @@ history, so this is the recommendation.
 
 ---
 
-## 9. Open decisions (Product Owner)
+## 9. Product Owner decisions (confirmed)
 
-| ID | Question | Recommendation | Blocks |
-|---|---|---|---|
-| **D1** | Can an annotator change or clear a decision they already saved? | **Yes.** The product has been reversible since 5 Dec and the customer asked for it on 4 Dec | Nothing — already implemented; confirm it stays |
-| **D2** | Who may override someone else's decision? | **`dataset_admin` of that dataset and `administrator`.** Not annotators | §4 override columns |
-| **D3** | Does the export carry the full review history? | **No, latest decision only** | None (already the behaviour); confirm no change needed |
-| **D4** | What happens to legacy rows with a free-text reviewer? | **Unowned → administrators and the dataset's `dataset_admin` only** | §4 legacy row |
-| **D5** | What should the reviewer column display? | **The full name**; identity is the FK, not the text | Cosmetic; does not block |
+| ID | Confirmed position | Contract behaviour |
+|---|---|---|
+| **D1 — Reversible decisions** | A saved decision can be changed or cleared. | The decision owner may edit or clear their saved decision. |
+| **D2 — Scoped overrides** | Administrators and Dataset Administrators can override another user's decision within their authority. | Overrides are authorized per candidate and dataset; annotators cannot override another user's decision. |
+| **D3 — Export history** | Only the latest decision is retained/exported; no review history. | Exports contain the latest saved decision only. |
+| **D4 — Unowned decisions** | Only privileged roles (Administrator or Dataset Administrator) can modify decisions without a recorded owner. | Annotators cannot modify unowned/legacy decisions. |
+| **D5 — Reviewer identity** | Use the authenticated user's ID for ownership and full name for display. | `reviewer_user_id` determines ownership; the authenticated user's full name is the display value. |
 
-Until D2 and D4 are answered, only the annotator column of §4 can be implemented.
+**Formal confirmation — Judith, Product Owner, 10 Dec 2026:** D1–D5 are confirmed as stated above.
 
-**Answered 2026-12-09.** Gioele checked the five questions against the requirements, the design
-document and the 4 December customer transcript: D1 yes, D2 yes (`administrator` and `dataset_admin`
-within their scope, supported by Gordan's feedback), D3 latest decision only (explicitly requested by
-Gordan), D4 yes as the safe default, D5 yes. Judith's formal confirmation is still pending, so the
-answers are treated as agreed but not signed off.
+**REV-5 approved.** The revised candidate-level ownership model is confirmed: multiple annotators may
+review different candidates from one video, and each saved decision belongs to its owner. An owner
+may edit or clear their decision; an Administrator or Dataset Administrator may override within
+their authority. Permissions apply per candidate, not to the video as a whole.
 
-**REV-5.** The same review recommends rewording REV-5 to match this model: several annotators may
-review different candidates of one video, and each saved decision belongs to the person who saved it.
-The requirement currently describes a final, video-wide decision; it should be updated when the PO
-confirms.
+**Open question — export reviewer name.** Should exports include the reviewer's full name? This is
+separate from D5, which confirms the identity used for ownership and the name displayed in the review UI.
 
 ---
 
