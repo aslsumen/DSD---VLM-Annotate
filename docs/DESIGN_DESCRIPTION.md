@@ -95,7 +95,7 @@ deployment packaging.
 | ModelConfig | id, provider_type, model_name, frame_rate, resolution, parameters | `api` or `self_hosted`; makes KPIs reproducible |
 | Candidate | id, search_id, video_id, original_start_s, original_end_s, start_s, end_s, confidence, preview_key, review_version, needs_review, review_reasons | `review_version` increases on every save and clear (§6.1); flags from ENG-6 |
 | Annotation | id, candidate_id (unique), verdict, corrected_start_s, corrected_end_s, note, reviewer_user_id (nullable FK), reviewer, created_at, updated_at | At most one current decision per candidate; no row = unreviewed. Raw times stay on Candidate |
-| Export | id, dataset_id, search_id (optional), status, storage_key, include_rejected, created_by, timestamps | Async (EXP-1) |
+| Export | id, dataset_id, search_id (optional), status, storage_key, include_unreviewed, created_by, timestamps | Async (EXP-1) |
 
 Relations: Dataset 1–N Video/Search/Assignment; Search 1–N Candidate; Candidate N–1 Video; Candidate 1–0..1 Annotation; User 1–N Annotations; User 1–N Sessions,
 Assignments, Searches. Deleting a dataset cascades its videos/searches/candidates/assignments; users are
@@ -119,7 +119,10 @@ Full API contract: [REVIEW_API_CONTRACT.md](REVIEW_API_CONTRACT.md).
 
 - **Identity:** `reviewer_user_id` decides ownership; `reviewer` is only the display name. With a session, both
   come from the authenticated user, never from the request body.
-- **Authorization** (dataset members; non-members get `404`):
+- **Dataset access** (checked first, authentication enabled): an anonymous request gets `401`; a Dataset
+  Administrator or Annotator who is not a member of the dataset gets `404`; an Administrator needs no membership.
+- **Authorization** (callers with dataset access; `403 REVIEW_FORBIDDEN` = has access but may not change this
+  decision):
 
 | Existing decision | Administrator | Dataset Administrator (member) | Annotator (member) |
 |---|---|---|---|
@@ -144,8 +147,11 @@ Full API contract: [REVIEW_API_CONTRACT.md](REVIEW_API_CONTRACT.md).
 4. Search state aggregates video jobs: `queued → running → done`, or `failed` with per-video partial results.
 5. Review reads candidates across all videos of the search in one list; decisions create, update or
    delete the candidate's Annotation (§6.1).
-6. Export re-cuts adjusted clips as needed and writes the JSON artifact asynchronously, using only the latest
-   saved decision.
+6. Export runs asynchronously and writes a ZIP (OpenLABEL JSON, CSV, manifest, clips) with every reviewed
+   candidate, accepted or rejected; unreviewed ones only with `include_unreviewed=true`. It uses the decision
+   saved when the export job runs; later edits do not change an existing archive. Corrected bounds are written
+   to the metadata, but the MP4 is a copy of the original preview clip. **Target, not implemented:** re-cutting
+   clips to the corrected bounds.
 
 ## 8. Detection engine (v1.1 §6.1, adapted)
 

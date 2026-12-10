@@ -108,8 +108,8 @@ Status column: **I** implemented in the current repository · **P** partial · *
 
 | ID | Requirement | Priority | Source | Status |
 |---|---|---|---|---|
-| EXP-1 | Export accepted annotations of a dataset as **JSON** (dataset, video, prompt, start/end), based on the customer's OpenLABEL example; one action may have several intervals; only Admin/Dataset Admin. Only the latest saved decision is exported, with no review history (CM3) | Must | CM/CE | **I** (project export ZIP contains `openlabel.json`, OpenLABEL 1.0.0, one action per candidate; a dataset-scoped export exists since 2026-12-08 as `POST/GET /api/v1/datasets/{id}/exports` — it covers every search of the dataset and carries each item's search prompt; a per-search scope is still missing) |
-| EXP-2 | Optionally include rejected candidates as negatives | Could | T | **P** (include-unreviewed flag exists; semantics differ) |
+| EXP-1 | Export accepted annotations of a dataset as **JSON** (dataset, video, prompt, start/end), based on the customer's OpenLABEL example; one action may have several intervals; only Admin/Dataset Admin. Only the latest saved decision is exported, with no review history (CM3) | Must | CM/CE | **P** (accepted-only selection is not implemented: the export includes every reviewed candidate, accepted or rejected, labelled by verdict; a cleared decision counts as unreviewed and is included only with `include_unreviewed=true`. Project export ZIP contains `openlabel.json`, OpenLABEL 1.0.0, one action per candidate; a dataset-scoped export exists since 2026-12-08 as `POST/GET /api/v1/datasets/{id}/exports` — it covers every search of the dataset and carries each item's search prompt; a per-search scope is still missing) |
+| EXP-2 | Optionally include rejected candidates as negatives | Could | T | **P** (rejected candidates are always included, labelled by verdict; there is no option to exclude them. Whether to keep them as negatives is open) |
 | EXP-3 | Automatic video summary and keyword tags for search/filter; may be included in export | Could (not MVP) | CM/CE | **N** |
 | EXP-4 | Review/edit summary and tags | Could (lowest) | CE-2 | **N** |
 
@@ -247,7 +247,9 @@ invitation.
 | DS-1/2/3, DS-4/5 | `backend/app/api/videos.py`, `projects.py`; `services/storage.py`, `media.py` | `test_api_videos.py`, smoke |
 | PR-1 | `models.Search`/`SearchVideo`, `api/searches.py` | `test_searches.py` (fan-out, status aggregation, idempotency request scope, cancel/restart, candidate paging) |
 | DET-2/3/4 | `services/pipeline.py`, `worker.py`, `models.ProcessingJob/Candidate` | `test_flow.py`, `test_worker.py` |
-| REV-1…5 | `api/candidates.py` (incl. `GET /candidates/{id}/thumbnail`), `frontend/src/pages/ReviewPage.tsx` | `test_flow.py`, `test_dataset_authz.py` (thumbnail matrix), `test_review_reversible.py`, `test_review_ownership.py`, `test_review_integrity_migration.py`, UI E2E report |
+| REV-1…4 | `api/candidates.py` (incl. `GET /candidates/{id}/thumbnail`), `frontend/src/pages/ReviewPage.tsx` | `test_flow.py`, `test_dataset_authz.py` (thumbnail matrix), UI E2E report |
+| REV-3/5 (backend) | `api/candidates.py`: ownership and conditional writes (#88); consistent decision/`ETag` responses, candidate-scoped mutations and owner migration (#89) | `test_review_reversible.py`, `test_review_ownership.py`, `test_review_integrity_migration.py` |
+| REV-3/5 (UI) | `frontend/src/pages/ReviewPage.tsx` | UI E2E report is baseline evidence only; REV-5 is **partial**: video-wide lock by display name (also for override roles), save and clear omit `If-Match`. **To verify in the browser:** per-candidate permissions, authorized override, `412`/`409` handling |
 | EXP-1/2 | `api/exports.py` (dataset-scoped) + `services/pipeline.py` (ZIP export) — the JSON export still comes from the project ZIP | `test_flow.py`, `test_dataset_export.py` |
 | USR-1…5 | `api/auth.py`, `security.py`, `deps.py`, `models.User/Invitation/UserSession` | `test_auth.py` |
 | DS-1/2/3 (access) | `api/datasets.py`, `app/access.py`, `models.Dataset/DatasetMembership` | `test_datasets.py`, `test_auth.py`, `test_dataset_authz.py` |
