@@ -3,6 +3,7 @@ name: Frontend CI
 on:
   pull_request:
     branches: [main, ci/infrastructure]
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main, ci/infrastructure]
 
@@ -12,6 +13,7 @@ permissions:
 jobs:
   frontend:
     name: Frontend checks
+    if: github.event.action != 'edited' || github.event.changes.base
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -24,6 +26,8 @@ jobs:
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: '22.x'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - name: Vitest
         run: npm test
