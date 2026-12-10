@@ -233,3 +233,39 @@ def test_bootstrap_rejects_non_ascii_token_without_crashing(auth_client) -> None
     )
     assert response.status_code == 403
     assert response.json()["code"] == "INVALID_BOOTSTRAP_TOKEN"
+
+
+def test_email_validation_matches_legacy_acceptance() -> None:
+    from app.api.auth import _is_email
+
+    valid = ["a@b.co", "a@b..c", "a@.b.c", "a@b.c.", "user+tag@sub.dom.io", "a-b@x.yz"]
+    invalid = ["", "a@b", "a b@c.d", "@b.c", "a@", "a@@b.c", "a@ b.c", "a@.b", "a@b."]
+    for address in valid:
+        assert _is_email(address), address
+    for address in invalid:
+        assert not _is_email(address), address
+
+
+def test_email_validation_stays_linear_on_adversarial_input() -> None:
+    import time
+
+    from app.api.auth import _is_email
+
+    candidate = "a@" + "a" * 10_000  # the shape that made the old regex quadratic
+    start = time.perf_counter()
+    assert not _is_email(candidate)
+    assert time.perf_counter() - start < 0.1
+
+
+def test_login_accepts_existing_account_with_legacy_email(auth_client) -> None:
+    bootstrap_admin(auth_client, email="legacy@b..c", password="legacy-password")
+    session = login_user(auth_client, "legacy@b..c", "legacy-password")
+    assert session["access_token"]
+
+
+def test_invitation_accepts_legacy_email_shape(auth_client) -> None:
+    admin = bootstrap_admin(auth_client)
+    invitation = invite_user(auth_client, admin["access_token"], "invitee@d..e")
+    invited = accept_invitation(auth_client, invitation["token"], "Ina Invitee")
+    assert invited["user"]["email"] == "invitee@d..e"
+
