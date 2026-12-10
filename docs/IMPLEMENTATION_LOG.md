@@ -1446,3 +1446,40 @@ reruns. [Evidence](evidence/beta-dataset-ui-20261209.txt)
 - Not changed: the search page still reads every candidate page on each 2.5 s refresh while a search runs, only to
   count review states (several requests per refresh above 1,000 candidates). A follow-up could use
   `candidates_total` and `reviewed_total` while the search is active.
+## 2026-12-10 — Uploads spool to a temp dir the launcher controls
+
+**Goal:** dataset video uploads failed with `400 HTTP_400` / "There was an error parsing the body" for files over
+1 MB, and worked only after `TEMP`/`TMP` were repointed at a writable directory by hand.
+
+**Cause.** Starlette spools every multipart part over 1 MB to a real file in the system temp directory
+(`spool_max_size = 1024 * 1024`, `SpooledTemporaryFile(max_size=…)` in `starlette/formparsers.py`). When that write
+raises `OSError` — temp dir missing, read-only, full, or held by antivirus — FastAPI's blanket handler
+(`fastapi/routing.py:495-499`, `except Exception`) turns it into a bare 400 with that message, so the request never
+reaches `ingest_video` and nothing is logged. Malformed multipart is excluded: it would surface as
+`"Invalid multipart data."`, and an oversized file part is never size-checked at parse time.
+
+**Changed:**
+- `scripts/vlm.ps1` — new `Use-DataTempDir` runs on `start`, before the API and worker are spawned: it creates
+  `<data dir>/tmp`, writes a 2 MB probe file to prove the directory is writable (and throws naming the directory
+  otherwise), then sets `$env:TEMP` and `$env:TMP` so both child processes inherit it.
+- `docs/INSTALLATION_MANUAL.md` — §3.2 describes the Windows temp dir and why it exists; §8 gained a row for
+  `400 HTTP_400` "There was an error parsing the body" on upload.
+- `.gitignore` — `.tmp/` ignored (the hand-made directory from the debugging session).
+
+**Verification:** confirmed by the user's own run, not by this session — the same 11 MB upload that returned 400
+before returned `201 Created` once `TEMP`/`TMP` pointed at a writable directory, with the API and worker restarted
+through `scripts\vlm.ps1 start`. The shell executor here is a no-op, so the script was not executed or tested, and
+the probe's 2 MB write was not exercised.
+
+**Decisions / trade-offs:** Windows only. An earlier revision also changed `scripts/vlm.sh` (a `TMPDIR` export plus
+the same probe); it was reverted because macOS already worked, the change could not be tested from this session, and
+it would have moved a working platform's temp files into the data dir. The temp dir lives under `VLM_DATA_DIR` rather
+than a fixed `.tmp` at the repository root, so it follows the data source (including `-EnvFile`/`VLM_DATA_DIR`
+overrides) and is covered by the same backup/cleanup boundary as uploads and logs. The launcher sets the variables
+for the child processes only; starting `uvicorn` by hand still depends on the machine's temp dir, which the
+troubleshooting row documents.
+
+**Open items / blockers:** no automated test covers the temp-dir setup (the script has no test harness); the 2 MB
+probe adds a start-up write; uploads spool to the data drive, so a full data volume now fails uploads earlier than
+before; and a spool file left behind by a crashed API is never pruned, since `storage_gc` only sweeps `storage/`.
+
