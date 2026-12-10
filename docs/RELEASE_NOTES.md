@@ -21,6 +21,12 @@
 - Removing an Administrator member says that they keep access, since Administrators open every dataset.
 - The review list looks up each video's reviewer in a table built once per list change, instead of rescanning the
   whole list for every row.
+- Dialogs keep keyboard focus inside while open: Tab and Shift+Tab cycle through their controls (also in Safari,
+  which skips buttons by default), and focus moves to the dialog as soon as its buttons are disabled by a request in
+  flight. A parent re-render no longer sends focus to the page behind and back. After a member or a video is
+  removed, focus goes to the member e-mail field or the Videos heading instead of being lost with the row; Cancel
+  and Escape still return it to the button that opened the dialog.
+- A thumbnail whose row was canceled while its bytes were being converted no longer enters the screen's cache.
 
 ### Known limitations
 

@@ -15,6 +15,16 @@ exports.runDatasetUi = async function runDatasetUi({
   const memberRow = (p, text) => p.locator('.members tbody tr').filter({hasText: text});
   const dialog = p => p.getByRole('dialog');
   const removeButton = (p, name) => p.getByRole('button', {name: 'Remove ' + name, exact: true});
+  /**
+   * The focused element: "dialog" for the dialog panel, a control of the dialog by its text,
+   * anything else as "outside: " + its #id, accessible label or tag (BODY when focus is lost).
+   */
+  const focused = p => p.evaluate(() => {
+    const active = document.activeElement;
+    if (active?.getAttribute('role') === 'dialog') return 'dialog';
+    if (active?.closest('[role=dialog]')) return active.textContent.trim();
+    return 'outside: ' + (active?.id ? '#' + active.id : active?.getAttribute('aria-label') || active?.tagName);
+  });
   async function invite(email, role) {
     const created = await s.json('post', '/auth/invitations', 201, {...admin, data: {email, role}});
     await s.call('post', '/auth/accept-invitation', 201, {data: {token: created.token, full_name: 'QA ' + email.split('@')[0], password}});
@@ -83,31 +93,56 @@ exports.runDatasetUi = async function runDatasetUi({
     assert.ok((await members()).includes(newcomer));
 
     // Removal asks first, keeps the row on Cancel, and revokes access on confirmation.
-    await removeButton(p, 'New Comer').click();
+    // The dialog is driven from the keyboard, as a keyboard user would (WAI-ARIA dialog pattern).
+    await removeButton(p, 'New Comer').focus();
+    await p.keyboard.press('Enter');
     await dialog(p).getByText('The review decisions they saved are kept.', {exact: false}).waitFor();
-    await dialog(p).getByRole('button', {name: 'Cancel'}).click();
+    // Focus starts on Cancel and stays in the dialog both ways.
+    assert.equal(await focused(p), 'Cancel');
+    const tabs = [];
+    for (const key of ['Shift+Tab', 'Shift+Tab', 'Tab', 'Tab', 'Tab']) {
+      await p.keyboard.press(key);
+      tabs.push(await focused(p));
+    }
+    assert.deepEqual(tabs, ['Remove member', 'Cancel', 'Remove member', 'Cancel', 'Remove member']);
+    // Escape cancels and gives focus back to the button that opened the dialog.
+    await p.keyboard.press('Escape');
     await dialog(p).waitFor({state: 'detached'});
+    assert.equal(await focused(p), 'outside: Remove New Comer');
     assert.ok((await members()).includes(newcomer));
     // A typed address enables Add member, so the lock checked below comes from the running removal.
     const submit = p.locator('.members form button[type=submit]');
     await field(p).fill(spare);
     assert.ok(await submit.isEnabled());
-    await removeButton(p, 'New Comer').click();
+    await removeButton(p, 'New Comer').focus();
+    await p.keyboard.press('Enter');
+    assert.equal(await focused(p), 'Cancel');
     // While the removal runs, only the dialog says so: the add form stays "Add member", disabled.
     let release;
     const held = new Promise(r => { release = r; });
     const deleting = url => url.pathname.startsWith('/api/v1' + base + '/members/');
     await p.route(deleting, async route => { await held; await route.continue(); });
-    await dialog(p).getByRole('button', {name: 'Remove member'}).click();
+    await p.keyboard.press('Tab');
+    assert.equal(await focused(p), 'Remove member');
+    await p.keyboard.press('Enter');
     await dialog(p).getByRole('button', {name: 'Removing…'}).waitFor();
+    // Both dialog buttons are now disabled. Focus is on the dialog before any other key is
+    // pressed (Chromium would drop it to the page, WebKit would keep it on a disabled button).
+    assert.equal(await focused(p), 'dialog');
     assert.equal(await submit.innerText(), 'Add member');
     assert.ok(await submit.isDisabled());
+    for (const key of ['Tab', 'Shift+Tab']) {
+      await p.keyboard.press(key);
+      assert.equal(await focused(p), 'dialog');
+    }
     release();
     await p.getByText('New Comer was removed from this dataset.', {exact: false}).waitFor();
     await p.unroute(deleting);
+    await memberRow(p, newcomer).waitFor({state: 'detached'});
+    // The row and its Remove button are gone: focus goes to the add form, which stays.
+    assert.equal(await focused(p), 'outside: #member-email');
     assert.ok(await submit.isEnabled());
     await field(p).fill('');
-    await memberRow(p, newcomer).waitFor({state: 'detached'});
     assert.ok(!(await members()).includes(newcomer));
 
     // Someone else removed the member first: the list catches up instead of failing.
@@ -117,6 +152,7 @@ exports.runDatasetUi = async function runDatasetUi({
     await dialog(p).getByRole('button', {name: 'Remove member'}).click();
     await p.getByText(spareMember.full_name + ' is no longer a member of this dataset.').waitFor();
     await memberRow(p, spare).waitFor({state: 'detached'});
+    assert.equal(await focused(p), 'outside: #member-email');
 
     // An Administrator listed as a member keeps access: the dialog must not promise otherwise.
     const globalAdmin = 'ui-global-admin@example.test';

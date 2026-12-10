@@ -1384,3 +1384,36 @@ reruns. [Evidence](evidence/beta-dataset-ui-20261209.txt)
   enabled again after it.
 - Checked by mutation in Chromium: without `busy !== null` on Add member the removal check fails; with Accept
   always disabled, the Refresh check fails and a trace archive is written.
+
+**PR #90 review (2026-12-10):**
+- Keyboard focus could leave the member-removal confirmation: Shift+Tab from Cancel reached the "Remove …" button
+  behind it. `Dialog` (shared by six dialogs) now moves focus itself on every Tab and Shift+Tab, wrapping at both
+  ends (`trappedFocus` in `lib/focus.ts`). It does so for every move, not only at the ends, because WebKit, like
+  Safari, skips buttons on Tab by default and left the dialog for a page field. While every control is disabled
+  (a removal in flight), focus stays on the dialog itself. `onClose` is read through a ref: the effect depended on
+  it, and a parent that passed a new function on each render sent focus to the page behind and back.
+- A thumbnail whose row was canceled while `toDataUrl` converted its bytes still entered the screen's cache. The
+  store now checks the signal after extraction, before caching.
+- The browser check of the removal now reads the focused element: Cancel first, Tab and Shift+Tab inside, and the
+  dialog itself while the removal runs. With the previous `Dialog` it fails in Chromium (focus on "Remove …").
+  The new thumbnail test fails on the previous store.
+- Results: 214 unit tests, type check and build pass; dataset UI (11) in Chromium and WebKit; full integration (17)
+  in Chromium; review UX (5) and session recovery (4) in both. The WebKit intermittence reported in the review
+  (2 passes in 3, a review note found empty after an authentication outage) is still open.
+
+**PR #90, second review (2026-12-10):**
+- Confirming a removal with Enter disabled both dialog buttons: Chromium then dropped focus to `BODY`, WebKit kept
+  it on the disabled button, and the dialog got it back only at the next Tab. A `MutationObserver` in `Dialog` now
+  moves focus to the dialog as soon as the focused control is disabled or removed. The previous check pressed Tab
+  before reading focus; it now reads focus first.
+- After a removal, `Dialog` gave focus back to the row's Remove button, which then left with the row (`BODY` in
+  Chromium, `main#main` in WebKit). `Dialog` takes an optional `returnFocus`; the members panel passes the e-mail
+  field after a removal (also when the member was already gone), and Cancel or Escape still return focus to the
+  opening button. The video deletion dialog had the same loss and now gives focus to the Videos heading.
+- The browser check drives the removal from the keyboard (Enter to open, Escape to cancel, Tab and Enter to
+  confirm) and reads focus at each step. Checked by mutation: without the observer it fails in Chromium (`BODY`)
+  and WebKit (`Removing…`); without `returnFocus` it fails in both. The integration lifecycle check reads the focus
+  after a video is deleted.
+- The click-then-response pattern is gone from the remaining suites: `boundary`, the search start retry and the
+  failed-video retry in `qa/integration.cjs`, the accept in `qa/beta.cjs` and the two waits in
+  `qa/session-recovery.mjs` now await the click and the network event together.

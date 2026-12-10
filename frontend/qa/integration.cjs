@@ -426,9 +426,11 @@ async function boundary(s, p, project) {
   await review(s, p, project, await login(s));
   for (const [label, verdict] of [['Accept candidate (A)', 'true_positive'], ['Reject candidate (R)', 'false_positive']]) {
     assert.equal(Number(await field(p,'end').inputValue()), video.duration_seconds);
-    const saved = p.waitForResponse(r => annotation(r.request()));
-    await p.getByRole('button',{name:label,exact:true}).click();
-    const response = await saved;
+    // Awaited together, so a timeout of either is caught here and QA_TRACE can still save the trace.
+    const [response] = await Promise.all([
+      p.waitForResponse(r => annotation(r.request())),
+      p.getByRole('button',{name:label,exact:true}).click(),
+    ]);
     assert.equal(response.status(),200);
     const record = await response.json();
     assert.equal(record.annotation.verdict, verdict);
@@ -501,9 +503,10 @@ async function datasetLifecycle(s, p, fixture) {
   }, {times:1});
   await p.getByRole('button',{name:'Run search'}).click();
   await p.getByText('Search launch could not be confirmed',{exact:true}).waitFor();
-  const created = p.waitForResponse(r => r.url().endsWith(base+'/searches') && r.request().method()==='POST');
-  await p.getByRole('button',{name:'Retry starting search'}).click();
-  const replay = await created;
+  const [replay] = await Promise.all([
+    p.waitForResponse(r => r.url().endsWith(base+'/searches') && r.request().method()==='POST'),
+    p.getByRole('button',{name:'Retry starting search'}).click(),
+  ]);
   assert.ok(keys[0]);
   assert.equal(replay.request().headers()['idempotency-key'],keys[0]);
   const history = await s.json('get',base+'/searches',200,{headers:admin});
@@ -533,9 +536,11 @@ async function datasetLifecycle(s, p, fixture) {
   await dbEdit(s, "UPDATE processing_jobs SET status='failed', error_message='Synthetic worker failure' WHERE id=? AND status='canceled'",String(failed));
   await p.reload();
   await p.getByText('1 canceled · 1 failed · Synthetic worker failure',{exact:true}).waitFor();
-  const retried = p.waitForResponse(r => r.url().endsWith('/retry'));
-  await p.getByRole('button',{name:'Retry failed videos'}).click();
-  const updated = await (await retried).json();
+  const [retried] = await Promise.all([
+    p.waitForResponse(r => r.url().endsWith('/retry')),
+    p.getByRole('button',{name:'Retry failed videos'}).click(),
+  ]);
+  const updated = await retried.json();
   assert.equal(updated.queued_videos,1);
   assert.notEqual(updated.videos[0].job_id,failed);
   assert.equal(updated.videos[1].job_id,result.videos[1].job_id);
@@ -597,6 +602,8 @@ async function datasetLifecycle(s, p, fixture) {
   await p.getByRole('button',{name:'Delete second.mp4'}).click();
   await p.getByRole('button',{name:'Delete video',exact:true}).click();
   await p.getByText('second.mp4',{exact:true}).waitFor({state:'detached'});
+  // The deleted row took its Delete button: focus goes to the Videos heading, not to the page.
+  assert.equal(await p.evaluate(() => document.activeElement?.id), 'videos-heading');
   assert.equal((await s.json('get',base+'/videos',200,{headers:admin})).length,1);
   await p.goto(s.base + '/#/workspace/datasets/' + fixture.id);
   await p.getByRole('alert').waitFor();

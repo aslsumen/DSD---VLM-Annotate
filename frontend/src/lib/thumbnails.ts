@@ -85,6 +85,9 @@ export function createThumbnailStore(
       try {
         signal.throwIfAborted();
         const url = await extract(candidate, signal);
+        // The extractor may finish after the row was canceled (for instance while converting
+        // the bytes): a canceled picture stays out of the cache, like any canceled read.
+        signal.throwIfAborted();
         cache.set(candidate.id, url);
         return url;
       } catch (error) {

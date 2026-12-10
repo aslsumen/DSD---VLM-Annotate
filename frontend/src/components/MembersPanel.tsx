@@ -3,7 +3,7 @@
  * or remove a member. Shown to Administrators and Dataset Administrators; the
  * removal rules mirror the API, which keeps the person's review decisions.
  */
-import { useCallback, useState, type FormEvent } from "react";
+import { useCallback, useRef, useState, type FormEvent } from "react";
 
 import { api, toApiError, type ApiError } from "../lib/api";
 import { formatDate } from "../lib/format";
@@ -30,6 +30,9 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
   const closeInvite = useCallback(() => setInvite(null), []);
   const [removing, setRemoving] = useState<DatasetMember | null>(null);
   const [removeFailure, setRemoveFailure] = useState<ApiError | null>(null);
+  const emailField = useRef<HTMLInputElement>(null);
+  // The removed member's row goes with its Remove button, so focus then goes to the add form.
+  const memberGone = useRef(false);
   const viewer = { role: session.role, userId: session.user?.id ?? null };
 
   const suggestions = assignableUsers(users.data ?? [], members.data ?? []);
@@ -54,6 +57,7 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
   }
 
   function confirmRemoval(member: DatasetMember) {
+    memberGone.current = false;
     setRemoveFailure(null);
     setRemoving(member);
   }
@@ -76,6 +80,7 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
           ? `${name} is no longer listed as a member. As an Administrator, they still open every dataset.`
           : `${name} was removed from this dataset. Their review decisions are kept.`,
       );
+      memberGone.current = true;
       setRemoving(null);
       members.reload();
     } catch (error) {
@@ -83,6 +88,7 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
       if (failure.code === "MEMBER_NOT_FOUND") {
         // Removed elsewhere in the meantime: the list was out of date.
         setAdded(removeMemberErrorMessage(failure, name));
+        memberGone.current = true;
         setRemoving(null);
         members.reload();
       } else {
@@ -105,6 +111,7 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
           <label htmlFor="member-email">Email of an existing account</label>
           <input
             id="member-email"
+            ref={emailField}
             className="input"
             type="email"
             list={suggestions.length > 0 ? "member-suggestions" : undefined}
@@ -198,6 +205,7 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
         <Dialog
           title={`Remove ${removing.full_name || removing.email}?`}
           onClose={closeRemoval}
+          returnFocus={() => (memberGone.current ? emailField.current : null)}
           actions={
             <>
               <button type="button" className="btn btn-ghost" disabled={busy !== null} onClick={closeRemoval}>

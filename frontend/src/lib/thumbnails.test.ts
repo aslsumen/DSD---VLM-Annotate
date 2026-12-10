@@ -95,6 +95,24 @@ describe("createThumbnailStore", () => {
     expect(started).toEqual([1, 1]);
   });
 
+  it("does not cache a picture that arrives after its read was canceled", async () => {
+    const controller = new AbortController();
+    // The extractor ignores the signal, as a byte conversion past the last abort check does.
+    let finish!: (url: string) => void;
+    const extract = vi.fn(() => new Promise<string>((resolve) => { finish = resolve; }));
+    const store = createThumbnailStore(extract, 1);
+    const load = store.load(candidate(1), controller.signal);
+    await turn();
+    controller.abort();
+    finish("data:late");
+    await expect(load).rejects.toMatchObject({ name: "AbortError" });
+    expect(store.peek(1)).toBeUndefined();
+    // The slot is freed and a new read is made.
+    extract.mockResolvedValueOnce("data:again");
+    await expect(store.load(candidate(1), live())).resolves.toBe("data:again");
+    expect(extract).toHaveBeenCalledTimes(2);
+  });
+
   it("does not cache an abort raised by the session scope", async () => {
     const store = createThumbnailStore(async () => {
       throw new DOMException("Session changed", "AbortError");

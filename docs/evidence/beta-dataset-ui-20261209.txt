@@ -95,3 +95,29 @@ npm test: 12 files, 207 tests passed. npm run build: passed.
   failure-*.zip trace written (about 8 MB).
 - chromium / webkit qa/integration.cjs --dataset-ui, code restored: exit 0, 11 PASS each.
 Not rerun in this round: full qa/integration.cjs in either engine.
+
+== PR #90 review (2026-12-10): dialog focus, thumbnail canceled during conversion
+npm test: 13 files, 214 tests passed. tsc -b and npm run build: passed.
+- New thumbnails test "does not cache a picture that arrives after its read was canceled" fails on the previous store.
+- First version of the focus trap let the browser move focus between two dialog controls: webkit --dataset-ui
+  failed (Tab from Cancel went to a page input, since WebKit skips buttons on Tab). Fixed by moving focus on every Tab.
+- Mutation, chromium --dataset-ui with the previous Dialog: exit 1, Shift+Tab focus "outside: Remove".
+- chromium / webkit qa/integration.cjs --dataset-ui: exit 0, 11 PASS each
+- chromium qa/integration.cjs (full): exit 0, 17 PASS
+- chromium / webkit qa/integration.cjs --review-ux: exit 0, 5 PASS each
+- chromium / webkit qa/session-recovery.mjs: exit 0, 4 PASS each
+Not rerun in this round: full webkit qa/integration.cjs.
+
+== PR #90, second review (2026-12-10): focus while a removal runs and after it; click and network awaited together
+npm test: 13 files, 214 tests passed. tsc -b and npm run build: passed.
+Mutations, qa/integration.cjs --dataset-ui:
+- Dialog without the MutationObserver: chromium exit 1, focus "outside: BODY" instead of "dialog" right after Enter
+  on Remove member; webkit exit 1, focus on the disabled "Removing…" button.
+- MembersPanel without returnFocus: chromium and webkit exit 1, focus lost instead of "#member-email".
+- Full webkit run with the new video-deletion assertion and the previous DatasetPage build: exit 1, focus on
+  "main" instead of "videos-heading" (as the review saw for members).
+With every fix:
+- chromium qa/integration.cjs (full, includes dataset UI and Beta checks): exit 0, 17 PASS
+- webkit qa/integration.cjs (full): exit 0, 17 PASS
+- chromium / webkit qa/integration.cjs --review-ux: exit 0, 5 PASS each
+- chromium / webkit qa/session-recovery.mjs: exit 0, 4 PASS each
