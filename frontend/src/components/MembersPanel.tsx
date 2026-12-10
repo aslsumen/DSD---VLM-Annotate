@@ -32,6 +32,7 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
   const [removeFailure, setRemoveFailure] = useState<ApiError | null>(null);
   const emailField = useRef<HTMLInputElement>(null);
   // The removed member's row goes with its Remove button, so focus then goes to the add form.
+  const removalOpener = useRef<HTMLButtonElement | null>(null);
   const memberGone = useRef(false);
   const viewer = { role: session.role, userId: session.user?.id ?? null };
 
@@ -183,7 +184,10 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
                         className="btn btn-ghost btn-sm"
                         aria-label={`Remove ${member.full_name || member.email}`}
                         disabled={busy !== null}
-                        onClick={() => confirmRemoval(member)}
+                        onClick={(event) => {
+                          removalOpener.current = event.currentTarget;
+                          confirmRemoval(member);
+                        }}
                       >
                         Remove
                       </button>
@@ -205,7 +209,7 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
         <Dialog
           title={`Remove ${removing.full_name || removing.email}?`}
           onClose={closeRemoval}
-          returnFocus={() => (memberGone.current ? emailField.current : null)}
+          returnFocus={() => (memberGone.current || !removalOpener.current?.isConnected ? emailField.current : removalOpener.current)}
           busy={busy !== null}
           actions={
             <>
