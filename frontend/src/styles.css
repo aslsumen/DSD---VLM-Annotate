@@ -884,6 +884,10 @@ textarea.input {
   border: 1px solid var(--color-divider);
   box-shadow: var(--shadow-lg);
 }
+/* Focus rests on the panel only while all its controls are disabled (a request in flight). */
+.dialog:focus {
+  outline: none;
+}
 .dialog-title {
   font-family: var(--font-heading);
   font-weight: 600;
@@ -1501,6 +1505,11 @@ a.dataset-card:hover {
   padding: 0 3px;
   background: rgb(0 0 0 / 65%);
   color: #fff;
+}
+.members__actions {
+  width: 1%;
+  text-align: right;
+  white-space: nowrap;
 }
 .members__form {
   display: flex;

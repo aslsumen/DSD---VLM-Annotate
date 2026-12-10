@@ -38,6 +38,8 @@ export function InviteDialog({
   const link = created ? invitationLink(window.location, created.token) : "";
 
   async function send() {
+    // Enter in the e-mail field submits the form even while the Create button is disabled.
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -96,9 +98,10 @@ export function InviteDialog({
     <Dialog
       title="Invite user"
       onClose={onClose}
+      busy={busy}
       actions={
         <>
-          <button type="button" className="btn btn-ghost" onClick={onClose}>
+          <button type="button" className="btn btn-ghost" disabled={busy} onClick={onClose}>
             Cancel
           </button>
           <button

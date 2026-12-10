@@ -61,14 +61,17 @@ try {
         assert.equal(revocations, 0);
       } else {
         if (action === "logout during retry") {
-          const checking = page.waitForRequest("**/auth/me");
-          await page.getByRole("button", { name: "Try again" }).click();
-          await checking;
+          await Promise.all([
+            page.waitForRequest("**/auth/me"),
+            page.getByRole("button", { name: "Try again" }).click(),
+          ]);
         }
-        const revoke = page.waitForRequest("**/auth/logout");
-        if (action === "fresh login") await page.getByRole("link", { name: "Go to sign in" }).click();
-        else await page.getByRole("button", { name: "Sign out", exact: true }).click();
-        await revoke;
+        await Promise.all([
+          page.waitForRequest("**/auth/logout"),
+          action === "fresh login"
+            ? page.getByRole("link", { name: "Go to sign in" }).click()
+            : page.getByRole("button", { name: "Sign out", exact: true }).click(),
+        ]);
         await heading("Sign in").waitFor();
         assert.equal(await page.evaluate(key => localStorage.getItem(key), key), null);
         if (action === "fresh login") {

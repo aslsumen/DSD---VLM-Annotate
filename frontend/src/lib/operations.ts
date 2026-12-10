@@ -17,9 +17,9 @@ export async function loadSearch(datasetId: number, searchId: number, signal: Ab
     api.getSearch(datasetId, searchId, signal),
     api.listVideos(datasetId, signal),
   ]);
-  const [{ candidates, partialError }, jobs] = await Promise.all([
+  const [{ candidates, partialError, changed }, jobs] = await Promise.all([
     api.searchCandidates(search.id, signal),
     Promise.all(search.videos.flatMap(row => row.job_id === null ? [] : [api.getJob(row.job_id, signal)])),
   ]);
-  return { dataset, search, videos, candidates, partialError, jobs };
+  return { dataset, search, videos, candidates, partialError, changed, jobs };
 }

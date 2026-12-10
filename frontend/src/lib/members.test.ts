@@ -2,7 +2,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { DatasetMember, User, UserRole } from "../types";
 import { api, ApiError, setWorkspaceSession } from "./api";
-import { assignableUsers, invitableRoles, invitationLink, memberErrorMessage, needsMembership } from "./members";
+import {
+  assignableUsers,
+  canRemoveMember,
+  invitableRoles,
+  invitationLink,
+  memberErrorMessage,
+  needsMembership,
+  removeMemberErrorMessage,
+} from "./members";
 
 const user = (id: number, role: UserRole, full_name: string, is_active = true): User => ({
   id, role, full_name, is_active, email: `u${id}@example.test`, created_at: "2026-12-07T00:00:00Z",
@@ -106,6 +114,20 @@ describe("membership requests", () => {
     );
   });
 
+  it("removes a member by user id and accepts the empty 204 answer", async () => {
+    const fetch = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetch);
+    setWorkspaceSession("");
+    await expect(api.removeMember(7, 2)).resolves.toBeUndefined();
+    expect(fetch).toHaveBeenCalledWith("/api/v1/datasets/7/members/2", expect.objectContaining({ method: "DELETE" }));
+  });
+
+  it("surfaces the removal error code", async () => {
+    stubFetch(404, { code: "MEMBER_NOT_FOUND", message: "not a member" });
+    setWorkspaceSession("");
+    await expect(api.removeMember(7, 2)).rejects.toMatchObject({ status: 404, code: "MEMBER_NOT_FOUND" });
+  });
+
   it("surfaces the API error code", async () => {
     stubFetch(409, { code: "MEMBER_EXISTS", message: "already there" });
     setWorkspaceSession("");
@@ -118,5 +140,50 @@ describe("needsMembership", () => {
     expect(needsMembership("administrator")).toBe(false);
     expect(needsMembership("dataset_admin")).toBe(true);
     expect(needsMembership("annotator")).toBe(true);
+  });
+});
+
+describe("canRemoveMember", () => {
+  const as = (role: UserRole | null, userId: number | null = 1) => ({ role, userId });
+  const target = (user_id: number, role: UserRole) => ({ user_id, role });
+
+  it("lets an Administrator remove any member, themselves included", () => {
+    for (const role of ["annotator", "dataset_admin", "administrator"] as const) {
+      expect(canRemoveMember(as("administrator"), target(2, role))).toBe(true);
+    }
+    expect(canRemoveMember(as("administrator"), target(1, "administrator"))).toBe(true);
+  });
+
+  it("lets a Dataset Administrator remove Annotators only", () => {
+    expect(canRemoveMember(as("dataset_admin"), target(2, "annotator"))).toBe(true);
+    expect(canRemoveMember(as("dataset_admin"), target(2, "dataset_admin"))).toBe(false);
+    expect(canRemoveMember(as("dataset_admin"), target(2, "administrator"))).toBe(false);
+  });
+
+  it("never lets a Dataset Administrator remove themselves", () => {
+    expect(canRemoveMember(as("dataset_admin", 2), target(2, "dataset_admin"))).toBe(false);
+    // Even if their role were reported as annotator in a stale list.
+    expect(canRemoveMember(as("dataset_admin", 2), target(2, "annotator"))).toBe(false);
+  });
+
+  it.each(["annotator", null] as const)("gives %s no removal", (role) => {
+    expect(canRemoveMember(as(role), target(2, "annotator"))).toBe(false);
+  });
+});
+
+describe("removeMemberErrorMessage", () => {
+  const error = (code: string, message = "server text") => new ApiError(400, code, message);
+
+  it("explains a member removed elsewhere", () => {
+    expect(removeMemberErrorMessage(error("MEMBER_NOT_FOUND"), "Ada")).toBe(
+      "Ada is no longer a member of this dataset.");
+  });
+
+  it("explains the Dataset Administrator limit", () => {
+    expect(removeMemberErrorMessage(error("FORBIDDEN"), "Ada")).toMatch(/only remove Annotators/);
+  });
+
+  it("falls back to the server message", () => {
+    expect(removeMemberErrorMessage(error("HTTP_500", "Internal error"), "Ada")).toBe("Internal error");
   });
 });
