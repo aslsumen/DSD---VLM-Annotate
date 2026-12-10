@@ -6,6 +6,9 @@ Development snapshot; not a course release. The dataset/search domain and sessio
 in the backend alongside the untouched project/action slice. The SPA is cut over to datasets, searches, review and
 dataset-scoped exports (2026-12-08); candidate paging, thumbnails and membership revocation are API-only for now.
 
+### Fixed
+- Security: export `labels.csv` prefixes text cells starting with `=`, `+`, `-`, `@` (including after leading tabs or carriage returns) with `'` against spreadsheet formula injection; `manifest.json` and `openlabel.json` keep the raw values.
+
 ### Added
 
 - **Accounts and access** — `users`, `user_sessions`, `invitations`, global roles (`administrator`,

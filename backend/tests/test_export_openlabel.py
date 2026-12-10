@@ -162,6 +162,8 @@ def test_document_without_action_fps_or_duration_is_valid(validators) -> None:
     assert entry["type"] == ""
     assert "action_id" not in _entries(entry, "num")
     assert "clip_file" not in _entries(entry, "text")
+
+
 def test_labels_csv_neutralizes_formula_injection(client, worker) -> None:
     project = create_project(client, "CSV injection project")
     action = create_action(client, project["id"])
@@ -172,12 +174,12 @@ def test_labels_csv_neutralizes_formula_injection(client, worker) -> None:
     candidate = candidates[0]
     client.put(
         f"/api/v1/candidates/{candidate['id']}/annotation",
-        json={"verdict": "true_positive", "reviewer": "=HYPERLINK(\"http://evil.example\",\"x\")"},
+        json={"verdict": "true_positive", "reviewer": '=HYPERLINK("http://evil.example","x")'},
     )
     with _export_zip(client, worker, project["id"]) as archive:
         rows = list(csv.DictReader(io.StringIO(archive.read("labels.csv").decode())))
     row = next(r for r in rows if r["candidate_id"] == str(candidate["id"]))
-    assert row["reviewer"] == "'=HYPERLINK(\"http://evil.example\",\"x\")"
+    assert row["reviewer"] == '\'=HYPERLINK("http://evil.example","x")'
 
 
 def test_labels_csv_neutralizes_formula_after_leading_whitespace(client, worker) -> None:
@@ -191,14 +193,18 @@ def test_labels_csv_neutralizes_formula_after_leading_whitespace(client, worker)
     candidate = candidates[0]
     client.put(
         f"/api/v1/candidates/{candidate['id']}/annotation",
-        json={"verdict": "true_positive", "reviewer": "qa", "note": "\t=HYPERLINK(\"http://evil.example\",\"x\")"},
+        json={
+            "verdict": "true_positive",
+            "reviewer": "qa",
+            "note": '\t=HYPERLINK("http://evil.example","x")',
+        },
     )
     with _export_zip(client, worker, project["id"]) as archive:
         rows = list(csv.DictReader(io.StringIO(archive.read("labels.csv").decode())))
     row = next(r for r in rows if r["candidate_id"] == str(candidate["id"]))
     # The annotation API strips the leading tab; the export guard still
     # prefixes the formula. The raw tab case is pinned by the unit test below.
-    assert row["note"] == "'=HYPERLINK(\"http://evil.example\",\"x\")", row["note"]
+    assert row["note"] == '\'=HYPERLINK("http://evil.example","x")', row["note"]
 
 
 def test_csv_safe_prefixes_formula_after_leading_whitespace() -> None:
@@ -208,4 +214,3 @@ def test_csv_safe_prefixes_formula_after_leading_whitespace() -> None:
     assert _csv_safe("  +SUM(1)") == "'  +SUM(1)"
     assert _csv_safe("plain text") == "plain text"
     assert _csv_safe(-0.5) == -0.5
-

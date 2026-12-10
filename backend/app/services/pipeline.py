@@ -880,6 +880,12 @@ def _run_export_job(
 
 
 def _csv_safe(value: Any) -> Any:
+    """Prefix spreadsheet-formula triggers (=, +, -, @) with an apostrophe.
+
+    Checks the first visible character: Excel/Sheets strip leading whitespace
+    and control characters, so a tab-prefixed formula would otherwise bypass
+    the guard (OWASP CSV injection guidance). Non-strings pass through.
+    """
     # Check the first VISIBLE character: spreadsheet apps strip leading
     # whitespace/control characters, so "\t=cmd..." would still execute
     # (review feedback: Emma).
