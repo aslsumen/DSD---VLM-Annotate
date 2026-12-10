@@ -263,7 +263,7 @@ async function checkTimestamp(s,p,project) {
     try { const res = await route.fetch(); committed.resolve(res); await deliver.promise; await route.fulfill({response:res}); }
     finally { complete.resolve(); }
   },{times:1});
-  await accept(p).evaluate(button => button.click());
+  await accept(p).click();
   const body = (await sent).postDataJSON();
   assert.deepEqual([body.corrected_start_seconds,body.corrected_end_seconds],[0.137,1.843]);
   const response = await within(committed.promise);
@@ -670,6 +670,105 @@ async function datasetLifecycle(s, p, fixture) {
   console.log('PASS dataset administrator membership, two uploads, native search history, cancel/retry, protected source/clip and deletion');
 }
 
+async function reviewIntegrity(s, fixture) {
+  const admin = await login(s);
+  const member = await login(s,emailB);
+  const [candidate] = await s.json('get','/searches/'+fixture.searchId+'/candidates',200,{headers:auth(admin)});
+  const detail = '/candidates/'+candidate.id;
+  const path = detail+'/annotation';
+  const save = (token, note, tag) => s.call('put',path,200,{
+    headers:{...auth(token), ...(tag ? {'If-Match':tag} : {})},data:{verdict:'true_positive',note},
+  });
+  await context(s, async (_,p) => {
+    const first = await save(member,'original owner');
+    await p.route('**'+detail,async route=>{
+      const response = await route.fetch();
+      const headers = {...response.headers()};
+      delete headers.etag;
+      await route.fulfill({response,headers});
+    },{times:1});
+    await open(s,p,fixture.review,admin);
+    await p.getByRole('tab',{name:/^Accepted/}).click();
+    const reload = p.getByRole('button',{name:'Reload decision'});
+    await reload.waitFor();
+    assert.ok(await accept(p).isDisabled());
+    await reload.click();
+    await note(p).fill('my unsaved draft');
+    await p.getByRole('checkbox',{name:/Go to the next/}).uncheck();
+    await save(member,'newer saved note',first.headers().etag);
+    const stale = p.waitForResponse(r=>r.url().endsWith(path) && r.request().method()==='PUT');
+    await accept(p).click();
+    assert.equal((await stale).status(),412);
+    const recover = p.getByRole('button',{name:'Use my draft with this version'});
+    await recover.waitFor();
+    assert.equal(await note(p).inputValue(),'my unsaved draft');
+    assert.ok(await accept(p).isDisabled());
+    await recover.click();
+    assert.equal((await s.json('get',detail,200,{headers:auth(admin)})).annotation.note,'newer saved note');
+    await context(s, async (_,other) => {
+      await open(s,other,fixture.review,member);
+      await other.getByRole('tab',{name:/^Accepted/}).click();
+      await note(other).fill('former owner draft');
+      const success = p.waitForResponse(r=>r.url().endsWith(path) && r.request().method()==='PUT');
+      await accept(p).click();
+      assert.equal((await success).status(),200);
+      const saved = await s.json('get',detail,200,{headers:auth(admin)});
+      assert.equal(saved.annotation.note,'my unsaved draft');
+      assert.equal(saved.annotation.reviewer,'Synthetic Administrator');
+      const denied = other.waitForResponse(r=>r.url().endsWith(path) && r.request().method()==='PUT');
+      await accept(other).click();
+      assert.equal((await denied).status(),403);
+      await other.getByText('This decision is read-only for your account.').waitFor();
+      assert.equal(await note(other).inputValue(),'former owner draft');
+      assert.equal(await other.getByRole('button',{name:'Use my draft with this version'}).count(),0);
+      await other.getByRole('tab',{name:/^Unreviewed/}).click();
+      await note(other).fill('sibling on the same video');
+      assert.ok(await accept(other).isEnabled());
+    });
+    for (const method of ['put','delete']) {
+      const denied = await s.call(method,path,403,{headers:auth(member),
+        ...(method==='put' ? {data:{verdict:'false_positive'}} : {})});
+      assert.equal((await denied.json()).code,'REVIEW_FORBIDDEN');
+    }
+    await note(p).fill('draft after external clear');
+    const beforeClear = await s.call('get',detail,200,{headers:auth(admin)});
+    await s.call('delete',path,204,{headers:{...auth(admin),'If-Match':beforeClear.headers().etag}});
+    const removed = p.waitForResponse(r=>r.url().endsWith(path) && r.request().method()==='PUT');
+    await accept(p).click();
+    assert.equal((await (await removed).json()).details.current,null);
+    await recover.click();
+    assert.equal(await note(p).inputValue(),'draft after external clear');
+    assert.equal((await s.json('get',detail,200,{headers:auth(admin)})).annotation,null);
+    const recreate = p.waitForResponse(r=>r.url().endsWith(path) && r.request().method()==='PUT');
+    await accept(p).click();
+    const recreated = await recreate;
+    assert.equal(recreated.status(),200);
+    assert.ok(!recreated.request().headers()['if-match']);
+    await p.getByRole('button',{name:/Clear decision/}).click();
+    await p.getByText('Decision cleared. Candidate is unreviewed again.').waitFor({state:'attached'});
+    assert.equal((await s.json('get',detail,200,{headers:auth(admin)})).annotation,null);
+    await p.getByRole('tab',{name:/^All/}).click();
+    await note(p).fill('first review draft');
+    await p.route(url=>/\/candidates\/\d+$/.test(url.pathname),route=>route.fulfill({
+      status:503,json:{code:'UNAVAILABLE',message:'Temporary read failure'},
+    }),{times:1});
+    await p.route('**/annotation',route=>route.fulfill({status:409,json:{
+      code:'REVIEW_CONFLICT',message:'Concurrent first review',details:{current:null},
+    }}),{times:1});
+    await accept(p).click();
+    const failedRead = p.getByRole('alert').filter({hasText:'Could not reload the saved decision'});
+    await failedRead.waitFor();
+    assert.equal(await note(p).inputValue(),'first review draft');
+    assert.equal(await recover.count(),0);
+    await failedRead.getByRole('button').click();
+    await recover.waitFor();
+    assert.equal(await note(p).inputValue(),'first review draft');
+    await p.getByRole('button',{name:'Discard local draft'}).click();
+    assert.equal(await note(p).inputValue(),'');
+  });
+  console.log('PASS candidate ownership, conditional conflict recovery, explicit override and clear');
+}
+
 async function annotatorAccess(s,p,fixture) {
   await open(s,p,fixture.hash,await login(s,emailB));
   await head(p,fixture.name).waitFor();
@@ -717,12 +816,14 @@ async function annotatorAccess(s,p,fixture) {
         freshFixture:() => makeFixtures(s), open, login, uiLogin, auth, head, run, python, password:secret, emailA, emailB,
         holdDialogRequest});
       if (process.argv.includes('--dataset-ui')) return datasetUi();
+      if (process.argv.includes('--review-integrity')) return reviewIntegrity(s, project);
       if (process.argv.includes('--beta')) {
         const { runBeta } = require('./beta.cjs');
-        await runBeta({server:s, fixture:project, admin:await login(s), annotator:await login(s,emailB),
+        await runBeta({server:s, fixture:project, admin:await login(s), secondAdminSession:await login(s), annotator:await login(s,emailB),
           context:use => context(s,use), freshFixture:() => makeFixtures(s), open, ffmpeg, run, hold});
         return;
       }
+      await reviewIntegrity(s,await makeFixtures(s));
       await context(s, (_,p)=>checkTimestamp(s,p,project));
       console.log('PASS reauthentication, pending save, SQLite and OpenLABEL');
       await context(s, (ctx,p)=>tabDrafts(s,ctx,p,project));
