@@ -52,7 +52,7 @@ class LocalStorage:
     ) -> StoredFile:
         if not suffix.startswith(".") or len(suffix) > 10:
             raise StorageError(f"invalid suffix: {suffix!r}")
-        safe_subdir = self._safe_subdir(subdir)
+        safe_subdir = subdir.rstrip("/")
         key = f"{safe_subdir}/{uuid.uuid4().hex}{suffix.lower()}"
         final_path = self.path_for(key)
         final_path.parent.mkdir(parents=True, exist_ok=True)
@@ -78,8 +78,10 @@ class LocalStorage:
         return StoredFile(key=key, size_bytes=size, sha256=digest.hexdigest())
 
     def path_for(self, key: str) -> Path:
-        if not key or key.startswith(("/", "\\")) or ":" in key:
+        if not key or key.startswith("/") or "\\" in key or ":" in key:
             raise StorageError("storage key must be a relative path")
+        if ".." in key.split("/"):
+            raise StorageError("storage key contains a parent segment")
         candidate = (self.root / key).resolve()
         try:
             candidate.relative_to(self.root)
@@ -108,8 +110,3 @@ class LocalStorage:
     def copy_into(self, key: str, destination: Path) -> None:
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(self.path_for(key), destination)
-
-    def _safe_subdir(self, subdir: str) -> str:
-        if not subdir or subdir.startswith(("/", "\\")) or ".." in Path(subdir).parts:
-            raise StorageError(f"invalid subdirectory: {subdir!r}")
-        return subdir.strip("/\\")
