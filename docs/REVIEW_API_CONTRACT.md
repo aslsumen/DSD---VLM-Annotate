@@ -1,7 +1,7 @@
 # Review decision contract (Beta)
 
-**Status:** D1–D5 agreed by Gioele on 9 Dec (formal PO sign-off pending); phases 1 and 2 implemented
-**Date:** 2026-12-08, updated 2026-12-09 · **Owner:** Lluís (review integrity, #68)
+**Status:** D1–D5 and REV-5 formally confirmed by Judith (Product Owner) on 10 Dec 2026; phases 1 and 2 implemented
+**Date:** 2026-12-10 · **Owner:** Lluís (review integrity, #68)
 **Refs:** #68 · REV-3 / REV-5 · reversible review (5 Dec 2026) · `docs/QA_FRONTEND_DATASET_SEARCH_BETA.md`
 **Verified against:** `main` @ `2f5cee5`
 
@@ -13,9 +13,7 @@ recorded**, **what happens when two people write at once**, and **what the expor
 decision that changed after it was first saved.
 
 This document fixes those four things in one place so the backend and the review UI can be built
-against the same rules. It describes the API as it is today, then the proposed behaviour. It is a
-proposal until the open decisions in §9 are answered by the Product Owner; the rows that depend on
-them are marked **[Dn]**.
+against the same rules. It describes the implementation and the agreed requirements. **[Dn]** refers to a confirmed decision in §9.
 
 ---
 
@@ -41,9 +39,9 @@ Consequences, all confirmed:
   legacy path is retired.
 
 The export is already "latest saved decision": `_run_export_job` reads the current annotation row, uses
-the corrected interval as `final` when present, and carries `reviewer` and `reviewed_at`
-(`app/services/pipeline.py:709-773`). A candidate with no row is `unreviewed` and is skipped unless
-`include_unreviewed=true`.
+the corrected interval as `final` when present, and currently carries `reviewer` and `reviewed_at`
+(`app/services/pipeline.py:709-773`). The confirmed export contract below excludes the annotator's
+name. A candidate with no row is `unreviewed` and is skipped unless `include_unreviewed=true`.
 
 ---
 
@@ -116,7 +114,7 @@ A signed-in user without membership always gets `404` (existence is not revealed
 
 Rationale for the annotator column: an annotator is the only person who can do the work, and the
 product is now reversible, so blocking them from correcting their own decision would be worse than the
-risk. The two override columns are the Product Owner's call — see **[D2]** and **[D4]**.
+risk. The Product Owner confirmed the override rules in **[D2]** and **[D4]**.
 
 ---
 
@@ -213,19 +211,19 @@ All errors use the existing envelope: `{"code", "message", "details"}`.
 
 ## 7. Export semantics
 
-Already true today; stated here so it is contractual rather than accidental:
+The following rules define the confirmed export contract:
 
 - The export contains the **latest saved decision only**. There is no review history in the archive.
 - `final.start_seconds` / `final.end_seconds` are the corrected bounds when the annotator set them,
   otherwise the model proposal. `proposal` and `corrected` are both kept, so the original is never lost.
-- `reviewer` is the saved display name and `reviewed_at` is the row's `updated_at`.
+- `reviewed_at` is the row's `updated_at`.
+- The export must **not include the annotator's name** (the reviewer's full name/display name).
 - A cleared decision exports as `unreviewed`, and is excluded unless the export was requested with
   `include_unreviewed=true`. **A cleared decision is never exported as a rejection.**
 - The export is a snapshot taken when the job runs. Editing a decision afterwards does not modify an
   archive that already exists.
 
-**[D3]** asks the Product Owner to confirm "latest only, no history" — the customer never asked for
-history, so this is the recommendation.
+**D3 confirmed:** the export contains the latest saved decision only; review history is not included.
 
 ---
 
@@ -242,33 +240,31 @@ history, so this is the recommendation.
   becomes "unowned" (§4).
 - **Legacy project-owned candidates** keep their current open behaviour until the legacy path is
   retired; this contract does not widen or narrow it.
-- **No change** to the candidate listing filters, the read authorization, the export schema (Tariq,
-  #61) or the review UI layout (Gioele).
+- **No change** to the candidate listing filters, the read authorization or the review UI layout (Gioele).
+- Current exports include reviewer display names. Omitting them is an outstanding implementation change (§7). Whether to include reviewer email remains open.
 
 ---
 
-## 9. Open decisions (Product Owner)
+## 9. Product Owner decisions (confirmed)
 
-| ID | Question | Recommendation | Blocks |
-|---|---|---|---|
-| **D1** | Can an annotator change or clear a decision they already saved? | **Yes.** The product has been reversible since 5 Dec and the customer asked for it on 4 Dec | Nothing — already implemented; confirm it stays |
-| **D2** | Who may override someone else's decision? | **`dataset_admin` of that dataset and `administrator`.** Not annotators | §4 override columns |
-| **D3** | Does the export carry the full review history? | **No, latest decision only** | None (already the behaviour); confirm no change needed |
-| **D4** | What happens to legacy rows with a free-text reviewer? | **Unowned → administrators and the dataset's `dataset_admin` only** | §4 legacy row |
-| **D5** | What should the reviewer column display? | **The full name**; identity is the FK, not the text | Cosmetic; does not block |
+| ID | Confirmed position | Contract behaviour |
+|---|---|---|
+| **D1 — Reversible decisions** | A saved decision can be changed or cleared. | The decision owner may edit or clear their saved decision. |
+| **D2 — Scoped overrides** | Administrators and Dataset Administrators can override another user's decision within their authority. | Overrides are authorized per candidate and dataset; annotators cannot override another user's decision. |
+| **D3 — Export history** | Only the latest decision is retained/exported; no review history. | Exports contain the latest saved decision only. |
+| **D4 — Unowned decisions** | Only privileged roles (Administrator or Dataset Administrator) can modify decisions without a recorded owner. | Annotators cannot modify unowned/legacy decisions. |
+| **D5 — Reviewer identity** | Use the authenticated user's ID for ownership and full name for display. | `reviewer_user_id` determines ownership; the authenticated user's full name is the display value. |
 
-Until D2 and D4 are answered, only the annotator column of §4 can be implemented.
+**Formal confirmation — Judith, Product Owner, 10 Dec 2026:** D1–D5 and revised REV-5 are confirmed. See [Judith’s formal confirmation](https://github.com/aslsumen/DSD---VLM-Annotate/pull/91#issuecomment-7571246477).
 
-**Answered 2026-12-09.** Gioele checked the five questions against the requirements, the design
-document and the 4 December customer transcript: D1 yes, D2 yes (`administrator` and `dataset_admin`
-within their scope, supported by Gordan's feedback), D3 latest decision only (explicitly requested by
-Gordan), D4 yes as the safe default, D5 yes. Judith's formal confirmation is still pending, so the
-answers are treated as agreed but not signed off.
+**REV-5 approved.** The revised candidate-level ownership model is confirmed: multiple annotators may
+review different candidates from one video, and each saved decision belongs to its owner. An owner
+may edit or clear their decision; an Administrator or Dataset Administrator may override within
+their authority. Permissions apply per candidate, not to the video as a whole.
 
-**REV-5.** The same review recommends rewording REV-5 to match this model: several annotators may
-review different candidates of one video, and each saved decision belongs to the person who saved it.
-The requirement currently describes a final, video-wide decision; it should be updated when the PO
-confirms.
+**Export reviewer name — confirmed by Judith, Product Owner, 10 Dec 2026:** the annotator's name
+must not be included in exports. D5's full-name requirement applies to display in the review UI;
+ownership continues to use the authenticated user's ID.
 
 ---
 
@@ -302,7 +298,7 @@ these cases and the ownership, legacy, malformed-header and CORS checks.
 
 ## 11. Sequence
 
-1. Publish this contract; collect D1–D5. *(this change)*
+1. Record the PO decisions. Completed on 10 Dec 2026 (§9).
 2. Backend: identity, `reviewer_user_id`, migration, annotator ownership, `403`/`409`. Phase 1.
 3. Gioele: review UI sends `If-Match`, handles `412`/`409`, keeps the local draft on a rejected save.
 4. Backend: `412` compare-and-swap, `ETag`, phase 3 (require the header).
