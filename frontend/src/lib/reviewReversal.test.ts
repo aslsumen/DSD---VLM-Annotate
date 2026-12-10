@@ -48,10 +48,11 @@ describe("reversible review state", () => {
 describe("review preconditions", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("round trips detail and save validators verbatim, omitting If-Match for creates", async () => {
-    const calls: (string | null)[] = [];
+  it("round trips detail and save validators verbatim, using only the wildcard for creates", async () => {
+    const calls: (string | null)[][] = [];
     vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
-      calls.push(new Headers(init.headers).get("If-Match"));
+      const headers = new Headers(init.headers);
+      calls.push([headers.get("If-Match"), headers.get("If-None-Match")]);
       return init.method === "DELETE" ? new Response(null, { status: 204 })
         : Response.json(base, { headers: { ETag: `"${calls.length}"` } });
     });
@@ -59,7 +60,7 @@ describe("review preconditions", () => {
     const save = await api.upsertAnnotation(1, { verdict: "true_positive" }, read.etag);
     await api.deleteAnnotation(1, save.etag!);
     await api.upsertAnnotation(2, { verdict: "false_positive" }, null);
-    expect(calls).toEqual([null, '"1"', '"2"', null]);
+    expect(calls).toEqual([[null, null], ['"1"', null], ['"2"', null], [null, "*"]]);
   });
 
   it("preserves absent validators and structured conflict details", async () => {

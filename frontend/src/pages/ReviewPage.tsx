@@ -318,8 +318,12 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   function rejectMutation(failure: unknown, candidate: Candidate, attempted: ReviewDraft) {
     const error = toApiError(failure);
     setSaveError({ id: candidate.id, error });
-    if (["REVIEW_FORBIDDEN", "REVIEW_CONFLICT", "REVIEW_STALE_WRITE"].includes(error.code)) {
-      drafts.set(draftKey(candidate.id), { ...attempted, conflict: error.message });
+    const owner = error.details?.owner;
+    const ownershipConflict = error.status === 403 && error.code === "REVIEW_FORBIDDEN"
+      && (attempted.base !== null || typeof owner === "string");
+    if (ownershipConflict || error.code === "REVIEW_CONFLICT" || error.code === "REVIEW_STALE_WRITE") {
+      const conflict = ownershipConflict && owner ? `${error.message} (reviewer: ${owner})` : error.message;
+      drafts.set(draftKey(candidate.id), { ...attempted, conflict });
       refreshDraft();
       // Refetch the representation and validator together. Only the user may rebase a draft.
       setDetail(null);

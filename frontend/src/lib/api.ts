@@ -478,7 +478,7 @@ export const api = {
 
   upsertAnnotation: (id: number, input: AnnotationInput, etag: string | null) =>
     reviewRequest(`/candidates/${id}/annotation`, {
-      method: "PUT", body: input, headers: etag ? { "If-Match": etag } : {},
+      method: "PUT", body: input, headers: etag === null ? { "If-None-Match": "*" } : { "If-Match": etag },
     }),
 
   deleteAnnotation: (id: number, etag: string): Promise<void> =>
