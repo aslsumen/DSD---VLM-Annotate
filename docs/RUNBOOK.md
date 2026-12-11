@@ -11,19 +11,25 @@ Two operators run the **same `RC_SHA`** on different machines, then diff the evi
 REPO="https://github.com/aslsumen/DSD---VLM-Annotate.git"
 RC_SHA="51282653e8ab5126848641ebf35157b538c9bf7a"                        # ← SET: release-candidate commit (full 40-char SHA)
 DST="$HOME/clean-install-test"   # ← YOUR clone path
+EV_BRANCH="docs/p0-clean-install-validation"   # ← branch that receives the evidence (Phase 9)
 PY="$DST/.venv/bin/python"; EV="$DST/evidence"; BASE="http://127.0.0.1:8000/api/v1"
 set -o pipefail                  # not `set -e`: that kills an interactive shell on first failure
+fail() { printf '\n*** FAIL: %s ***\n\n' "$*" >&2; return 1; }   # never `exit`: it closes the terminal
 ```
 
 ```powershell
 $Repo  = "https://github.com/aslsumen/DSD---VLM-Annotate.git"
 $RcSha = "51282653e8ab5126848641ebf35157b538c9bf7a"                          # ← SET: release-candidate commit
 $Dst   = "$HOME\clean-install-test"  # ← YOUR clone path
+$EvBranch = "docs/p0-clean-install-validation"   # ← branch that receives the evidence (Phase 9)
 $Py = "$Dst\.venv\Scripts\python.exe"; $Ev = Join-Path $Dst "evidence"
 $Base = "http://127.0.0.1:8000/api/v1"
 ```
 
 - `PY` is absolute because `scripts/setup.sh` creates the venv in the **clone root**, not `backend/`.
+- **bash/zsh:** every check calls `fail`, which prints `*** FAIL: … ***` and leaves the shell open with
+  its variables (`TOKEN`, `DS_ID`, …). **Stop at the first `FAIL`**, fix the cause, re-run that block.
+  The blocks work as pasted into zsh, the macOS default shell.
 - **Never paste an angle-bracket placeholder**: `git checkout <RC_SHA>` is an input redirect on bash
   and fails with `The '<' operator is reserved for future use` on Windows.
 - **Windows PS 5.1:** pipe native output through `ForEach-Object { "$_" }` and write with
@@ -43,11 +49,11 @@ exception is `smoke-results.txt` (§4.9), which you type. No shell transcripts (
 git clone "$REPO" "$DST"
 cd "$DST"
 DST="$(git rev-parse --show-toplevel)"; PY="$DST/.venv/bin/python"; EV="$DST/evidence"
-[ -n "$RC_SHA" ] || { echo "RC_SHA is empty — set it in §1"; exit 1; }
+[ -n "$RC_SHA" ] || fail "RC_SHA is empty — set it in §1"
 git checkout "$RC_SHA"
 HEAD_SHA="$(git rev-parse HEAD)"
-[ "$HEAD_SHA" = "$RC_SHA" ] || { echo "HEAD is $HEAD_SHA, expected $RC_SHA"; exit 1; }
-mkdir -p "$EV"; printf '%s\n' "$HEAD_SHA" | tee "$EV/sha.txt"
+if [ "$HEAD_SHA" = "$RC_SHA" ]; then mkdir -p "$EV"; printf '%s\n' "$HEAD_SHA" | tee "$EV/sha.txt"
+else fail "HEAD is $HEAD_SHA, expected $RC_SHA"; fi
 ```
 
 ```powershell
@@ -81,16 +87,18 @@ authoritative head check (`alembic current`, must end in `(head)`) runs.
 
 ## 4. Phase 1 — Setup and migrate
 
-> **macOS:** `setup.sh` takes `python3` from PATH and refuses anything below 3.12 (macOS 12 ships
-> 3.7.9 → `Python 3.12+ required`). Run `python3 -V`, then
-> `PYTHON=/opt/homebrew/bin/python3.12 bash scripts/setup.sh`.
+> **macOS:** `setup.sh` takes the first `python3` on PATH and refuses anything below 3.12
+> (`Python 3.12+ required`) — on a Mac that is often an older python.org or Xcode interpreter. Run
+> `python3 -V`; if it is below 3.12, run setup as
+> `PYTHON=/opt/homebrew/bin/python3.12 bash scripts/setup.sh` (Apple Silicon Homebrew;
+> `/usr/local/bin/python3.12` on Intel). Note the `PYTHON=` you used in `smoke-results.txt`.
 
 ```bash
 cd "$DST"
 bash scripts/setup.sh                                   # SKIP_FRONTEND=1 to skip the UI build
 cd "$DST/backend"                                       # alembic.ini lives here, not in the clone root
 ../.venv/bin/python -m alembic current | tee "$EV/alembic-current.txt"
-grep -q "(head)" "$EV/alembic-current.txt" || { echo "NOT AT HEAD"; exit 1; }
+grep -q "(head)" "$EV/alembic-current.txt" || fail "NOT AT HEAD"
 ```
 
 ```powershell
@@ -117,8 +125,8 @@ for the run; `data/vlm_annotate.db` now exists.
 
 ```bash
 cd "$DST/backend"
-"$PY" -m alembic downgrade -1 && "$PY" -m alembic current    # expect e7c1a4d9b2f6
-"$PY" -m alembic upgrade head  && "$PY" -m alembic current    # expect f3c8b1a6d4e2
+"$PY" -m alembic downgrade -1 && "$PY" -m alembic current || fail "downgrade failed"   # expect e7c1a4d9b2f6
+"$PY" -m alembic upgrade head  && "$PY" -m alembic current || fail "upgrade failed"     # expect f3c8b1a6d4e2
 ```
 
 ```powershell
@@ -143,8 +151,9 @@ for i in $(seq 1 30); do
   H=$(curl -s --max-time 2 "$BASE/health")
   [ -n "$H" ] && echo "$H" | grep -q '"status":"ok"' && break; sleep 1
 done
-echo "$H" | grep -q '"status":"ok"' || { echo "API down after 30 s — read data/logs/api.log, check port 8000"; exit 1; }
-echo "$H" | tee "$EV/health.json"
+if echo "$H" | grep -q '"status":"ok"'; then
+  echo "$H" | jq -c 'del(.database)' | tee "$EV/health.json"   # `database` holds your local path
+else fail "API down after 30 s — read data/logs/api.log, check port 8000"; fi
 ```
 
 ```powershell
@@ -158,9 +167,12 @@ do {
   if (-not $Health) { Start-Sleep -Seconds 1 }
 } until ($Health -or (Get-Date) -gt $deadline)
 if (-not $Health) { throw "API down after 30 s — read data\logs\api.log, check port 8000" }
-$Health | ConvertTo-Json | Set-Content "$Ev\health.json" -Encoding utf8; $Health | ConvertTo-Json
+$HealthJson = $Health | Select-Object * -ExcludeProperty database | ConvertTo-Json -Compress   # `database` holds your local path
+$HealthJson | Set-Content "$Ev\health.json" -Encoding utf8; $HealthJson
 ```
-**Expect** `Created administrator op1@example.com`, `Running: http://127.0.0.1:8000`, then `{"status":"ok", "app":…, "version":…, "environment":"development", "database":…, "adapter":"mock"}`.
+**Expect** `Created administrator op1@example.com`, `Running: http://127.0.0.1:8000`, then one compact line
+`{"status":"ok","app":…,"version":…,"environment":"development","adapter":"mock"}` — `database` is
+left out on purpose (it records the operator's local path), so `health.json` needs no hand redaction.
 **Errors** empty body or timeout → port 8000 taken: read `data/logs/api.log`, if it says `address already in use` check `lsof -i :8000` / `netstat -ano | findstr :8000`, then `stop` + `start --detach` and re-poll. `adapter` not `"mock"` → fix `.env`. `401` on admin → an admin exists, use its credentials.
 
 `Running:` + exit `0` does **not** prove the API is up — the launcher's probe is a plain HTTP request,
@@ -174,9 +186,9 @@ real check.
 ### 4.1 Sign in
 
 ```bash
-TOKEN=$(curl -s -X POST "$BASE/auth/login" -H 'Content-Type: application/json' \
-  -d '{"email":"op1@example.com","password":"ChangeMe!123"}' | jq -r .access_token)
-echo "token_len=${#TOKEN}"
+TOKEN=$(curl -fsS --max-time 10 -X POST "$BASE/auth/login" -H 'Content-Type: application/json' \
+  -d '{"email":"op1@example.com","password":"ChangeMe!123"}' | jq -er .access_token) \
+  && echo "token_len=${#TOKEN}" || fail "login refused — see Errors below"
 ```
 
 ```powershell
@@ -191,9 +203,9 @@ $Token = $Login.access_token; $H = @{ Authorization = "Bearer $Token" }
 ### 4.2 Create dataset
 
 ```bash
-DS_ID=$(curl -s -X POST "$BASE/datasets" -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' -d '{"name":"P0 validation dataset"}' | jq -r .id)
-echo "dataset_id=$DS_ID"
+DS_ID=$(curl -fsS --max-time 10 -X POST "$BASE/datasets" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"name":"P0 validation dataset"}' | jq -er .id) \
+  && echo "dataset_id=$DS_ID" || fail "dataset not created"
 ```
 
 ```powershell
@@ -209,8 +221,10 @@ $Ds = Invoke-RestMethod -Method Post -Uri "$Base/datasets" -Headers $H -ContentT
 FF=$("$PY" -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())")
 "$FF" -y -v error -f lavfi -i testsrc2=size=1280x720:rate=25 -t 12 -c:v libx264 -pix_fmt yuv420p "$DST/synthetic.mp4"
 ls -l "$DST/synthetic.mp4"          # must be > 1 MB
-curl -s -X POST "$BASE/datasets/$DS_ID/videos" \
-  -H "Authorization: Bearer $TOKEN" -F "file=@$DST/synthetic.mp4" | jq .
+UP=$(curl -sS --max-time 120 -X POST "$BASE/datasets/$DS_ID/videos" \
+  -H "Authorization: Bearer $TOKEN" -F "file=@$DST/synthetic.mp4")
+echo "$UP" | jq .
+echo "$UP" | jq -e '.status == "ready"' >/dev/null || fail "upload not ready — read the response above"
 ```
 
 ```powershell
@@ -228,10 +242,10 @@ if (-not $Vid.id) { $body; throw "UPLOAD FAILED — fix this before continuing" 
 ### 4.4 Launch a search (mock)
 
 ```bash
-SR_ID=$(curl -s -X POST "$BASE/datasets/$DS_ID/searches" -H "Authorization: Bearer $TOKEN" \
+SR_ID=$(curl -fsS --max-time 10 -X POST "$BASE/datasets/$DS_ID/searches" -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"prompt":"A person stretches.","adapter_name":"mock"}' | jq -r .id)
-echo "search_id=$SR_ID"
+  -d '{"prompt":"A person stretches.","adapter_name":"mock"}' | jq -er .id) \
+  && echo "search_id=$SR_ID" || fail "search not created"
 ```
 
 ```powershell
@@ -246,14 +260,15 @@ $Sr = Invoke-RestMethod -Method Post -Uri "$Base/datasets/$($Ds.id)/searches" -H
 ### 4.5 Wait for the worker — bounded, stops on terminal failure
 
 ```bash
-deadline=$((SECONDS + 120))
-while :; do
-  S=$(curl -s "$BASE/searches/$SR_ID" -H "Authorization: Bearer $TOKEN"); ST=$(echo "$S" | jq -r .status)
-  case "$ST" in done) break ;; failed|partial) echo "SETTLED AS $ST:"; echo "$S" | jq .; exit 1 ;; esac
-  [ "$SECONDS" -ge "$deadline" ] && { echo "TIMEOUT 120 s:"; echo "$S" | jq .; exit 1; }
+deadline=$((SECONDS + 120)); S='{}'; ST=""
+while [ "$SECONDS" -lt "$deadline" ]; do
+  S=$(curl -fsS --max-time 5 "$BASE/searches/$SR_ID" -H "Authorization: Bearer $TOKEN") || S='{}'
+  ST=$(echo "$S" | jq -r '.status // empty')
+  case "$ST" in done|failed|partial) break ;; esac
   sleep 1
 done
 echo "$S" | jq '{status, total_videos, done_videos, failed_videos, candidates_total}'
+[ "$ST" = done ] || fail "search ended as '${ST:-no answer}' after the wait — see Errors below"
 ```
 
 ```powershell
@@ -270,10 +285,9 @@ if ($S.status -in @("partial","failed")) { throw "SEARCH SETTLED AS $($S.status)
 ### 4.6 List candidates
 
 ```bash
-CAND=$(curl -s "$BASE/searches/$SR_ID/candidates" -H "Authorization: Bearer $TOKEN")
-C_ID=$(echo "$CAND" | jq -r '.[0].id')
-[ -n "$C_ID" ] && [ "$C_ID" != "null" ] || { echo "NO CANDIDATES"; exit 1; }
-echo "candidates=$(echo "$CAND" | jq length) first_id=$C_ID"
+CAND=$(curl -fsS --max-time 10 "$BASE/searches/$SR_ID/candidates" -H "Authorization: Bearer $TOKEN")
+C_ID=$(echo "$CAND" | jq -er '.[0].id') \
+  && echo "candidates=$(echo "$CAND" | jq length) first_id=$C_ID" || fail "NO CANDIDATES"
 ```
 
 ```powershell
@@ -289,10 +303,11 @@ $Cid = [int]$Cands[0].id
 ### 4.7 Review one candidate
 
 ```bash
-curl -s -X PUT "$BASE/candidates/$C_ID/annotation" -H "Authorization: Bearer $TOKEN" \
+curl -fsS --max-time 10 -X PUT "$BASE/candidates/$C_ID/annotation" -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"verdict":"true_positive","note":"P0 smoke","reviewer":"Operator One"}' \
-  | jq -e '.review_state == "reviewed" and .review_version >= 1' >/dev/null && echo "review ok"
+  | jq -e '.review_state == "reviewed" and .review_version >= 1' >/dev/null \
+  && echo "review ok" || fail "review not saved"
 ```
 
 ```powershell
@@ -307,16 +322,18 @@ $Rev = Invoke-RestMethod -Method Put -Uri "$Base/candidates/$Cid/annotation" -He
 ### 4.8 Export the dataset — bounded, stops on `failed`
 
 ```bash
-EXP_ID=$(curl -s -X POST "$BASE/datasets/$DS_ID/exports" -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' -d '{"include_unreviewed":false}' | jq -r .export.id)
-deadline=$((SECONDS + 180))
-while :; do
-  E=$(curl -s "$BASE/exports/$EXP_ID" -H "Authorization: Bearer $TOKEN"); EST=$(echo "$E" | jq -r .status)
-  case "$EST" in ready) break ;; failed) echo "EXPORT FAILED:"; echo "$E" | jq .; exit 1 ;; esac
-  [ "$SECONDS" -ge "$deadline" ] && { echo "TIMEOUT 180 s:"; echo "$E" | jq .; exit 1; }
+EXP_ID=$(curl -fsS --max-time 10 -X POST "$BASE/datasets/$DS_ID/exports" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"include_unreviewed":false}' | jq -er .export.id) \
+  || fail "export not created — see Errors below"
+deadline=$((SECONDS + 180)); E='{}'; EST=""
+while [ -n "$EXP_ID" ] && [ "$SECONDS" -lt "$deadline" ]; do
+  E=$(curl -fsS --max-time 5 "$BASE/exports/$EXP_ID" -H "Authorization: Bearer $TOKEN") || E='{}'
+  EST=$(echo "$E" | jq -r '.status // empty')
+  case "$EST" in ready|failed) break ;; esac
   sleep 1
 done
-echo "$E" | jq '{status, has_file, item_count, size_bytes}'
+echo "$E" | jq '{status, has_file, item_count, size_bytes, error_message}'
+[ "$EST" = ready ] || fail "export ended as '${EST:-no answer}' — read error_message above"
 ```
 
 ```powershell
@@ -335,9 +352,10 @@ if ($E.status -ne "ready") { throw "EXPORT $($E.status): $($E.error_message)" }
 ### 4.9 Download, inspect, write the smoke log
 
 ```bash
-curl -s -o "$EV/export.zip" "$BASE/exports/$EXP_ID/download" -H "Authorization: Bearer $TOKEN"
-ls -l "$EV/export.zip"                      # 0 bytes means the download was refused
-unzip -l "$EV/export.zip" | tee "$EV/export-archive.txt"
+curl -fsS --max-time 60 -o "$EV/export.zip" "$BASE/exports/$EXP_ID/download" -H "Authorization: Bearer $TOKEN" \
+  || fail "download refused — see Errors below"
+ls -l "$EV/export.zip"
+unzip -Z1 "$EV/export.zip" | tee "$EV/export-archive.txt"   # bare names, same format as PowerShell
 ```
 
 ```powershell
@@ -362,8 +380,8 @@ a missing line: the diff against the other operator must show the *same steps*.
 
 ```bash
 cd "$DST"
-"$PY" -m pytest -q backend 2>&1 | tee "$EV/pytest.txt"
-"$PY" -m ruff check backend\app backend\tests 2>&1 | tee "$EV/ruff.txt"
+"$PY" -m pytest -q backend 2>&1 | tee "$EV/pytest.txt" || fail "pytest failed — keep pytest.txt as is"
+"$PY" -m ruff check backend/app backend/tests 2>&1 | tee "$EV/ruff.txt" || fail "ruff is not clean — read ruff.txt"
 ```
 
 ```powershell
@@ -376,13 +394,18 @@ if ($LASTEXITCODE -ne 0) { throw "ruff is not clean — read $Ev\ruff.txt" }
 **Errors** any failure → record it verbatim in `pytest.txt`; do not "accept" it and do not patch another owner's tests during validation. The 4 skips are expected — the live Gemini tests (`test_prompt_refinement.py:128`, `:142`) need `GEMINI_API_KEY`; skipping is fine, failing is not.
 
 Pass criterion is `0 failed`, **not** a fixed pass count — the suite grows. What must match between
-operators on the same `RC_SHA` is the summary line and the set of skipped tests.
+operators on the same `RC_SHA` is the count per outcome (`282 passed, 4 skipped`) and the set of
+skipped tests — not the duration at the end of the summary line, which depends on the machine.
 
 ## 9. Finish — move the evidence into the repo
 
-**First, make sure the scratch files cannot be committed.** The clone root holds `synthetic.mp4`
+**First, stop the app and leave `RC_SHA`.** The clone is still on a detached `HEAD` at `RC_SHA`, which
+is not where the evidence is committed and may predate the `.gitignore` rules below. Switch to
+`EV_BRANCH` / `$EvBranch` (§1); the untracked `evidence/` folder comes along.
+
+**Then make sure the scratch files cannot be committed.** The clone root holds `synthetic.mp4`
 (§4.3), `evidence/export.zip` (§4.9) and the SQLite database — none of them belong in the repository.
-The `.gitignore` must contain these four lines; add any that are missing:
+The `.gitignore` must contain these four lines; the check stops if any is missing:
 
 ```gitignore
 /evidence/
@@ -393,39 +416,49 @@ release-validation/**/*.db
 
 ```bash
 cd "$DST"
+scripts/vlm.sh stop
+git switch "$EV_BRANCH" || fail "cannot switch to $EV_BRANCH — read the git message"
+MISSING=""
 for r in '/evidence/' '/synthetic.mp4' 'release-validation/**/export.zip' 'release-validation/**/*.db'; do
-  grep -qxF "$r" .gitignore || echo "MISSING in .gitignore: $r"
+  grep -qxF "$r" .gitignore || MISSING="$MISSING $r"
 done
+[ -z "$MISSING" ] || fail "add to .gitignore before filing:$MISSING"
 git status --short --ignored | grep -E 'synthetic\.mp4|export\.zip|\.db$'   # all must be '!!'
 ```
 
 ```powershell
 Set-Location $Dst
-foreach ($r in '/evidence/','/synthetic.mp4','release-validation/**/export.zip','release-validation/**/*.db') {
-  if (-not (Select-String -Path .gitignore -SimpleMatch -Pattern $r -Quiet)) { "MISSING in .gitignore: $r" }
-}
+powershell -ExecutionPolicy Bypass -File scripts\vlm.ps1 stop
+git switch $EvBranch
+if ($LASTEXITCODE -ne 0) { throw "cannot switch to $EvBranch — read the git message" }
+$Missing = @(foreach ($r in '/evidence/','/synthetic.mp4','release-validation/**/export.zip','release-validation/**/*.db') {
+  if (-not (Select-String -Path .gitignore -SimpleMatch -Pattern $r -Quiet)) { $r }
+})
+if ($Missing) { throw "add to .gitignore before filing: $($Missing -join ' ')" }
 git status --short --ignored | Select-String 'synthetic\.mp4|export\.zip|\.db$'   # all must be '!!'
 ```
 
-Then file the evidence — one move, into a folder you name (**remember to pick a new folder name**):
+Then file the evidence — one move, into a new folder named `operatorN-<os>-<first 8 of RC_SHA>`:
 
 ```bash
-RUN="release-validation/operator2"          # ← operator1 is taken; pick a free name
-[ -e "$RUN" ] && { echo "$RUN already exists — pick another name"; exit 1; }
-mv "$EV" "$RUN"; git add "$RUN"; git status --short     # export.zip must NOT appear
+RUN="release-validation/operator2-mac-${RC_SHA:0:8}"    # ← SET: your operator number and OS
+if [ -e "$RUN" ]; then fail "$RUN already exists — pick another name"
+else mv "$EV" "$RUN" && git add "$RUN" && git status --short; fi   # export.zip must NOT appear
 ```
 
 ```powershell
-$Run = "release-validation\operator2"       # ← operator1 is taken; pick a free name
+$Run = "release-validation\operator3-win-$($RcSha.Substring(0,8))"   # ← SET: your operator number and OS
 if (Test-Path $Run) { throw "$Run already exists — pick another name" }
 Move-Item $Ev $Run; git add $Run; git status --short    # export.zip must NOT appear
 ```
-**Expect** six files staged (`sha.txt`, `alembic-current.txt`, `health.json`, `smoke-results.txt`,
-`export-archive.txt`, `pytest.txt`/`ruff.txt`); `export.zip`, `synthetic.mp4` and any `.db` absent from
-`git status`, and shown as `!!` by `--ignored`.
+**Expect** seven files staged (`sha.txt`, `alembic-current.txt`, `health.json`, `smoke-results.txt`,
+`export-archive.txt`, `pytest.txt`, `ruff.txt`); `export.zip`, `synthetic.mp4` and any `.db` absent from
+`git status`, and shown as `!!` by `--ignored`. Commit on `EV_BRANCH` and push it.
 **Errors** `mv` into an existing folder **nests** it (`operator1/evidence/`) — that is what the guard
 prevents. `export.zip` or `synthetic.mp4` appearing as `??` means the `.gitignore` block above was not
-applied — `git restore --staged <path>` and add the rule before committing.
+applied — `git restore --staged <path>` and add the rule before committing. `git switch` refused →
+a tracked file was modified during the run: `git status`, then `git stash` it (never commit it with the
+evidence).
 
 One folder = one run; a later date gets a dated folder, and an existing folder is never topped up
 from a different clone or commit.
