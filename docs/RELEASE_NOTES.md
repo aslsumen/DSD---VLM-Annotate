@@ -39,7 +39,7 @@
 
 ### Known limitations
 
-- Password reset and session refresh are not integrated: their API is not on `main`.
+- Password reset and session refresh are API-only so far (no UI); reset links are handed over manually — no mail transport.
 - Pending invitations cannot be listed or revoked.
 - A candidate **deleted** (with its video) while the pages are read can make one remaining row slip past the
   offset; the listing has no total to detect it. **Refresh** or reopening the screen lists it.
@@ -62,7 +62,7 @@
 ### Known limitations
 
 - Memberships could only be removed through the API (fixed 2026-12-09).
-- Password reset and session refresh are not integrated: their API is not on `main`.
+- Password reset and session refresh are API-only so far (no UI); reset links are handed over manually — no mail transport.
 - Thumbnails downloaded preview clips (replaced by the image route 2026-12-09).
 - More than 1,000 accepted or rejected candidates in one search could not all be listed (fixed 2026-12-09).
 - Preview playback includes context around the candidate interval (REV-1 partial).
@@ -117,7 +117,7 @@ dataset-scoped exports (2026-12-08); since 2026-12-09 it also uses candidate pag
 - Candidate listings accept `limit`/`offset` and there is a per-candidate thumbnail route
   (`GET /api/v1/candidates/{id}/thumbnail`); the SPA uses both since 2026-12-09.
 - Rerunning an existing search for newly uploaded videos is not implemented.
-- Password reset and user deactivation are not implemented.
+- Password reset has an API (2026-12-11) but no UI or mail transport; user deactivation is not implemented.
 - Protected media playback still needs signed URLs (R-18): a browser `<video>` element cannot send a bearer token.
 - The frontend no longer drives projects and action definitions: it creates datasets (name only), launches searches,
   reviews and exports by dataset. The legacy project/action routes remain in the API for the existing rows and for the
