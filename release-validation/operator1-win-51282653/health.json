@@ -1,0 +1,8 @@
+﻿{
+    "status":  "ok",
+    "app":  "VLM Annotate",
+    "version":  "0.1.0",
+    "environment":  "development",
+    "database":  "sqlite:///E%3A/<local path>/data/vlm_annotate.db",
+    "adapter":  "mock"
+}

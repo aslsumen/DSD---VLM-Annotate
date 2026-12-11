@@ -1,0 +1,5 @@
+﻿manifest.json
+labels.csv
+openlabel.json
+README.txt
+clips/candidate_00001.mp4
