@@ -402,7 +402,7 @@ def request_password_reset(
         if settings.auth_dev_log_reset_tokens:
             # Local-dev delivery: no email service exists, so the token goes to
             # the server log. Off by default; enable only on throwaway dev installs.
-            logger.info("DEV password reset token for %s: %s", user.email, token)
+            logger.warning("DEV password reset token for %s: %s", user.email, token)
         else:
             logger.info("Password reset requested (delivery pending email service)")
     return PASSWORD_RESET_RESPONSE

@@ -388,3 +388,12 @@ def test_reset_claim_race_with_second_open_link_rejected(auth_client, caplog, mo
         json={"token": second_token, "new_password": "brand-new-password"},
     )
     assert retry.status_code == 200
+
+
+def test_dev_token_visible_under_default_logging(auth_client, caplog) -> None:
+    """No caplog.at_level: with the opt-in flag on, the token must surface even
+    when app.api.auth sits at WARNING, as it does under uvicorn's default
+    config (scripts/vlm.sh)."""
+    bootstrap_admin(auth_client, ADMIN_EMAIL, ADMIN_PASSWORD)
+    _request_reset(auth_client, email=ADMIN_EMAIL)
+    assert _extract_reset_token(caplog)
