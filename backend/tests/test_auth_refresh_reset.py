@@ -4,11 +4,8 @@ from __future__ import annotations
 
 import logging
 
+from app.models import PasswordResetToken
 from tests.conftest import auth_header, bootstrap_admin, login_user
-
-from app.models import PasswordResetToken
-
-from app.models import PasswordResetToken
 
 ADMIN_EMAIL = "admin@example.com"
 ADMIN_PASSWORD = "admin-password"
@@ -337,170 +334,9 @@ def _consume_after_select(monkeypatch, model, column):
 
 
 def test_refresh_claim_loses_to_concurrent_consumer(auth_client, monkeypatch) -> None:
-    from sqlalchemy import func, select
-
     from app.db import SessionLocal
     from app.models import UserSession
-
-    bootstrap_admin(auth_client, ADMIN_EMAIL, ADMIN_PASSWORD)
-    tokens = login_user(auth_client, ADMIN_EMAIL, ADMIN_PASSWORD)
-    with SessionLocal() as db:
-        before = db.scalar(select(func.count()).select_from(UserSession))
-    _consume_after_select(monkeypatch, UserSession, "revoked_at")
-    response = auth_client.post("/api/v1/auth/refresh", headers=auth_header(tokens["access_token"]))
-    assert response.status_code == 401
-    with SessionLocal() as db:
-        after = db.scalar(select(func.count()).select_from(UserSession))
-    assert after == before
-
-
-def test_reset_claim_loses_to_concurrent_consumer(auth_client, caplog, monkeypatch) -> None:
-    bootstrap_admin(auth_client, ADMIN_EMAIL, ADMIN_PASSWORD)
-    with caplog.at_level(logging.INFO, logger="app.api.auth"):
-        _request_reset(auth_client, email=ADMIN_EMAIL)
-    token = _extract_reset_token(caplog)
-    _consume_after_select(monkeypatch, PasswordResetToken, "used_at")
-    response = auth_client.post(
-        "/api/v1/auth/password-reset/confirm",
-        json={"token": token, "new_password": "brand-new-password"},
-    )
-    assert response.status_code == 400
-    ok = auth_client.post("/api/v1/auth/login", json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD})
-    assert ok.status_code == 200
-
-
-def test_reset_claim_race_with_second_open_link_rejected(auth_client, caplog, monkeypatch) -> None:
-    """Emma's item-1 reproduction: two open links, presented token consumed
-    between SELECT and UPDATE must NOT succeed via the sibling link."""
-    bootstrap_admin(auth_client, ADMIN_EMAIL, ADMIN_PASSWORD)
-    with caplog.at_level(logging.INFO, logger="app.api.auth"):
-        _request_reset(auth_client, email=ADMIN_EMAIL)
-    first_token = _extract_reset_token(caplog)
-    caplog.clear()
-    with caplog.at_level(logging.INFO, logger="app.api.auth"):
-        _request_reset(auth_client, email=ADMIN_EMAIL)
-    second_token = _extract_reset_token(caplog)
-    _consume_after_select(monkeypatch, PasswordResetToken, "used_at")
-    response = auth_client.post(
-        "/api/v1/auth/password-reset/confirm",
-        json={"token": first_token, "new_password": "brand-new-password"},
-    )
-    assert response.status_code == 400
-    # The second link survives the failed confirm and still works.
-    retry = auth_client.post(
-        "/api/v1/auth/password-reset/confirm",
-        json={"token": second_token, "new_password": "brand-new-password"},
-    )
-    assert retry.status_code == 200
-
-
-def _consume_after_select(monkeypatch, model, column):
-    """Mark the row consumed right after the endpoint loads it, as a concurrent
-    winner would. synchronize_session=False keeps the loaded object unchanged,
-    so the pre-check passes and only the conditional UPDATE can catch it."""
-    from sqlalchemy import func, update
-    from sqlalchemy.orm import Session
-
-    original = Session.scalar
-
-    def scalar(self, statement, *args, **kwargs):
-        result = original(self, statement, *args, **kwargs)
-        if isinstance(result, model) and getattr(result, column) is None:
-            self.execute(
-                update(model).where(model.id == result.id).values({column: func.now()}),
-                execution_options={"synchronize_session": False},
-            )
-            monkeypatch.setattr(Session, "scalar", original)
-        return result
-
-    monkeypatch.setattr(Session, "scalar", scalar)
-
-
-def test_refresh_claim_loses_to_concurrent_consumer(auth_client, monkeypatch) -> None:
     from sqlalchemy import func, select
-
-    from app.db import SessionLocal
-    from app.models import UserSession
-
-    bootstrap_admin(auth_client, ADMIN_EMAIL, ADMIN_PASSWORD)
-    tokens = login_user(auth_client, ADMIN_EMAIL, ADMIN_PASSWORD)
-    with SessionLocal() as db:
-        before = db.scalar(select(func.count()).select_from(UserSession))
-    _consume_after_select(monkeypatch, UserSession, "revoked_at")
-    response = auth_client.post("/api/v1/auth/refresh", headers=auth_header(tokens["access_token"]))
-    assert response.status_code == 401
-    with SessionLocal() as db:
-        after = db.scalar(select(func.count()).select_from(UserSession))
-    assert after == before
-
-
-def test_reset_claim_loses_to_concurrent_consumer(auth_client, caplog, monkeypatch) -> None:
-    bootstrap_admin(auth_client, ADMIN_EMAIL, ADMIN_PASSWORD)
-    with caplog.at_level(logging.INFO, logger="app.api.auth"):
-        _request_reset(auth_client, email=ADMIN_EMAIL)
-    token = _extract_reset_token(caplog)
-    _consume_after_select(monkeypatch, PasswordResetToken, "used_at")
-    response = auth_client.post(
-        "/api/v1/auth/password-reset/confirm",
-        json={"token": token, "new_password": "brand-new-password"},
-    )
-    assert response.status_code == 400
-    ok = auth_client.post("/api/v1/auth/login", json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD})
-    assert ok.status_code == 200
-
-
-def test_reset_claim_race_with_second_open_link_rejected(auth_client, caplog, monkeypatch) -> None:
-    """Emma's item-1 reproduction: two open links, presented token consumed
-    between SELECT and UPDATE must NOT succeed via the sibling link."""
-    bootstrap_admin(auth_client, ADMIN_EMAIL, ADMIN_PASSWORD)
-    with caplog.at_level(logging.INFO, logger="app.api.auth"):
-        _request_reset(auth_client, email=ADMIN_EMAIL)
-    first_token = _extract_reset_token(caplog)
-    caplog.clear()
-    with caplog.at_level(logging.INFO, logger="app.api.auth"):
-        _request_reset(auth_client, email=ADMIN_EMAIL)
-    second_token = _extract_reset_token(caplog)
-    _consume_after_select(monkeypatch, PasswordResetToken, "used_at")
-    response = auth_client.post(
-        "/api/v1/auth/password-reset/confirm",
-        json={"token": first_token, "new_password": "brand-new-password"},
-    )
-    assert response.status_code == 400
-    # The second link survives the failed confirm and still works.
-    retry = auth_client.post(
-        "/api/v1/auth/password-reset/confirm",
-        json={"token": second_token, "new_password": "brand-new-password"},
-    )
-    assert retry.status_code == 200
-
-
-def _consume_after_select(monkeypatch, model, column):
-    """Mark the row consumed right after the endpoint loads it, as a concurrent
-    winner would. synchronize_session=False keeps the loaded object unchanged,
-    so the pre-check passes and only the conditional UPDATE can catch it."""
-    from sqlalchemy import func, update
-    from sqlalchemy.orm import Session
-
-    original = Session.scalar
-
-    def scalar(self, statement, *args, **kwargs):
-        result = original(self, statement, *args, **kwargs)
-        if isinstance(result, model) and getattr(result, column) is None:
-            self.execute(
-                update(model).where(model.id == result.id).values({column: func.now()}),
-                execution_options={"synchronize_session": False},
-            )
-            monkeypatch.setattr(Session, "scalar", original)
-        return result
-
-    monkeypatch.setattr(Session, "scalar", scalar)
-
-
-def test_refresh_claim_loses_to_concurrent_consumer(auth_client, monkeypatch) -> None:
-    from sqlalchemy import func, select
-
-    from app.db import SessionLocal
-    from app.models import UserSession
 
     bootstrap_admin(auth_client, ADMIN_EMAIL, ADMIN_PASSWORD)
     tokens = login_user(auth_client, ADMIN_EMAIL, ADMIN_PASSWORD)
