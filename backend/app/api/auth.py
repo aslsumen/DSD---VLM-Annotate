@@ -425,19 +425,27 @@ def confirm_password_reset(payload: PasswordResetConfirm, request: Request, sess
     user.password_hash = hash_password(payload.new_password)
     user.failed_login_count = 0
     user.locked_until = None
-    # Atomic claim: burn EVERY open reset token for this user in one
-    # conditional UPDATE. Two concurrent confirms cannot both succeed (the
-    # second sees rowcount 0), and other outstanding links die with the
-    # password change.
+    # Two-step atomic claim. First claim the PRESENTED token itself:
+    # exactly one concurrent confirm can win this row, so a token consumed
+    # between our SELECT and this UPDATE makes the loser see rowcount 0.
     claimed = session.execute(
+        update(PasswordResetToken)
+        .where(PasswordResetToken.id == record.id)
+        .where(PasswordResetToken.used_at.is_(None))
+        .where(PasswordResetToken.expires_at > now)
+        .values(used_at=now)
+    ).rowcount
+    if claimed != 1:
+        session.rollback()
+        raise ApiError(400, "INVALID_RESET_TOKEN", "the reset token is invalid, already used, or expired")
+    # Then burn the account's other open links in the same transaction, so a
+    # recovery after a compromise kills every outstanding reset URL.
+    session.execute(
         update(PasswordResetToken)
         .where(PasswordResetToken.user_id == record.user_id)
         .where(PasswordResetToken.used_at.is_(None))
         .values(used_at=now)
-    ).rowcount
-    if claimed < 1:
-        session.rollback()
-        raise ApiError(400, "INVALID_RESET_TOKEN", "the reset token is invalid, already used, or expired")
+    )
     for user_session in session.scalars(
         select(UserSession).where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None))
     ):
