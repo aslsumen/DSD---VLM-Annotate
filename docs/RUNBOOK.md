@@ -623,7 +623,7 @@ PY -m ruff check app tests 2>&1 | tee "../$EV/ruff.txt"    # expect clean
 ```powershell
 cd <DST>\backend
 ..\.venv\Scripts\python.exe -m pytest -q 2>&1 | ForEach-Object { "$_" } | Out-File -Encoding utf8 "..\$Ev\pytest.txt"
-..\.venv\Scripts\python.exe -m ruff check app tests 2>&1 | ForEach-Object { "$_" } | Out-File -Encoding utf8 "..\$Ev\ruff.txt"
+..\.venv\Scripts\python.exe -m ruff check --no-cache app tests 2>&1 | ForEach-Object { "$_" } | Out-File -Encoding utf8 "..\$Ev\ruff.txt"
 ```
 
 (`Out-File -Encoding utf8`, not `Tee-Object`: PowerShell 5.1 writes UTF-16, which makes
