@@ -1,15 +1,16 @@
-# P0 smoke | 2026-12-11T18:40Z | HEAD 5128265 | macOS 27.2.1 arm64, zsh 5.9
+# P0 smoke | 2026-12-11T19:55Z | HEAD 5128265 | macOS 27.2.1 arm64, zsh 5.9 (blocks pasted into zsh -f -i)
 0 clone     -> HEAD = RC_SHA 51282653e8ab5126848641ebf35157b538c9bf7a, preflight ok/11/ok/ok
 1 setup     -> PYTHON=/opt/homebrew/bin/python3.12 (Python 3.12.16), exit 0, alembic current f3c8b1a6d4e2 (head)
-2 migrate   -> downgrade -1 -> e7c1a4d9b2f6, upgrade head -> f3c8b1a6d4e2, all exit 0
+2 migrate   -> downgrade -1 -> e7c1a4d9b2f6, upgrade head -> f3c8b1a6d4e2 (head)
 3 health    -> status=ok adapter=mock environment=development version=0.1.0
 4.1 login   -> token_len=43
 4.2 dataset -> id=1
-4.3 upload  -> id=1 status=ready size=4241272
+4.3 upload  -> id=1 status=ready size=4241272 duration=12.0
+4.4 search  -> search_id=1
 4.5 search  -> status=done done_videos=1 failed_videos=0 candidates_total=5
 4.6 list    -> candidates=5 first_id=1
 4.7 review  -> review ok
-4.8 export  -> status=ready has_file=true item_count=1 size_bytes=778697
+4.8 export  -> status=ready has_file=true item_count=1 size_bytes=778688
 4.9 zip     -> manifest.json labels.csv openlabel.json README.txt clips/candidate_00001.mp4
 5 pytest    -> 282 passed, 4 skipped, 0 failed
 5 ruff      -> All checks passed!

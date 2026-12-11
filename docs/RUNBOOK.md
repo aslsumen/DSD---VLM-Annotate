@@ -2,12 +2,14 @@
 
 Prove a **fresh clone** installs, migrates to head, boots API + worker, and completes
 upload → search → review → export. Mock adapter only — no GPU, no real inference.
-Two operators run the **same `RC_SHA`** on different machines, then diff the evidence.
+Three operators (two Windows, one macOS) run the **same `RC_SHA`** on different machines, then diff
+the evidence.
 **Not covered:** real inference, the browser UI beyond `GET /`, the frontend suite.
 
 ## 1. Set the shell up — once per shell
 
 ```bash
+[ -n "${ZSH_VERSION:-}" ] && setopt interactivecomments
 REPO="https://github.com/aslsumen/DSD---VLM-Annotate.git"
 RC_SHA="51282653e8ab5126848641ebf35157b538c9bf7a"                        # ← SET: release-candidate commit (full 40-char SHA)
 DST="$HOME/clean-install-test"   # ← YOUR clone path
@@ -29,7 +31,9 @@ $Base = "http://127.0.0.1:8000/api/v1"
 - `PY` is absolute because `scripts/setup.sh` creates the venv in the **clone root**, not `backend/`.
 - **bash/zsh:** every check calls `fail`, which prints `*** FAIL: … ***` and leaves the shell open with
   its variables (`TOKEN`, `DS_ID`, …). **Stop at the first `FAIL`**, fix the cause, re-run that block.
-  The blocks work as pasted into zsh, the macOS default shell.
+  The blocks work as pasted into zsh, the macOS default shell, **because the first line of the block
+  above turns on `interactivecomments`**: without it, interactive zsh treats every `#` as a command
+  (`command not found: #`) and `DST=… # …` leaves `DST` empty. Keep that line first; it is a no-op in bash.
 - **Never paste an angle-bracket placeholder**: `git checkout <RC_SHA>` is an input redirect on bash
   and fails with `The '<' operator is reserved for future use` on Windows.
 - **Windows PS 5.1:** pipe native output through `ForEach-Object { "$_" }` and write with
@@ -95,10 +99,11 @@ authoritative head check (`alembic current`, must end in `(head)`) runs.
 
 ```bash
 cd "$DST"
-bash scripts/setup.sh                                   # SKIP_FRONTEND=1 to skip the UI build
-cd "$DST/backend"                                       # alembic.ini lives here, not in the clone root
-../.venv/bin/python -m alembic current | tee "$EV/alembic-current.txt"
-grep -q "(head)" "$EV/alembic-current.txt" || fail "NOT AT HEAD"
+if bash scripts/setup.sh; then                          # SKIP_FRONTEND=1 to skip the UI build
+  cd "$DST/backend"                                     # alembic.ini lives here, not in the clone root
+  ../.venv/bin/python -m alembic current 2>&1 | tee "$EV/alembic-current.txt"
+  grep -q "(head)" "$EV/alembic-current.txt" || fail "NOT AT HEAD"
+else fail "setup.sh failed — read its last lines above (backend or frontend step)"; fi
 ```
 
 ```powershell
@@ -118,8 +123,10 @@ if ($LASTEXITCODE -ne 0) { throw "alembic current failed" }
 > `backend/` also works — the `cd` is the part that matters, the path form is not.
 
 **Expect** setup exits `0`; `alembic current` ends in `(head)` — this is the authoritative head check
-for the run; `data/vlm_annotate.db` now exists.
-**Errors** `Python 3.12+ required` → set `PYTHON=`. `NOT AT HEAD` → wrong `RC_SHA` or a stale DB (delete `data/vlm_annotate.db`, re-run). `No module named alembic` → setup did not finish.
+for the run; `data/vlm_annotate.db` now exists. The head check runs **only** if setup succeeded: a
+failed frontend build after successful migrations must not pass as a good install.
+**Errors** `setup.sh failed` → read the last lines it printed; a frontend failure means `npm` or Node
+(re-run, or `SKIP_FRONTEND=1` and note it in `smoke-results.txt`). `Python 3.12+ required` → set `PYTHON=`. `NOT AT HEAD` → wrong `RC_SHA` or a stale DB (delete `data/vlm_annotate.db`, re-run). `No module named alembic` → setup did not finish.
 
 ## 5. Phase 2 — Migration reversibility (`alembic.ini` is cwd-relative → run from `backend/`)
 
@@ -140,12 +147,16 @@ if ($LASTEXITCODE -ne 0) { throw "migration round trip failed" }
 
 ## 6. Phase 3 — Admin, start, health
 
-Answer `op1@example.com` / `Operator One` / `ChangeMe!123` (password twice, must match).
+Credentials: `op1@example.com` / `Operator One` / `ChangeMe!123`. On bash they are passed as flags:
+an interactive prompt inside a pasted block would read the **next pasted lines** as its answers.
+On Windows, run the `admin` line **on its own** and answer the prompts (password twice, must match),
+then paste the rest of the block.
 
 ```bash
 cd "$DST"
-#use the suggested credentials
-scripts/vlm.sh admin
+printf '%s\n' 'ChangeMe!123' \
+  | scripts/vlm.sh admin --email op1@example.com --name "Operator One" --password-stdin \
+  || fail "admin not created — see Errors below"
 scripts/vlm.sh start --detach
 for i in $(seq 1 30); do
   H=$(curl -s --max-time 2 "$BASE/health")
@@ -219,7 +230,7 @@ $Ds = Invoke-RestMethod -Method Post -Uri "$Base/datasets" -Headers $H -ContentT
 
 ```bash
 FF=$("$PY" -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())")
-"$FF" -y -v error -f lavfi -i testsrc2=size=1280x720:rate=25 -t 12 -c:v libx264 -pix_fmt yuv420p "$DST/synthetic.mp4"
+"$FF" -nostdin -y -v error -f lavfi -i testsrc2=size=1280x720:rate=25 -t 12 -c:v libx264 -pix_fmt yuv420p "$DST/synthetic.mp4"
 ls -l "$DST/synthetic.mp4"          # must be > 1 MB
 UP=$(curl -sS --max-time 120 -X POST "$BASE/datasets/$DS_ID/videos" \
   -H "Authorization: Bearer $TOKEN" -F "file=@$DST/synthetic.mp4")
@@ -230,7 +241,7 @@ echo "$UP" | jq -e '.status == "ready"' >/dev/null || fail "upload not ready —
 ```powershell
 $FF = & $Py -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"
 $Mp4 = "$Dst/synthetic.mp4"
-& $FF -y -v error -f lavfi -i "testsrc2=size=1280x720:rate=25" -t 12 -c:v libx264 -pix_fmt yuv420p $Mp4
+& $FF -nostdin -y -v error -f lavfi -i "testsrc2=size=1280x720:rate=25" -t 12 -c:v libx264 -pix_fmt yuv420p $Mp4
 $body = curl.exe -s -X POST "$Base/datasets/$($Ds.id)/videos" -H "Authorization: Bearer $Token" -F "file=@$Mp4"
 $Vid = $body | ConvertFrom-Json
 "video_id=$($Vid.id) status=$($Vid.status) size=$($Vid.size_bytes)"
@@ -352,10 +363,12 @@ if ($E.status -ne "ready") { throw "EXPORT $($E.status): $($E.error_message)" }
 ### 4.9 Download, inspect, write the smoke log
 
 ```bash
-curl -fsS --max-time 60 -o "$EV/export.zip" "$BASE/exports/$EXP_ID/download" -H "Authorization: Bearer $TOKEN" \
-  || fail "download refused — see Errors below"
-ls -l "$EV/export.zip"
-unzip -Z1 "$EV/export.zip" | tee "$EV/export-archive.txt"   # bare names, same format as PowerShell
+rm -f "$EV/export.zip.part" "$EV/export-archive.txt"      # a retry must never list an older ZIP
+if curl -fsS --max-time 60 -o "$EV/export.zip.part" "$BASE/exports/$EXP_ID/download" -H "Authorization: Bearer $TOKEN" \
+   && unzip -tq "$EV/export.zip.part" >/dev/null; then
+  mv -f "$EV/export.zip.part" "$EV/export.zip"; ls -l "$EV/export.zip"
+  unzip -Z1 "$EV/export.zip" | tee "$EV/export-archive.txt"   # bare names, same format as PowerShell
+else rm -f "$EV/export.zip.part"; fail "download refused or ZIP corrupt — see Errors below"; fi
 ```
 
 ```powershell
@@ -369,7 +382,7 @@ $names | Set-Content -Encoding utf8 "$Ev\export-archive.txt"
 "manifest=$(($names -contains 'manifest.json')) labels=$(($names -contains 'labels.csv')) clips=$(@($names -match '^clips/').Count)"
 ```
 **Expect** `manifest=True`, `labels=True`, `clips>=1`; `export-archive.txt` lists `manifest.json`, `labels.csv`, `clips/…`.
-**Errors** `Unable to find type [IO.Compression.ZipFile]` → the `Add-Type` line above was skipped, run it first. 0-byte or missing zip → the download was refused, check for `409`, re-run 4.8.
+**Errors** `Unable to find type [IO.Compression.ZipFile]` → the `Add-Type` line above was skipped, run it first. 0-byte or missing zip, or `download refused or ZIP corrupt` → the download was refused (check for `409`) or cut short, re-run 4.8. On bash the old `export-archive.txt` is deleted first, so a failed retry leaves no stale listing.
 
 Then type `$EV/smoke-results.txt` (`$Ev\smoke-results.txt`), one line per step, pass **or** fail,
 under a header `# P0 smoke | <timestamp> | HEAD <short sha> | <os>` — e.g.
@@ -403,9 +416,9 @@ skipped tests — not the duration at the end of the summary line, which depends
 is not where the evidence is committed and may predate the `.gitignore` rules below. Switch to
 `EV_BRANCH` / `$EvBranch` (§1); the untracked `evidence/` folder comes along.
 
-**Then make sure the scratch files cannot be committed.** The clone root holds `synthetic.mp4`
-(§4.3), `evidence/export.zip` (§4.9) and the SQLite database — none of them belong in the repository.
-The `.gitignore` must contain these four lines; the check stops if any is missing:
+**Then file the evidence.** The clone root holds `synthetic.mp4` (§4.3), `evidence/export.zip` (§4.9)
+and the SQLite database — none of them belong in the repository. The `.gitignore` must contain these
+four lines:
 
 ```gitignore
 /evidence/
@@ -414,51 +427,68 @@ release-validation/**/export.zip
 release-validation/**/*.db
 ```
 
+Step 1 — stop the app, switch to the evidence branch and bring it up to date:
+
 ```bash
 cd "$DST"
 scripts/vlm.sh stop
-git switch "$EV_BRANCH" || fail "cannot switch to $EV_BRANCH — read the git message"
-MISSING=""
-for r in '/evidence/' '/synthetic.mp4' 'release-validation/**/export.zip' 'release-validation/**/*.db'; do
-  grep -qxF "$r" .gitignore || MISSING="$MISSING $r"
-done
-[ -z "$MISSING" ] || fail "add to .gitignore before filing:$MISSING"
-git status --short --ignored | grep -E 'synthetic\.mp4|export\.zip|\.db$'   # all must be '!!'
+git switch "$EV_BRANCH" && git pull --ff-only || fail "cannot switch to or update $EV_BRANCH — read the git message"
 ```
 
 ```powershell
 Set-Location $Dst
 powershell -ExecutionPolicy Bypass -File scripts\vlm.ps1 stop
-git switch $EvBranch
-if ($LASTEXITCODE -ne 0) { throw "cannot switch to $EvBranch — read the git message" }
-$Missing = @(foreach ($r in '/evidence/','/synthetic.mp4','release-validation/**/export.zip','release-validation/**/*.db') {
-  if (-not (Select-String -Path .gitignore -SimpleMatch -Pattern $r -Quiet)) { $r }
-})
-if ($Missing) { throw "add to .gitignore before filing: $($Missing -join ' ')" }
-git status --short --ignored | Select-String 'synthetic\.mp4|export\.zip|\.db$'   # all must be '!!'
+git switch $EvBranch; if ($LASTEXITCODE -eq 0) { git pull --ff-only }
+if ($LASTEXITCODE -ne 0) { throw "cannot switch to or update $EvBranch — read the git message" }
 ```
 
-Then file the evidence — one move, into a new folder named `operatorN-<os>-<first 8 of RC_SHA>`:
+Step 2 — check **and** file in one block. It re-checks the branch, the four `.gitignore` rules and the
+seven evidence files, and moves nothing unless all of them pass; it then stages **only** those seven
+files by name, so `export.zip` cannot be staged even if a rule were missing. Name the folder
+`operatorN-<os>-<first 8 of RC_SHA>`:
 
 ```bash
 RUN="release-validation/operator2-mac-${RC_SHA:0:8}"    # ← SET: your operator number and OS
-if [ -e "$RUN" ]; then fail "$RUN already exists — pick another name"
-else mv "$EV" "$RUN" && git add "$RUN" && git status --short; fi   # export.zip must NOT appear
+cd "$DST"; BR="$(git branch --show-current)"; MISSING=""
+for r in '/evidence/' '/synthetic.mp4' 'release-validation/**/export.zip' 'release-validation/**/*.db'; do
+  grep -qxF "$r" .gitignore || MISSING="$MISSING .gitignore:$r"
+done
+for f in sha.txt alembic-current.txt health.json smoke-results.txt export-archive.txt pytest.txt ruff.txt; do
+  [ -s "$EV/$f" ] || MISSING="$MISSING evidence/$f"
+done
+if [ "$BR" != "$EV_BRANCH" ]; then fail "on '$BR', not $EV_BRANCH — run step 1"
+elif [ -n "$MISSING" ]; then fail "missing:$MISSING"
+elif [ -e "$RUN" ]; then fail "$RUN already exists — pick another name"
+else
+  mv "$EV" "$RUN"
+  for f in sha.txt alembic-current.txt health.json smoke-results.txt export-archive.txt pytest.txt ruff.txt; do
+    git add -- "$RUN/$f"
+  done
+  git status --short                                    # seven 'A' lines; export.zip must NOT appear
+fi
 ```
 
 ```powershell
 $Run = "release-validation\operator3-win-$($RcSha.Substring(0,8))"   # ← SET: your operator number and OS
-if (Test-Path $Run) { throw "$Run already exists — pick another name" }
-Move-Item $Ev $Run; git add $Run; git status --short    # export.zip must NOT appear
+Set-Location $Dst; $Branch = "$(git branch --show-current)".Trim()
+$Files = 'sha.txt','alembic-current.txt','health.json','smoke-results.txt','export-archive.txt','pytest.txt','ruff.txt'
+$Missing = @(foreach ($r in '/evidence/','/synthetic.mp4','release-validation/**/export.zip','release-validation/**/*.db') {
+  if (-not (Select-String -Path .gitignore -SimpleMatch -Pattern $r -Quiet)) { ".gitignore:$r" } })
+$Missing += @($Files | Where-Object { -not (Test-Path (Join-Path $Ev $_)) } | ForEach-Object { "evidence/$_" })
+if ($Branch -ne $EvBranch) { throw "on '$Branch', not $EvBranch — run step 1" } elseif ($Missing) { throw "missing: $($Missing -join ' ')" } elseif (Test-Path $Run) { throw "$Run already exists — pick another name" } else {
+  Move-Item $Ev $Run
+  foreach ($f in $Files) { git add -- (Join-Path $Run $f) }
+  git status --short                                    # seven 'A' lines; export.zip must NOT appear
+}
 ```
-**Expect** seven files staged (`sha.txt`, `alembic-current.txt`, `health.json`, `smoke-results.txt`,
-`export-archive.txt`, `pytest.txt`, `ruff.txt`); `export.zip`, `synthetic.mp4` and any `.db` absent from
-`git status`, and shown as `!!` by `--ignored`. Commit on `EV_BRANCH` and push it.
-**Errors** `mv` into an existing folder **nests** it (`operator1/evidence/`) — that is what the guard
-prevents. `export.zip` or `synthetic.mp4` appearing as `??` means the `.gitignore` block above was not
-applied — `git restore --staged <path>` and add the rule before committing. `git switch` refused →
-a tracked file was modified during the run: `git status`, then `git stash` it (never commit it with the
-evidence).
+**Expect** exactly seven `A` lines (`sha.txt`, `alembic-current.txt`, `health.json`, `smoke-results.txt`,
+`export-archive.txt`, `pytest.txt`, `ruff.txt`); `export.zip`, `synthetic.mp4` and any `.db` absent
+from `git status` (`git status --short --ignored` shows them as `!!`). Commit on `EV_BRANCH` and push it.
+**Errors** `missing: evidence/smoke-results.txt` → you have not typed it yet (§4.9). `missing: .gitignore:…`
+→ add the rule, commit it, re-run step 2. `on '…', not …` → step 1 failed. `git switch` refused → a
+tracked file was modified during the run: `git status`, then `git stash` it (never commit it with the
+evidence). `mv` into an existing folder would **nest** it (`operator1/evidence/`) — that is what the
+folder guard prevents.
 
 One folder = one run; a later date gets a dated folder, and an existing folder is never topped up
 from a different clone or commit.
