@@ -74,7 +74,7 @@ not person-hours. Team velocity is unknown until Sprint 2 closes, so all sizing 
 | PB-44 | E10 | Global roles and RBAC middleware (admin / dataset_admin / annotator) | M | 8 | Done (API) 2026-11-19/25 | 3 | USR-2, permissions table |
 | PB-45 | E10 | Invitations by email: single-use token, 48 h, acceptance page; Admin **and Dataset Admin** | M | 8 | Done (API) 2026-11-19 | 3 | USR-4/USR-5, NFR-11, CE-2; **no mail transport** — the token is returned to the caller |
 | PB-46 | E10 | Sessions: sign-out, 2 h inactivity expiry, 5-failure/15-min lockout | M | 5 | Done (API) 2026-11-19 | 3 | NFR-12…NFR-14; expiry is absolute `VLM_AUTH_SESSION_HOURS` (12 h default), not 2 h inactivity |
-| PB-47 | E10 | Password reset by email | S | 3 | Not started | 4 | USR-6 |
+| PB-47 | E10 | Password reset by email | S | 3 | Done (API) 2026-12-11 | 4 | USR-6; no mail transport — link handed over manually; dev token channel via `VLM_AUTH_DEV_LOG_RESET_TOKENS` |
 | PB-48 | E10 | User deactivation | S | 2 | Not started | 4 | USR-7 |
 | PB-49 | E11 | Dataset entity replacing Project (name, use_case, created_by) | M | 5 | Done (API) 2026-11-19 | 3 | DS-1/DS-2; Design v1.2 drops `use_case`, so a dataset is named only |
 | PB-50 | E11 | Dataset assignments (user ↔ dataset) and scoped access checks | M | 5 | Done (API) 2026-11-19/25 | 3 | USR-3/USR-4; assignment is `POST /datasets/{id}/members`, in the dataset page since 2026-12-07; revocation is `DELETE /datasets/{id}/members/{user_id}` (2026-12-08), in the dataset page since 2026-12-09 |

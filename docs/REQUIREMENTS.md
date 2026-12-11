@@ -128,7 +128,7 @@ Status column: **I** implemented in the current repository · **P** partial · *
 | USR-3 | Administrator assigns datasets to any user; users see only assigned datasets | Must | CM/CE | **P** (assign and remove from the dataset page; annotators filtered) |
 | USR-4 | Dataset Administrator: almost all rights within own datasets; sees all annotators; assigns only within own datasets; **may invite users (CE-2)** | Should | CE-2 | **P** (create dataset, invite, add and remove annotators in the UI) |
 | USR-5 | Administrator (and Dataset Admin) enters email + role; system sends a single-use invitation; person sets password; account created | Must | T/CE-2 | **P** (single-use 48 h token, invite and accept in the UI; no mail transport yet) |
-| USR-6 | Password reset by email | Should | T | **N** |
+| USR-6 | Password reset by email | Should | T | **P** (single-use token API 2026-12-11; no mail transport — an administrator hands the reset link over manually, as with invitations) |
 | USR-7 | Deactivate a user | Should | T | **N** (field exists, no endpoint) |
 
 ## 4. Non-functional requirements

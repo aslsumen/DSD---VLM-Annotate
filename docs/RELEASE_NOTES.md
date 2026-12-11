@@ -4,6 +4,11 @@
 
 ### Added
 
+- **Password reset and session refresh API** (USR-6, NFR-12/13): `POST /api/v1/auth/refresh` rotates the
+  session token (24 h grace after expiry for Beta; the 2 h inactivity rule goes to the customer on Dec 18),
+  and `POST /api/v1/auth/password-reset/request` + `/confirm` reset a password with a single-use token that
+  burns all other open reset links and signs out every session. No mail transport yet: an administrator
+  hands the reset link to the user manually.
 - **Remove** a member from the dataset page, after a confirmation (USR-3, USR-4). Administrators can remove anyone;
   Dataset Administrators can remove Annotators only, never themselves. The person's review decisions are kept.
 
