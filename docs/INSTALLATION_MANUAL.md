@@ -49,8 +49,12 @@ bash scripts/setup.sh
 ```
 
 The script checks Python/Node versions, creates `.venv`, installs the backend lockfile, applies migrations and
-builds the UI. Then create the first administrator and start the app with `scripts/vlm.sh admin` and
-`scripts/vlm.sh start` (`scripts\vlm.ps1` on Windows; section 3).
+builds the UI. The pip calls are bounded (`--no-cache-dir --disable-pip-version-check --no-input --timeout 20
+--retries 2`), so a stale cache lock or an unreachable package index fails in about a minute instead of hanging
+with no output; a failed `pip --upgrade pip` is a warning, not an error, and the lockfile install must succeed.
+Pass `-SkipInstall` (Windows) or `SKIP_INSTALL=1` (macOS/Linux) to skip the install step when `.venv` already
+matches `backend/requirements.lock.txt`. Then create the first administrator and start the app with
+`scripts/vlm.sh admin` and `scripts/vlm.sh start` (`scripts\vlm.ps1` on Windows; section 3).
 
 ## 3. Backend and worker
 

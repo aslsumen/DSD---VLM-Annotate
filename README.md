@@ -58,6 +58,11 @@ powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
 bash scripts/setup.sh
 ```
 
+The pip steps are bounded (`--no-cache-dir --disable-pip-version-check --no-input --timeout 20 --retries 2`), so a
+stale cache lock or an unreachable index fails in about a minute instead of hanging silently. If `.venv` already
+matches `backend/requirements.lock.txt`, add `-SkipInstall` (Windows) or `SKIP_INSTALL=1` (macOS/Linux) to skip
+straight to migrations and the UI build.
+
 Then create the first administrator (once per data dir) and start the API and the worker together:
 
 ```bash
@@ -151,7 +156,7 @@ cd frontend && npm run build && npm test
 | `table projects already exists` during migration | The API created the schema first. Stop it, delete `data/vlm_annotate.db` (dev only), rerun `alembic upgrade head` |
 | `401 UNAUTHENTICATED` / video will not play | `VLM_API_TOKEN` is set. Unset it for the demo, or use the API only (R-18) |
 | `npm ci` / Vite error about Node | Node is older than 20.19; install Node 22 LTS |
-| `pip install` stalls silently | Stale pip cache (often after a killed install): kill leftover `python.exe` processes. Solution: rerun with `--no-cache-dir` |
+| `pip install` stalls silently | Stale pip cache (often after a killed install): kill leftover `python.exe` processes. The setup scripts pass `--no-cache-dir --disable-pip-version-check --no-input --timeout 20 --retries 2` so a stale lock or a dead index fails in about a minute instead of hanging. To skip the install step entirely (`.venv` already matches `backend/requirements.lock.txt`), run `scripts\setup.ps1 -SkipInstall` or `SKIP_INSTALL=1 bash scripts/setup.sh` |
 | `ffmpeg not found` | `pip install imageio-ffmpeg` (already in the lockfile) or set `VLM_FFMPEG_BINARY` |
 | Job stays `queued` | The worker is not running: start `python -m app.worker --loop` from `backend/` |
 | Port 8000 in use | Use `--port 8001` and update `frontend/vite.config.ts` proxy |

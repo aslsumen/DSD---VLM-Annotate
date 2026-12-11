@@ -223,7 +223,9 @@ drop the old tables. No destructive migration before the team agrees.
 SQLite `data/vlm_annotate.db`, migrations `0001_initial_schema.py`, `d03f1c4ffd30_auth_and_datasets.py`,
 `e5b9c3d7a2f1_search_and_search_video.py`, `c9f0d3a1b2e4_nullable_processing_job_project.py`,
 `f1a4b8c2d6e9_search_idempotency_key.py`, `b8d2e5a4c9f3_search_request_scope.py`,
-`c4f7a1e9b2d5_pending_storage_deletions.py` and `a7e3d1c5b9f2_dataset_scoped_exports.py`:
+`c4f7a1e9b2d5_pending_storage_deletions.py`, `a7e3d1c5b9f2_dataset_scoped_exports.py`,
+`d8f2b6c1a9e4_job_diagnostics.py`, `e7c1a4d9b2f6_annotation_reviewer_user.py` and
+`f3c8b1a6d4e2_review_owner_fk_and_version.py`:
 
 | Table | Purpose |
 |---|---|
@@ -246,11 +248,14 @@ SQLite `data/vlm_annotate.db`, migrations `0001_initial_schema.py`, `d03f1c4ffd3
 Migrations `0002` (`d03f1c4ffd30`) and `0003` (`e5b9c3d7a2f1`) were verified on a fresh SQLite file with
 `alembic upgrade head` and `alembic check` (no pending operations); the API was exercised against that migrated
 schema without `create_all` (bootstrap → login → create dataset). **15 tables total**, migration head is
-`a7e3d1c5b9f2` (migration `0006`/`b8d2e5a4c9f3` adds `searches.request_scope_json`, a NOT NULL `Text` column whose
+`f3c8b1a6d4e2` (migration `0006`/`b8d2e5a4c9f3` adds `searches.request_scope_json`, a NOT NULL `Text` column whose
 server default is `{}` so existing rows keep working; migration `0007`/`c4f7a1e9b2d5` adds `pending_deletions`, the
 durable storage-cleanup queue; migration `0008`/`a7e3d1c5b9f2` makes `dataset_exports.project_id` nullable,
 adds `dataset_exports.dataset_id` and the `ck_export_exactly_one_scope` check constraint; migration
-`0009`/`d8f2b6c1a9e4` adds `processing_jobs.diagnostics_json` for candidate-boundary telemetry; run
+`0009`/`d8f2b6c1a9e4` adds `processing_jobs.diagnostics_json` for candidate-boundary telemetry; migration
+`0010`/`e7c1a4d9b2f6` adds `annotations.reviewer_user_id` (the review owner, indexed); migration
+`0011`/`f3c8b1a6d4e2` attaches the `users.id` foreign key, widens `annotations.reviewer` to 200 characters and
+adds `candidates.review_version`; run
 `alembic upgrade head` to apply them). The schema is
 portable to PostgreSQL but has not been tested there (R-09).
 
@@ -266,6 +271,6 @@ and search-level cancel / restart). The
 durable-cleanup queue (`pending_deletions`) is covered by
 `backend/tests/test_storage_gc.py` (13 tests: an interrupted delete after the commit, the worker sweep, a
 post-delete preview clip, the grace period, engine directories kept by ownership rather than age, and a rolled-back
-delete; extended 2026-12-08 with the sweep's in-use checks). The migration head `a7e3d1c5b9f2` is covered
+delete; extended 2026-12-08 with the sweep's in-use checks). The migration head `f3c8b1a6d4e2` is covered
 by the suite only indirectly — the fixtures build the schema with `Base.metadata.create_all` — so applying it to a
 database that predates it remains an explicit `alembic upgrade head`.

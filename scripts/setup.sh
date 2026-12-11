@@ -4,6 +4,7 @@
 # Usage (from the repository root):
 #   bash scripts/setup.sh
 #   SKIP_FRONTEND=1 bash scripts/setup.sh
+#   SKIP_INSTALL=1 bash scripts/setup.sh    (deps already installed)
 #
 # Installs backend dependencies into .venv, applies Alembic migrations, and
 # (unless SKIP_FRONTEND=1) installs and builds the React UI.
@@ -34,8 +35,21 @@ VENV_PY="$ROOT/.venv/bin/python"
 
 if [ "${SKIP_INSTALL:-0}" != "1" ]; then
   echo "Installing backend dependencies ..."
-  "$VENV_PY" -m pip install --upgrade pip
-  "$VENV_PY" -m pip install -r backend/requirements.lock.txt
+  # Every pip call is bounded on purpose. Without these flags pip can block forever without printing
+  # anything: a stale cache lock left by a killed install, a black-holed index that it retries
+  # silently, or the update check it makes on exit.
+  PIP_FLAGS="--disable-pip-version-check --no-input --timeout 20 --retries 2 --no-cache-dir"
+  # Not fatal: with the lockfile already satisfied, setup must still work offline.
+  # shellcheck disable=SC2086
+  "$VENV_PY" -m pip install --upgrade pip $PIP_FLAGS ||
+    echo "pip self-upgrade failed - continuing with the installed pip" >&2
+  # shellcheck disable=SC2086
+  if ! "$VENV_PY" -m pip install -r backend/requirements.lock.txt $PIP_FLAGS; then
+    echo "" >&2
+    echo "pip install failed." >&2
+    echo "If it printed nothing, see README Troubleshooting: 'pip install stalls silently'." >&2
+    exit 1
+  fi
 fi
 
 echo "Applying database migrations ..."
