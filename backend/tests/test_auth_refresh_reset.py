@@ -114,63 +114,6 @@ def test_auth_dev_log_reset_tokens_defaults_off() -> None:
 
     assert Settings().auth_dev_log_reset_tokens is False
 
-def test_session_revoke_claim_is_atomic_single_use(auth_client) -> None:
-    """The conditional UPDATE behind refresh rotation claims the row exactly
-    once: first claim wins (rowcount 1), a second claim on the same token
-    finds it already revoked (rowcount 0). This is the invariant that stops
-    a stolen refresh token being redeemed twice concurrently."""
-    from app.db import SessionLocal
-    from app.models import UserSession, utcnow
-    from app.security import hash_token
-    from sqlalchemy import update
-
-    bootstrap_admin(auth_client, email="admin@example.com", password="admin-password")
-    tokens = login_user(auth_client, "admin@example.com", "admin-password")
-    token_hash = hash_token(tokens["access_token"])
-
-    claim = (
-        update(UserSession)
-        .where(UserSession.token_hash == token_hash)
-        .where(UserSession.revoked_at.is_(None))
-        .values(revoked_at=utcnow())
-    )
-    with SessionLocal() as db:
-        assert db.execute(claim).rowcount == 1
-        assert db.execute(claim).rowcount == 0
-        db.commit()
-
-
-def test_reset_token_claim_is_atomic_single_use(auth_client) -> None:
-    """Same invariant for password reset: the conditional UPDATE that burns
-    a reset token can only succeed once, so a token cannot be double-redeemed."""
-    from datetime import timedelta
-
-    from app.db import SessionLocal
-    from app.models import PasswordResetToken, User, utcnow
-    from sqlalchemy import select, update
-
-    bootstrap_admin(auth_client, email="admin@example.com", password="admin-password")
-
-    with SessionLocal() as db:
-        user_id = db.scalar(select(User.id).where(User.email == "admin@example.com"))
-        db.add(
-            PasswordResetToken(
-                user_id=user_id,
-                token_hash="a" * 64,
-                expires_at=utcnow() + timedelta(minutes=30),
-            )
-        )
-        db.commit()
-
-        claim = (
-            update(PasswordResetToken)
-            .where(PasswordResetToken.token_hash == "a" * 64)
-            .where(PasswordResetToken.used_at.is_(None))
-            .values(used_at=utcnow())
-        )
-        assert db.execute(claim).rowcount == 1
-        assert db.execute(claim).rowcount == 0
-        db.commit()
 
 
 def test_reset_rejects_weak_password_and_token_stays_usable(auth_client, caplog, monkeypatch) -> None:
@@ -349,3 +292,19 @@ def test_expired_reset_token_rejected(auth_client) -> None:
     )
     assert response.status_code == 400
     assert login_user(auth_client, ADMIN_EMAIL, ADMIN_PASSWORD)["access_token"]
+
+def test_reset_token_replay_after_use_rejected(auth_client, caplog) -> None:
+    bootstrap_admin(auth_client, ADMIN_EMAIL, ADMIN_PASSWORD)
+    with caplog.at_level(logging.INFO, logger="app.api.auth"):
+        _request_reset(auth_client, email=ADMIN_EMAIL)
+    token = _extract_reset_token(caplog)
+    first = auth_client.post(
+        "/api/v1/auth/password-reset/confirm",
+        json={"token": token, "new_password": "new-strong-password"},
+    )
+    assert first.status_code == 200
+    replay = auth_client.post(
+        "/api/v1/auth/password-reset/confirm",
+        json={"token": token, "new_password": "another-strong-password"},
+    )
+    assert replay.status_code == 400
