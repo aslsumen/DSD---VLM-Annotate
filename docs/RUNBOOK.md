@@ -9,7 +9,7 @@ Two operators run the **same `RC_SHA`** on different machines, then diff the evi
 
 ```bash
 REPO="https://github.com/aslsumen/DSD---VLM-Annotate.git"
-RC_SHA=""                        # ← SET: release-candidate commit (full 40-char SHA)
+RC_SHA="51282653e8ab5126848641ebf35157b538c9bf7a"                        # ← SET: release-candidate commit (full 40-char SHA)
 DST="$HOME/clean-install-test"   # ← YOUR clone path
 PY="$DST/.venv/bin/python"; EV="$DST/evidence"; BASE="http://127.0.0.1:8000/api/v1"
 set -o pipefail                  # not `set -e`: that kills an interactive shell on first failure
@@ -17,7 +17,7 @@ set -o pipefail                  # not `set -e`: that kills an interactive shell
 
 ```powershell
 $Repo  = "https://github.com/aslsumen/DSD---VLM-Annotate.git"
-$RcSha = ""                          # ← SET: release-candidate commit
+$RcSha = "51282653e8ab5126848641ebf35157b538c9bf7a"                          # ← SET: release-candidate commit
 $Dst   = "$HOME\clean-install-test"  # ← YOUR clone path
 $Py = "$Dst\.venv\Scripts\python.exe"; $Ev = Join-Path $Dst "evidence"
 $Base = "http://127.0.0.1:8000/api/v1"
@@ -65,16 +65,16 @@ $HeadSha | Out-File -Encoding utf8 "$Ev\sha.txt"
 **Expect** `sha.txt` = one 40-char line equal to `RC_SHA`; a detached `HEAD` is correct.
 **Errors** `destination path already exists` → skip `git clone`/`cd`, run the rest from the clone root. SHA guard fires → `$RcSha` was empty; a bare `git checkout` exits `0` and leaves the default branch.
 
-Pre-flight — all five must match (`11` migrations and the `f3c8b1a6d4e2` filename are this `RC_SHA`'s
-values; row 5 is authoritative):
+Pre-flight — all four must match (`11` migrations and the `f3c8b1a6d4e2` filename are this `RC_SHA`'s
+values). Nothing here needs the venv: it does not exist until Phase 1, which is where the
+authoritative head check (`alembic current`, must end in `(head)`) runs.
 
-| bash | PowerShell | Expect |
-| --- | --- | --- |
-| `test -f .env.example && echo ok` | `Test-Path .env.example` | `ok` — **blocker** |
-| `ls backend/alembic/versions/*.py \| wc -l` | `(Get-ChildItem backend\alembic\versions\*.py).Count` | `11` |
-| `test -f backend/alembic/versions/f3c8b1a6d4e2_*.py && echo ok` | `Test-Path backend\alembic\versions\f3c8b1a6d4e2_*.py` | `ok` |
-| `test -f scripts/setup.sh -a -f scripts/vlm.sh && echo ok` | `(Test-Path scripts\setup.ps1) -and (Test-Path scripts\vlm.ps1)` | `ok` |
-| `"$PY" -m alembic heads` | `& $Py -m alembic heads` | one line ending `(head)` |
+| bash                                                            | PowerShell                                                       | Expect                   |
+| --------------------------------------------------------------- | ---------------------------------------------------------------- | ------------------------ |
+| `test -f .env.example && echo ok`                               | `Test-Path .env.example`                                         | `ok` — **blocker**       |
+| `ls backend/alembic/versions/*.py \| wc -l`                     | `(Get-ChildItem backend\alembic\versions\*.py).Count`            | `11`                     |
+| `test -f backend/alembic/versions/f3c8b1a6d4e2_*.py && echo ok` | `Test-Path backend\alembic\versions\f3c8b1a6d4e2_*.py`           | `ok`                     |
+| `test -f scripts/setup.sh -a -f scripts/vlm.sh && echo ok`      | `(Test-Path scripts\setup.ps1) -and (Test-Path scripts\vlm.ps1)` | `ok`                     |
 
 **Never start the API before setup** — with `VLM_AUTO_CREATE_SCHEMA=true` it creates tables *without*
 `alembic_version` and `alembic upgrade head` then fails (see §10).
@@ -88,17 +88,29 @@ values; row 5 is authoritative):
 ```bash
 cd "$DST"
 bash scripts/setup.sh                                   # SKIP_FRONTEND=1 to skip the UI build
-"$PY" -m alembic current | tee "$EV/alembic-current.txt"
+cd "$DST/backend"                                       # alembic.ini lives here, not in the clone root
+../.venv/bin/python -m alembic current | tee "$EV/alembic-current.txt"
 grep -q "(head)" "$EV/alembic-current.txt" || { echo "NOT AT HEAD"; exit 1; }
 ```
 
 ```powershell
 Set-Location $Dst
 powershell -ExecutionPolicy Bypass -File scripts\setup.ps1     # -SkipFrontend to skip the UI build
-& $Py -m alembic current 2>&1 | ForEach-Object { "$_" } | Out-File -Encoding utf8 "$Ev\alembic-current.txt"
+Set-Location "$Dst\backend"                                    # alembic.ini lives here, not in the clone root
+..\.venv\Scripts\python.exe -m alembic current 2>&1 | ForEach-Object { "$_" } | Out-File -Encoding utf8 "$Ev\alembic-current.txt"
 if ($LASTEXITCODE -ne 0) { throw "alembic current failed" }
 ```
-**Expect** setup exits `0`; `alembic current` prints the revision `alembic heads` gave in Phase 0; `data/vlm_annotate.db` now exists.
+
+> **Why `cd backend` and `../.venv/...`.** Alembic looks for `alembic.ini` in the **current
+> directory**, and the only one in this repo is `backend/alembic.ini` — so the command cannot run
+> from the clone root (`No config file 'alembic.ini' found`). The venv, however, is created in the
+> **clone root** (`scripts/setup.sh:30-34`), so from inside `backend/` the interpreter is one level
+> up: `../.venv/bin/python` on Unix, `..\.venv\Scripts\python.exe` on Windows. This is exactly the
+> form `README.md:94-95` and `scripts/setup.sh:56` already use. Running the absolute `$PY` from
+> `backend/` also works — the `cd` is the part that matters, the path form is not.
+
+**Expect** setup exits `0`; `alembic current` ends in `(head)` — this is the authoritative head check
+for the run; `data/vlm_annotate.db` now exists.
 **Errors** `Python 3.12+ required` → set `PYTHON=`. `NOT AT HEAD` → wrong `RC_SHA` or a stale DB (delete `data/vlm_annotate.db`, re-run). `No module named alembic` → setup did not finish.
 
 ## 5. Phase 2 — Migration reversibility (`alembic.ini` is cwd-relative → run from `backend/`)
@@ -124,6 +136,7 @@ Answer `op1@example.com` / `Operator One` / `ChangeMe!123` (password twice, must
 
 ```bash
 cd "$DST"
+#use the suggested credentials
 scripts/vlm.sh admin
 scripts/vlm.sh start --detach
 for i in $(seq 1 30); do
@@ -136,7 +149,8 @@ echo "$H" | tee "$EV/health.json"
 
 ```powershell
 Set-Location $Dst
-powershell -ExecutionPolicy Bypass -File scripts\vlm.ps1 admin
+#use the suggested credentials
+powershell -ExecutionPolicy Bypass -File scripts\vlm.ps1 admin 
 powershell -ExecutionPolicy Bypass -File scripts\vlm.ps1 start -Detach
 $deadline = (Get-Date).AddSeconds(30)
 do {
@@ -263,14 +277,14 @@ echo "candidates=$(echo "$CAND" | jq length) first_id=$C_ID"
 ```
 
 ```powershell
-$Cands = @(Invoke-RestMethod -Uri "$Base/searches/$($Sr.id)/candidates" -Headers $H)
+$Resp  = Invoke-RestMethod -Uri "$Base/searches/$($Sr.id)/candidates" -Headers $H
+$Cands = @($Resp | ForEach-Object { $_ })     # flatten: PS 5.1 hands back a JSON array as ONE object
 if ($Cands.Count -lt 1) { throw "NO CANDIDATES — the search produced nothing" }
-$Cid = $Cands[0].id
-if ($Cid -isnot [int] -and $Cid -isnot [long]) { throw "BAD CANDIDATE ID [$Cid] — re-run this step" }
+$Cid = [int]$Cands[0].id
 "candidates=$($Cands.Count) first_id=$Cid state=$($Cands[0].review_state)"
 ```
 **Expect** non-empty array, `.review_state == "unreviewed"`. Filters: `review_state`, `verdict`, `limit` (1–1000, default 200), `offset`.
-**Errors** `NO CANDIDATES` → back to 4.5. `BAD CANDIDATE ID [6 7 8 9 10]` → PS 5.1 did not unroll the array: re-run this step and do **not** continue to 4.7.
+**Errors** `NO CANDIDATES` → back to 4.5. `401` → token expired, redo 4.1.
 
 ### 4.7 Review one candidate
 
@@ -329,12 +343,15 @@ unzip -l "$EV/export.zip" | tee "$EV/export-archive.txt"
 ```powershell
 $Zip = "$Ev/export.zip"
 Invoke-WebRequest -Uri "$Base/exports/$Eid/download" -Headers $H -OutFile $Zip
-$names = [IO.Compression.ZipFile]::OpenRead($Zip).Entries.FullName
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$arc   = [IO.Compression.ZipFile]::OpenRead($Zip)
+$names = @($arc.Entries | ForEach-Object { $_.FullName })
+$arc.Dispose()
 $names | Set-Content -Encoding utf8 "$Ev\export-archive.txt"
 "manifest=$(($names -contains 'manifest.json')) labels=$(($names -contains 'labels.csv')) clips=$(@($names -match '^clips/').Count)"
 ```
-**Expect** `manifest.json`, `labels.csv`, ≥ 1 `clips/…` entry.
-**Errors** 0-byte zip → the download was refused, check for `409`, re-run 4.8.
+**Expect** `manifest=True`, `labels=True`, `clips>=1`; `export-archive.txt` lists `manifest.json`, `labels.csv`, `clips/…`.
+**Errors** `Unable to find type [IO.Compression.ZipFile]` → the `Add-Type` line above was skipped, run it first. 0-byte or missing zip → the download was refused, check for `409`, re-run 4.8.
 
 Then type `$EV/smoke-results.txt` (`$Ev\smoke-results.txt`), one line per step, pass **or** fail,
 under a header `# P0 smoke | <timestamp> | HEAD <short sha> | <os>` — e.g.
@@ -344,15 +361,15 @@ a missing line: the diff against the other operator must show the *same steps*.
 ## 8. Phase 5 — Tests and lint
 
 ```bash
-cd "$DST/backend"
-"$PY" -m pytest -q 2>&1 | tee "$EV/pytest.txt"
-"$PY" -m ruff check app tests 2>&1 | tee "$EV/ruff.txt"
+cd "$DST"
+"$PY" -m pytest -q backend 2>&1 | tee "$EV/pytest.txt"
+"$PY" -m ruff check backend\app backend\tests 2>&1 | tee "$EV/ruff.txt"
 ```
 
 ```powershell
-Set-Location "$Dst\backend"
-& $Py -m pytest -q 2>&1 | ForEach-Object { "$_" } | Out-File -Encoding utf8 "$Ev\pytest.txt"
-& $Py -m ruff check --no-cache app tests 2>&1 | ForEach-Object { "$_" } | Out-File -Encoding utf8 "$Ev\ruff.txt"
+Set-Location "$Dst"
+& $Py -m pytest -q backend 2>&1 | ForEach-Object { "$_" } | Out-File -Encoding utf8 "$Ev\pytest.txt"
+& $Py -m ruff check --no-cache backend\app backend\tests 2>&1 | ForEach-Object { "$_" } | Out-File -Encoding utf8 "$Ev\ruff.txt"
 if ($LASTEXITCODE -ne 0) { throw "ruff is not clean — read $Ev\ruff.txt" }
 ```
 **Expect** pytest exits `0` with **`0 failed`**; ruff prints `All checks passed!`.
@@ -363,21 +380,52 @@ operators on the same `RC_SHA` is the summary line and the set of skipped tests.
 
 ## 9. Finish — move the evidence into the repo
 
+**First, make sure the scratch files cannot be committed.** The clone root holds `synthetic.mp4`
+(§4.3), `evidence/export.zip` (§4.9) and the SQLite database — none of them belong in the repository.
+The `.gitignore` must contain these four lines; add any that are missing:
+
+```gitignore
+/evidence/
+/synthetic.mp4
+release-validation/**/export.zip
+release-validation/**/*.db
+```
+
 ```bash
 cd "$DST"
+for r in '/evidence/' '/synthetic.mp4' 'release-validation/**/export.zip' 'release-validation/**/*.db'; do
+  grep -qxF "$r" .gitignore || echo "MISSING in .gitignore: $r"
+done
+git status --short --ignored | grep -E 'synthetic\.mp4|export\.zip|\.db$'   # all must be '!!'
+```
+
+```powershell
+Set-Location $Dst
+foreach ($r in '/evidence/','/synthetic.mp4','release-validation/**/export.zip','release-validation/**/*.db') {
+  if (-not (Select-String -Path .gitignore -SimpleMatch -Pattern $r -Quiet)) { "MISSING in .gitignore: $r" }
+}
+git status --short --ignored | Select-String 'synthetic\.mp4|export\.zip|\.db$'   # all must be '!!'
+```
+
+Then file the evidence — one move, into a folder you name (**remember to pick a new folder name**):
+
+```bash
 RUN="release-validation/operator2"          # ← operator1 is taken; pick a free name
 [ -e "$RUN" ] && { echo "$RUN already exists — pick another name"; exit 1; }
 mv "$EV" "$RUN"; git add "$RUN"; git status --short     # export.zip must NOT appear
 ```
 
 ```powershell
-Set-Location $Dst
 $Run = "release-validation\operator2"       # ← operator1 is taken; pick a free name
 if (Test-Path $Run) { throw "$Run already exists — pick another name" }
 Move-Item $Ev $Run; git add $Run; git status --short    # export.zip must NOT appear
 ```
-**Expect** six files staged, `export.zip` absent from `git status`.
-**Errors** `mv` into an existing folder **nests** it (`operator1/evidence/`) — that is what the guard prevents. `export.zip` appearing means the `.gitignore` rule was lost.
+**Expect** six files staged (`sha.txt`, `alembic-current.txt`, `health.json`, `smoke-results.txt`,
+`export-archive.txt`, `pytest.txt`/`ruff.txt`); `export.zip`, `synthetic.mp4` and any `.db` absent from
+`git status`, and shown as `!!` by `--ignored`.
+**Errors** `mv` into an existing folder **nests** it (`operator1/evidence/`) — that is what the guard
+prevents. `export.zip` or `synthetic.mp4` appearing as `??` means the `.gitignore` block above was not
+applied — `git restore --staged <path>` and add the rule before committing.
 
 One folder = one run; a later date gets a dated folder, and an existing folder is never topped up
 from a different clone or commit.
