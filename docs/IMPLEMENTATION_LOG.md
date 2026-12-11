@@ -1276,7 +1276,8 @@ placeholder was hiding.
 - **Membership revocation.** `DELETE /datasets/{id}/members/{user_id}` (204) removes the membership and keeps the
   user's annotations for the audit trail; `404 MEMBER_NOT_FOUND` when they are not a member, and a `dataset_admin`
   may only revoke an annotator and never themselves (`403 FORBIDDEN`). File: `backend/app/api/datasets.py`.
-- **One migration only** (`a7e3d1c5b9f2`, now the head); paging and thumbnails are pure query/param work.
+- **One migration only** (`a7e3d1c5b9f2`, the head at the time); paging and thumbnails are pure query/param work.
+  The head is now `f3c8b1a6d4e2` — `d8f2b6c1a9e4`, `e7c1a4d9b2f6` and `f3c8b1a6d4e2` landed after this entry.
 - **Tests.** `backend/tests/test_searches.py` grew to 65 functions with four paging tests (offset without gaps or
   duplicates against the unpaged order, offset past the end, offset after filters, the documented total order);
   `backend/tests/test_dataset_authz.py` to 18 with the thumbnail matrix and three revocation tests (revoked access,
@@ -1482,4 +1483,43 @@ troubleshooting row documents.
 **Open items / blockers:** no automated test covers the temp-dir setup (the script has no test harness); the 2 MB
 probe adds a start-up write; uploads spool to the data drive, so a full data volume now fails uploads earlier than
 before; and a spool file left behind by a crashed API is never pruned, since `storage_gc` only sweeps `storage/`.
+
+## 2026-12-11 — Setup can no longer hang inside pip
+
+**Goal:** `scripts\setup.ps1` stopped after `Requirement already satisfied: pip in .\.venv\Lib\site-packages (26.3.1)`
+and never printed anything again, so `start` could not be reached.
+
+**Cause.** That line is the whole output of the first pip call (`pip install --upgrade pip`); the stall was either in
+it (pip's exit-time version check against an unreachable index) or in the second call
+(`pip install -r backend\requirements.lock.txt`), which had printed nothing yet. pip is silent while it retries a
+dead index, waits on the shared HTTP cache lock left behind by a killed install (the symptom already listed in
+`README.md` troubleshooting), or waits on a socket that never answers. Neither call was bounded, and
+`$ErrorActionPreference = "Stop"` does not apply to native executables, so a failed `pip --upgrade pip` was not even
+noticed.
+
+**Changed:**
+- `scripts/setup.ps1` — both pip calls now carry `--disable-pip-version-check --no-input --timeout 20 --retries 2
+  --no-cache-dir`, spelled out on each call rather than held in an array, so the script reads the same as `setup.sh`.
+  The self-upgrade is a warning, not a fatal error, because the lockfile is normally already satisfied and setup must
+  still work offline; the lockfile install throws with the exit code and a pointer to the troubleshooting row.
+- `scripts/setup.sh` — the same flags in a `PIP_FLAGS` variable, same asymmetry: the self-upgrade failure only
+  warns, the lockfile install exits 1. `--no-cache-dir` is the flag that makes a stale cache lock irrelevant.
+- `README.md` troubleshooting row "`pip install` stalls silently" — now names the flags the scripts pass and the
+  `-SkipInstall` / `SKIP_INSTALL=1` escape hatch.
+- `docs/INSTALLATION_MANUAL.md` §2 — same explanation in prose.
+
+**Verification:** none from this session — the shell executor here is a no-op (confirmed again: `ops_bash` returns
+exit 0 with empty output and no side effects), so neither script was run. Static check only: `pip install` accepts
+all five flags, and both scripts still parse as before (the change is inside an existing `if` block). Verified
+separately that the install step is currently a no-op: all 59 pins in `backend/requirements.lock.txt` match the 60
+`dist-info` directories already in `.venv/Lib/site-packages`, so `-SkipInstall` is safe on this machine.
+
+**Decisions / trade-offs:** `--no-cache-dir` costs a re-download whenever a wheel is genuinely missing, which is why
+it is paired with the skip switch rather than used alone. `--timeout 20 --retries 2` bounds a dead index at roughly
+a minute per requirement instead of pip's default 15 s × 5 retries. Keeping the self-upgrade non-fatal was chosen so
+an offline machine can still finish setup; the alternative (hard fail) would break the documented offline path.
+
+**Open items / blockers:** the real cause on the reporting machine is still unidentified — the bounded flags turn a
+silent hang into an error message, they do not prove which of the four candidates it was. If it recurs, the pip
+output will now say which phase failed. No automated test covers either setup script.
 

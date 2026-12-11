@@ -67,7 +67,7 @@ class FakeExtractor:
         destination.write_bytes(b"\xff\xd8\xff\xe0" + b"fake-frame" * 8 + b"\xff\xd9")
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture()
 def settings() -> Settings:
     return get_settings()
 
