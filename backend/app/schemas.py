@@ -460,3 +460,12 @@ class SearchOut(BaseModel):
 class SearchDetailOut(SearchOut):
     videos: list[SearchVideoOut] = []
 
+
+
+class PasswordResetRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=320)
+
+
+class PasswordResetConfirm(BaseModel):
+    token: str = Field(min_length=1)
+    new_password: str = Field(min_length=1)

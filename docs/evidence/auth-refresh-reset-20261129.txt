@@ -1,0 +1,22 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.14.8, pytest-9.2.0, pluggy-1.7.0 -- /Users/tariqnawazbhatti/DSD---VLM-Annotate/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /Users/tariqnawazbhatti/DSD---VLM-Annotate/backend
+configfile: pyproject.toml
+plugins: cov-7.1.0, anyio-4.16.0
+collecting ... collected 6 items
+
+tests/test_auth_refresh_reset.py::test_password_reset_request_logs_token PASSED [ 16%]
+tests/test_auth_refresh_reset.py::test_password_reset_request_is_neutral_for_unknown_email PASSED [ 33%]
+tests/test_auth_refresh_reset.py::test_password_reset_confirm_rotates_password_and_revokes_sessions PASSED [ 50%]
+tests/test_auth_refresh_reset.py::test_password_reset_token_is_single_use PASSED [ 66%]
+tests/test_auth_refresh_reset.py::test_refresh_rotates_session PASSED    [ 83%]
+tests/test_auth_refresh_reset.py::test_refresh_rejects_missing_or_invalid_token PASSED [100%]
+
+=============================== warnings summary ===============================
+tests/test_auth_refresh_reset.py::test_password_reset_request_logs_token
+  /Users/tariqnawazbhatti/DSD---VLM-Annotate/.venv/lib/python3.14/site-packages/fastapi/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+========================= 6 passed, 1 warning in 0.52s =========================

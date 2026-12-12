@@ -1,6 +1,6 @@
 # API Contracts — v1.2 target
 
-**Date:** 2026-11-12 (target) · **Base URL:** `/api` (target) · **Auth:** opaque bearer session tokens (implemented; no JWT, no refresh rotation)
+**Date:** 2026-11-12 (target) · **Base URL:** `/api` (target) · **Auth:** opaque bearer session tokens (implemented; no JWT; refresh rotation implemented 2026-12-11)
 **Implemented API today:** `/api/v1`. Since 2026-11-19/26 it carries the session-auth, dataset and search domain **in
 addition to** the legacy project/action one, so §9 is a superset rather than "a different domain".
 
@@ -29,9 +29,9 @@ addition to** the legacy project/action one, so §9 is a superset rather than "a
 |---|---|---|---|---|
 | POST | `/api/auth/login` | `{email, password}` | 200 + session/token | Neutral error for unknown email or wrong password; 5 failures/15 min → 15 min block (NFR-14) |
 | POST | `/api/auth/logout` | — | 204 | Revokes the server-side session (NFR-12) |
-| POST | `/api/auth/refresh` | refresh token/cookie | 200 | Rotation; only while active (NFR-13) |
-| POST | `/api/auth/password-reset` | `{email}` | 202 | Always 202 (does not reveal account existence) |
-| POST | `/api/auth/password-reset/confirm` | `{token, password}` | 204 | Single-use token |
+| POST | `/api/auth/refresh` | — (bearer session token) | 200 | Rotates the session; 24 h grace after expiry for Beta (decision 2026-12-10; 2 h inactivity rule pending customer, Dec 18). Errors: 401 `INVALID_SESSION`, `SESSION_EXPIRED` |
+| POST | `/api/auth/password-reset/request` | `{email}` | 202 `{detail}` | Always 202 (does not reveal account existence) |
+| POST | `/api/auth/password-reset/confirm` | `{token, new_password}` | 200 `{detail}` | Single-use token; burns all open links of the user and revokes all sessions. Errors: 400 `INVALID_RESET_TOKEN`, 422 `PASSWORD_TOO_SHORT` / `PASSWORD_TOO_LONG` |
 | GET | `/api/me` | — | 200 `{id, email, full_name, role, organization, datasets[]}` | Used by route guards |
 | POST | `/api/users/invitations` | `{email, full_name, role, organization?, dataset_ids?}` | 201 `{id, expires_at}` | Admin, or Dataset Admin for datasets they manage (CE-2) |
 | POST | `/api/users/invitations/accept` | `{token, password, full_name?}` | 201 + session | Single-use, 48 h (NFR-11) |
@@ -143,8 +143,8 @@ remains open): when enabled, the **auth, dataset and search** routes reject anon
 `401 UNAUTHENTICATED`.
 The existing project/video/job routes still accept `VLM_API_TOKEN` for anonymous legacy work, but since 2026-11-25
 they also resolve a session principal and enforce the dataset boundary (see "Dataset authorization on the shared
-routes" below); fully migrating them to sessions and signed media URLs is the remaining step (R-18). Refresh
-tokens and password reset are not implemented yet. Paging is `limit`/`offset` on the search list and
+routes" below); fully migrating them to sessions and signed media URLs is the remaining step (R-18). Session refresh (rotation, 24 h Beta grace) and password reset
+(single-use tokens; dev-only: logged when VLM_AUTH_DEV_LOG_RESET_TOKENS is enabled until a delivery channel exists, tracked in #99) are implemented under `/api/v1` since 2026-12-11. Paging is `limit`/`offset` on the search list and
 both candidate listings; no other collection is paged. Dataset
 assignment uses `dataset_memberships`. Dataset videos are uploaded through `POST /api/v1/datasets/{id}/videos`;
 the legacy `/projects/{id}/videos` route remains for existing projects. **Decided (2026-11-20):** the new dataset,
