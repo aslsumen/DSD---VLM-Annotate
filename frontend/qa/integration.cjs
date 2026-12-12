@@ -219,6 +219,91 @@ const note = p => p.locator('#review-note');
 const unavailable = p => head(p,'Authentication unavailable');
 const reviewRows = p => p.locator('ol.cand-list button');
 const turns = p => p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+/** Expired one hour ago: inside the server's 24 h refresh grace period. */
+async function expireWithinGrace(s, token) {
+  const hash = createHash('sha256').update(token).digest('hex');
+  const stamp = new Date(Date.now() - 3_600_000).toISOString().replace('T',' ').slice(0,19);
+  await dbEdit(s, 'UPDATE user_sessions SET expires_at=? WHERE token_hash=?', stamp, hash);
+  await s.call('get','/auth/me',401,{headers:auth(token)});
+}
+const storedToken = p => p.evaluate(key => localStorage.getItem(key), key);
+async function rotatedFrom(s, p, token) {
+  await p.waitForFunction(([key, old]) => { const t = localStorage.getItem(key); return t && t !== old; }, [key, token]);
+  const fresh = await storedToken(p);
+  await s.call('get','/auth/me',401,{headers:auth(token)});
+  await s.call('get','/auth/me',200,{headers:auth(fresh)});
+  return fresh;
+}
+const markShell = p => p.evaluate(() => { document.querySelector('.shell').qaMark = 'kept'; });
+const sameShell = p => p.evaluate(() => document.querySelector('.shell')?.qaMark === 'kept');
+
+async function sessionRefresh(s, fixture) {
+  // A refused request inside the grace period rotates the token in place and is sent again.
+  await context(s, async (_,p) => {
+    const token = await login(s);
+    await review(s,p,fixture,token);
+    await note(p).fill('kept across refresh');
+    await markShell(p);
+    const refreshes = [];
+    p.on('request', r => { if (r.url().endsWith('/auth/refresh')) refreshes.push(r.method()); });
+    await expireWithinGrace(s, token);
+    await reviewRows(p).nth(1).click();
+    await rotatedFrom(s, p, token);
+    await p.waitForFunction(() => Number(document.querySelector('#bound-end')?.value) > 0);
+    assert.ok(await sameShell(p), 'workspace was not remounted');
+    assert.equal(await signIn(p).count(), 0);
+    assert.equal(await p.getByText('Could not reload the saved decision').count(), 0);
+    assert.deepEqual(refreshes, ['POST']);
+    await reviewRows(p).first().click();
+    await waitNote(p, 'kept across refresh');
+  });
+  console.log('PASS refused request refreshes the session in place');
+
+  // The heartbeat sees the expiry first.
+  await context(s, async (_,p) => {
+    const token = await login(s);
+    await clock(p);
+    await review(s,p,fixture,token);
+    await markShell(p);
+    await expireWithinGrace(s, token);
+    await advance(p);
+    const fresh = await rotatedFrom(s, p, token);
+    assert.ok(await sameShell(p), 'workspace was not remounted');
+    await advance(p);
+    await turns(p);
+    assert.equal(await storedToken(p), fresh);
+    assert.equal(await signIn(p).count(), 0);
+  });
+  console.log('PASS heartbeat refreshes an expired session');
+
+  // Coming back after expiry (no tab open meanwhile) resumes through the grace period.
+  await context(s, async (ctx,first) => {
+    const token = await login(s);
+    await review(s,first,fixture,token);
+    await first.close();
+    await expireWithinGrace(s, token);
+    const p = await ctx.newPage();
+    await p.goto(s.base + '/' + fixture.review);
+    await showReview(p);
+    await rotatedFrom(s, p, token);
+    assert.equal(await signIn(p).count(), 0);
+  });
+  console.log('PASS reload resumes a session within the grace period');
+
+  // A revoked session cannot be refreshed: the user signs in again, as before.
+  await context(s, async (_,p) => {
+    const token = await login(s);
+    await review(s,p,fixture,token);
+    await s.call('post','/auth/logout',204,{headers:auth(token)});
+    // Background reads (thumbnails) may end the session before the click does.
+    await Promise.race([reviewRows(p).nth(1).click().catch(() => undefined), signIn(p).waitFor()]);
+    await signIn(p).waitFor();
+    await p.getByText('Your session ended. Sign in again to continue.').waitFor();
+    assert.equal(await storedToken(p), null);
+  });
+  console.log('PASS revoked session still requires sign-in');
+}
+
 async function review(s,p,project,token) {
   await open(s,p,project.review,token);
   await showReview(p);
@@ -717,6 +802,7 @@ async function annotatorAccess(s,p,fixture) {
         freshFixture:() => makeFixtures(s), open, login, uiLogin, auth, head, run, python, password:secret, emailA, emailB,
         holdDialogRequest});
       if (process.argv.includes('--dataset-ui')) return datasetUi();
+      if (process.argv.includes('--session-refresh')) return sessionRefresh(s, project);
       if (process.argv.includes('--beta')) {
         const { runBeta } = require('./beta.cjs');
         await runBeta({server:s, fixture:project, admin:await login(s), annotator:await login(s,emailB),
@@ -726,6 +812,7 @@ async function annotatorAccess(s,p,fixture) {
       await context(s, (_,p)=>checkTimestamp(s,p,project));
       console.log('PASS reauthentication, pending save, SQLite and OpenLABEL');
       await context(s, (ctx,p)=>tabDrafts(s,ctx,p,project));
+      await sessionRefresh(s, await makeFixtures(s));
       await context(s, (_,p)=>pendingUpload(s,p,project));
       console.log('PASS pending upload canceled on heartbeat 503');
       await context(s, (_,p)=>datasetLifecycle(s,p,project));

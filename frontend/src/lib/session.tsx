@@ -104,8 +104,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     knownToken.current = getStoredToken();
   }, []);
 
+  // Assigned below: refreshes a refused workspace token, and signs out only if that fails.
+  const recoverRef = useRef<(token: string) => void>(() => undefined);
+
   const observe = useCallback((token: string, signal: AbortSignal, result: SessionSnapshot) => {
     if (signal.aborted || getStoredToken() !== token) return;
+    if (token && result.mode === "signed-out" && workspace.current?.token === token) {
+      recoverRef.current(token);
+      return;
+    }
     if (token && result.mode === "signed-out") clearToken();
     show(result);
   }, [clearToken, show]);
@@ -120,8 +127,23 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const token = getStoredToken();
     knownToken.current = token;
     show({ mode: "loading" });
-    void resolveSession(signal, token).then((result) => {
+    void resolveSession(signal, token).then(async (result) => {
       if (signal.aborted || getStoredToken() !== token) return;
+      if (token && result.mode === "signed-out") {
+        // The stored session may have expired while no tab was open: try the server's grace period.
+        const renewed = await api.refresh(token, signal).catch(() => null);
+        if (signal.aborted || getStoredToken() !== token) {
+          if (renewed) void api.logout(renewed.access_token).catch(() => undefined);
+          return;
+        }
+        if (renewed) {
+          storeToken(renewed.access_token, renewed.expires_at);
+          knownToken.current = renewed.access_token;
+          show({ mode: "signed-in", user: renewed.user, token: renewed.access_token });
+          watch(renewed.access_token, signal);
+          return;
+        }
+      }
       observe(token, signal, result);
       if (token && result.mode !== "signed-out") watch(token, signal);
     }).catch((failure: unknown) => {
@@ -135,9 +157,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     logoutLifetime.current = lifetime;
     const expire = watchSessionUnauthorized((token) => {
       if (workspace.current?.token !== token || getStoredToken() !== token) return;
-      begin();
-      clearToken();
-      show({ mode: "signed-out", notice: SESSION_ENDED });
+      // Synchronous: the refresh must start before the rejected request waits for it.
+      recoverRef.current(token);
     });
     const sync = (event: StorageEvent) => {
       if (event.key !== null && event.key !== TOKEN_STORAGE_KEY && event.key !== LOGOUT_KEY) return;
@@ -221,6 +242,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     refreshing.current = attempt;
     return attempt;
   }, [begin, show, watch]);
+
+  const recover = useCallback((token: string) => {
+    void refreshSession().then((outcome) => {
+      if (outcome === "rotated") return;
+      if (workspace.current?.token !== token || getStoredToken() !== token) return;
+      begin();
+      clearToken();
+      show({ mode: "signed-out", notice: SESSION_ENDED });
+    });
+  }, [begin, clearToken, refreshSession, show]);
+  useEffect(() => { recoverRef.current = recover; }, [recover]);
 
   const signIn = useCallback((email: string, password: string, signal: AbortSignal) =>
     authenticate((requestSignal) => api.login(email, password, requestSignal), signal), [authenticate]);

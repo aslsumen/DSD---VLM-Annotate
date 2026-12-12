@@ -183,7 +183,7 @@ describe("token rotation in an open workspace", () => {
     }
   });
 
-  it("reports the 401 when the refresh fails", async () => {
+  it("fails the request when the refresh fails, leaving sign-out to the refresh's owner", async () => {
     storeToken(old);
     setWorkspaceSession(old);
     const expire = vi.fn();
@@ -196,7 +196,49 @@ describe("token rotation in an open workspace", () => {
       settle(null);
       await expect(pending).rejects.toMatchObject({ status: 401 });
       expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(expire).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("asks the session to recover once and replays every rejected request after the refresh", async () => {
+    storeToken(old);
+    setWorkspaceSession(old);
+    let settle: ((to: string | null) => void) | undefined;
+    const recover = vi.fn(() => { settle = beginTokenRotation(old); });
+    const unsubscribe = watchSessionUnauthorized(recover);
+    try {
+      fetchMock.mockImplementation(async (_path, init) => {
+        const bearer = new Headers(init?.headers).get("Authorization");
+        return bearer === `Bearer ${next}` ? reply(200, []) : reply(401, {});
+      });
+      const first = api.listDatasets();
+      const second = fetchMedia(candidateClipUrl(3), new AbortController().signal);
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+      await Promise.resolve();
+      expect(recover).toHaveBeenCalledExactlyOnceWith(old);
+      storeToken(next);
+      settle?.(next);
+      await expect(first).resolves.toEqual([]);
+      await expect(second).resolves.toBeInstanceOf(Blob);
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+      expect(recover).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("still fails a rejected request when nobody refreshes the session", async () => {
+    storeToken(old);
+    setWorkspaceSession(old);
+    const expire = vi.fn();
+    const unsubscribe = watchSessionUnauthorized(expire);
+    try {
+      fetchMock.mockResolvedValueOnce(reply(401, {}));
+      await expect(api.listDatasets()).rejects.toMatchObject({ status: 401 });
       expect(expire).toHaveBeenCalledExactlyOnceWith(old);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     } finally {
       unsubscribe();
     }

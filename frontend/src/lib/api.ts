@@ -221,6 +221,11 @@ async function rotatedToken(token: string, signal?: AbortSignal): Promise<string
 
 let sessionUnauthorized: ((token: string) => void) | undefined;
 
+/**
+ * Called once per rejected current token. The listener recovers the session:
+ * it should start a refresh at once (beginTokenRotation) so the rejected
+ * requests wait for it, and sign out only if the refresh fails.
+ */
 export function watchSessionUnauthorized(listener: (token: string) => void): () => void {
   sessionUnauthorized = listener;
   return () => {
@@ -229,7 +234,19 @@ export function watchSessionUnauthorized(listener: (token: string) => void): () 
 }
 
 function reportUnauthorized(status: number, token: string): void {
-  if (status === 401 && token && token === getStoredToken()) sessionUnauthorized?.(token);
+  // A refresh of this token is already running; its outcome decides for every waiting request.
+  if (status === 401 && token && token === getStoredToken() && rotation?.from !== token) {
+    sessionUnauthorized?.(token);
+  }
+}
+
+/**
+ * Handles a 401 on a workspace request: lets the session recover, then returns
+ * the token to send the request again with, or null when it must fail.
+ */
+async function recoverUnauthorized(token: string, retried: boolean, signal?: AbortSignal): Promise<string | null> {
+  reportUnauthorized(401, token);
+  return retried ? null : rotatedToken(token, signal);
 }
 
 function invalidSessionResponse(): ApiError {
@@ -365,16 +382,15 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   }
   checkAborted();
   if (options.token !== undefined && response.redirected) throw invalidSessionResponse();
-  if (options.token === undefined && response.status === 401 && token && !options.rotated) {
+  if (options.token === undefined && response.status === 401 && token) {
     // The server authenticates before any side effect, so a rejected write is safe to send again.
-    const next = await rotatedToken(token, signal);
+    const next = await recoverUnauthorized(token, Boolean(options.rotated), signal);
     checkAborted();
     if (next) {
       void response.body?.cancel().catch(() => undefined);
       return request<T>(path, { ...options, rotated: true });
     }
   }
-  if (options.token === undefined) reportUnauthorized(response.status, token);
   if (response.ok && options.expectedStatus !== undefined && response.status !== options.expectedStatus) {
     throw new ApiError(response.status, "INVALID_RESPONSE", "The API returned an unexpected status.");
   }
@@ -724,18 +740,15 @@ export async function fetchMedia(path: string, localSignal: AbortSignal, rotated
   const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
   const response = await fetch(url.href, { headers, signal, cache: "no-store", redirect: "error" });
   signal?.throwIfAborted();
-  if (response.status === 401 && token && !rotated) {
-    const next = await rotatedToken(token, signal);
+  if (response.status === 401 && token) {
+    const next = await recoverUnauthorized(token, rotated, signal);
     signal?.throwIfAborted();
     if (next) {
       void response.body?.cancel().catch(() => undefined);
       return fetchMedia(path, localSignal, true);
     }
   }
-  if (!response.ok) {
-    reportUnauthorized(response.status, token);
-    throw await errorFromResponse(response);
-  }
+  if (!response.ok) throw await errorFromResponse(response);
   const blob = await response.blob();
   signal?.throwIfAborted();
   assertWorkspaceToken(token);
