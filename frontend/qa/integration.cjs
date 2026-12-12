@@ -426,9 +426,10 @@ async function tabDrafts(s,ctx,p,project) {
   await p.getByLabel('Video timeline legend').waitFor();
   await other.getByText(/Open a dataset to add members/).waitFor();
   const replacementToken = await login(s);
-  const verified = p.waitForResponse(r => r.url() === url && r.request().headers().authorization === 'Bearer ' + replacementToken);
-  await storage(other,replacementToken);
-  await verified;
+  await Promise.all([
+    p.waitForResponse(r => r.url() === url && r.request().headers().authorization === 'Bearer ' + replacementToken),
+    storage(other,replacementToken),
+  ]);
   await waitNote(p,'Same-user unsent tab draft');
   assert.equal(new URL(p.url()).hash, project.review);
   // The writer tab receives no storage event for its own synthetic token change.
@@ -670,6 +671,104 @@ async function datasetLifecycle(s, p, fixture) {
   console.log('PASS dataset administrator membership, two uploads, native search history, cancel/retry, protected source/clip and deletion');
 }
 
+async function reviewRaces(s, fixture) {
+  const token = await login(s);
+  const credentials = {headers:auth(token)};
+  const failures = [];
+  for (const scenario of ['clear','reapply','discard','loading']) {
+    try {
+      await context(s, async (_,p) => {
+        const ready = () => p.waitForFunction(() => document.querySelector('.decide__btn--accept:enabled'));
+        async function reopen() {
+          await p.evaluate(() => { location.hash = '#/'; });
+          await note(p).waitFor({state:'detached'});
+          await p.evaluate(hash => { location.hash = hash; },fixture.review);
+          await reviewRows(p).first().click();
+        }
+        const arrived = defer(), release = defer(), delivered = defer();
+        if (scenario==='loading') {
+          const writes = [];
+          p.on('request',req=>{ if (annotation(req)) writes.push(req.postDataJSON()); });
+          await p.route(url=>/\/candidates\/\d+$/.test(url.pathname),async route=>{
+            arrived.resolve();
+            await release.promise;
+            await route.continue();
+          },{times:1});
+          try {
+            await open(s,p,fixture.review,token);
+            await within(arrived.promise);
+            assert.ok(await note(p).isEnabled(),'Unreviewed note accepts input during detail read');
+            await note(p).fill('typed before readiness');
+            await note(p).blur();
+            await p.keyboard.press('a');
+            await p.keyboard.press('r');
+            assert.ok(await p.getByText('Loading saved decision…',{exact:true}).isVisible());
+            assert.equal(writes.length,0);
+          } finally { release.resolve(); }
+          await ready();
+          const [response] = await Promise.all([p.waitForResponse(r=>annotation(r.request())),p.keyboard.press('r')]);
+          assert.equal(response.status(),200);
+          assert.deepEqual(writes.map(x=>[x.note,x.verdict]),[['typed before readiness','false_positive']]);
+          return;
+        }
+        await open(s,p,fixture.review,token);
+        await reviewRows(p).first().click();
+        await ready();
+        const id = (await p.locator('.facts dt').filter({hasText:'Candidate'}).locator('+ dd').innerText()).slice(1);
+        const path = '/candidates/'+id+'/annotation';
+        await s.call('put',path,200,{...credentials,data:{verdict:'true_positive',note:'saved original'}});
+        await reopen();
+        await ready();
+        await note(p).fill('original draft');
+        if (scenario!=='clear') {
+          await s.call('put',path,200,{...credentials,data:{verdict:'false_positive',note:'winning note'}});
+        }
+        await p.route('**'+path,async route=>{
+          const response = await route.fetch();
+          arrived.resolve(response.status());
+          await release.promise;
+          try { await route.fulfill({response}); } finally { delivered.resolve(); }
+        },{times:1});
+        try {
+          await (scenario==='clear' ? p.getByRole('button',{name:/Clear decision/}) : accept(p)).click();
+          assert.equal(await within(arrived.promise),scenario==='clear' ? 204 : 412);
+          await reopen();
+          if (scenario==='clear') {
+            // The cleared row may expose the pre-clear draft on this visit.
+            const discard = p.getByRole('button',{name:'Discard local draft'});
+            await p.waitForFunction(()=>document.querySelector('.decide__btn--accept:enabled') ||
+              [...document.querySelectorAll('button')].some(b=>b.textContent==='Discard local draft'));
+            if (await discard.isVisible()) await discard.click();
+          } else {
+            await p.getByRole('button',{name:scenario==='discard' ? 'Discard local draft' : 'Use my draft with this version'}).click();
+          }
+          if (scenario!=='discard') await note(p).fill('newer local note');
+        } finally { release.resolve(); }
+        await within(delivered.promise);
+        await turns(p);
+        await reopen();
+        await p.waitForFunction(()=>document.querySelector('#review-note') !== null);
+        assert.equal(await note(p).inputValue(),scenario==='discard' ? 'winning note' : 'newer local note');
+        assert.equal(await p.getByRole('button',{name:'Discard local draft'}).count(),0);
+        if (scenario!=='discard') {
+          const [response] = await Promise.all([
+            p.waitForResponse(r=>annotation(r.request())), accept(p).click(),
+          ]);
+          assert.equal(response.status(),200);
+          assert.equal(response.request().postDataJSON().note,'newer local note');
+          assert.equal((await response.json()).annotation.note,'newer local note');
+        }
+        await s.call('delete',path,204,credentials);
+      });
+      console.log('PASS review race',scenario);
+    } catch (error) {
+      failures.push(scenario+': '+error.message);
+      console.error('FAIL review race',scenario,error.message);
+    }
+  }
+  assert.deepEqual(failures,[]);
+}
+
 async function reviewIntegrity(s, fixture) {
   const admin = await login(s);
   const member = await login(s,emailB);
@@ -704,10 +803,11 @@ async function reviewIntegrity(s, fixture) {
       },{times:1});
       let writes = 0;
       p.on('request',req=>{ if (req.method()==='PUT' && req.url().endsWith('/annotation')) writes++; });
-      const response = p.waitForResponse(r=>r.request().method()==='PUT' && r.url().endsWith('/annotation'));
-      await accept(p).click();
-      const rejected = await response;
+      const [rejected] = await Promise.all([
+        p.waitForResponse(r=>r.request().method()==='PUT' && r.url().endsWith('/annotation')), accept(p).click(),
+      ]);
       assert.equal(rejected.status(),status);
+      assert.equal(rejected.request().postDataJSON().note,'losing first draft');
       const error = await rejected.json();
       const recover = p.getByRole('button',{name:'Use my draft with this version'});
       if (status===403) {
@@ -772,9 +872,10 @@ async function reviewIntegrity(s, fixture) {
     await note(p).fill('my unsaved draft');
     await p.getByRole('checkbox',{name:/Go to the next/}).uncheck();
     await save(member,'newer saved note',first.headers().etag);
-    const stale = p.waitForResponse(r=>r.url().endsWith(path) && r.request().method()==='PUT');
-    await accept(p).click();
-    assert.equal((await stale).status(),412);
+    const [stale] = await Promise.all([
+      p.waitForResponse(r=>r.url().endsWith(path) && r.request().method()==='PUT'), accept(p).click(),
+    ]);
+    assert.equal(stale.status(),412);
     const recover = p.getByRole('button',{name:'Use my draft with this version'});
     await recover.waitFor();
     assert.equal(await note(p).inputValue(),'my unsaved draft');
@@ -785,21 +886,23 @@ async function reviewIntegrity(s, fixture) {
       await open(s,other,fixture.review,member);
       await other.getByRole('tab',{name:/^Accepted/}).click();
       await note(other).fill('former owner draft');
-      const success = p.waitForResponse(r=>r.url().endsWith(path) && r.request().method()==='PUT');
-      await accept(p).click();
-      assert.equal((await success).status(),200);
+      const [success] = await Promise.all([
+        p.waitForResponse(r=>r.url().endsWith(path) && r.request().method()==='PUT'), accept(p).click(),
+      ]);
+      assert.equal(success.status(),200);
       const saved = await s.json('get',detail,200,{headers:auth(admin)});
       assert.equal(saved.annotation.note,'my unsaved draft');
       assert.equal(saved.annotation.reviewer,'Synthetic Administrator');
-      const denied = other.waitForResponse(r=>r.url().endsWith(path) && r.request().method()==='PUT');
-      await accept(other).click();
-      assert.equal((await denied).status(),403);
+      const [denied] = await Promise.all([
+        other.waitForResponse(r=>r.url().endsWith(path) && r.request().method()==='PUT'), accept(other).click(),
+      ]);
+      assert.equal(denied.status(),403);
       await other.getByText('This decision is read-only for your account.').waitFor();
       assert.equal(await note(other).inputValue(),'former owner draft');
       assert.equal(await other.getByRole('button',{name:'Use my draft with this version'}).count(),0);
       await other.getByRole('tab',{name:/^Unreviewed/}).click();
       await note(other).fill('sibling on the same video');
-      assert.ok(await accept(other).isEnabled());
+      await accept(other).click({trial:true});
     });
     for (const method of ['put','delete']) {
       const denied = await s.call(method,path,403,{headers:auth(member),
@@ -809,15 +912,16 @@ async function reviewIntegrity(s, fixture) {
     await note(p).fill('draft after external clear');
     const beforeClear = await s.call('get',detail,200,{headers:auth(admin)});
     await s.call('delete',path,204,{headers:{...auth(admin),'If-Match':beforeClear.headers().etag}});
-    const removed = p.waitForResponse(r=>r.url().endsWith(path) && r.request().method()==='PUT');
-    await accept(p).click();
-    assert.equal((await (await removed).json()).details.current,null);
+    const [removed] = await Promise.all([
+      p.waitForResponse(r=>r.url().endsWith(path) && r.request().method()==='PUT'), accept(p).click(),
+    ]);
+    assert.equal((await removed.json()).details.current,null);
     await recover.click();
     assert.equal(await note(p).inputValue(),'draft after external clear');
     assert.equal((await s.json('get',detail,200,{headers:auth(admin)})).annotation,null);
-    const recreate = p.waitForResponse(r=>r.url().endsWith(path) && r.request().method()==='PUT');
-    await accept(p).click();
-    const recreated = await recreate;
+    const [recreated] = await Promise.all([
+      p.waitForResponse(r=>r.url().endsWith(path) && r.request().method()==='PUT'), accept(p).click(),
+    ]);
     assert.equal(recreated.status(),200);
     assert.equal(recreated.request().headers()['if-match'],undefined);
     assert.equal(recreated.request().headers()['if-none-match'],'*');
@@ -852,6 +956,7 @@ async function reviewIntegrity(s, fixture) {
     assert.equal(await note(p).inputValue(),'ordinary access denial');
   });
   console.log('PASS candidate ownership, conditional conflict recovery, explicit override and clear');
+  await reviewRaces(s, await makeFixtures(s));
 }
 
 async function annotatorAccess(s,p,fixture) {
@@ -901,6 +1006,7 @@ async function annotatorAccess(s,p,fixture) {
         freshFixture:() => makeFixtures(s), open, login, uiLogin, auth, head, run, python, password:secret, emailA, emailB,
         holdDialogRequest});
       if (process.argv.includes('--dataset-ui')) return datasetUi();
+      if (process.argv.includes('--review-races')) return reviewRaces(s, project);
       if (process.argv.includes('--review-integrity')) return reviewIntegrity(s, project);
       if (process.argv.includes('--beta')) {
         const { runBeta } = require('./beta.cjs');

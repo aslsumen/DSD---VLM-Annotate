@@ -19,6 +19,32 @@ export interface ReviewDraft {
   note: string;
 }
 
+// A request may outlive the review page. Keep its ownership beside the session's drafts.
+class ReviewDrafts extends Map<string, ReviewDraft> {
+  private pending = new Map<string, symbol>();
+
+  beginMutation(key: string) {
+    const generation = Symbol();
+    this.pending.set(key, generation);
+    return () => this.pending.get(key) === generation && this.pending.delete(key);
+  }
+
+  override set(key: string, value: ReviewDraft) {
+    this.pending.delete(key);
+    return super.set(key, value);
+  }
+
+  override delete(key: string) {
+    this.pending.delete(key);
+    return super.delete(key);
+  }
+
+  override clear() {
+    this.pending.clear();
+    super.clear();
+  }
+}
+
 export interface SessionState {
   mode: SessionSnapshot["mode"];
   user: User | null;
@@ -33,7 +59,7 @@ export interface SessionState {
   notice: string;
   retrySession: () => void;
   workspaceKey: number;
-  reviewDrafts: Map<string, ReviewDraft>;
+  reviewDrafts: ReviewDrafts;
 }
 
 const SessionContext = createContext<SessionState | null>(null);
@@ -53,7 +79,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const operation = useRef<AbortController | null>(null);
   const logoutLifetime = useRef<AbortController | null>(null);
   const knownToken = useRef("");
-  const reviewDrafts = useRef(new Map<string, ReviewDraft>());
+  const reviewDrafts = useRef(new ReviewDrafts());
   const draftOwner = useRef<number | null>(null);
 
   const generation = useRef(logoutGeneration());

@@ -31,8 +31,8 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
   const [removing, setRemoving] = useState<DatasetMember | null>(null);
   const [removeFailure, setRemoveFailure] = useState<ApiError | null>(null);
   const emailField = useRef<HTMLInputElement>(null);
-  // The removed member's row goes with its Remove button, so focus then goes to the add form.
   const removalOpener = useRef<HTMLButtonElement | null>(null);
+  // The removed member's row goes with its Remove button, so focus then goes to the add form.
   const memberGone = useRef(false);
   const viewer = { role: session.role, userId: session.user?.id ?? null };
 
