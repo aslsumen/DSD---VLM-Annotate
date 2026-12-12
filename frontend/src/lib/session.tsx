@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 
 import type { LoginResponse, User, UserRole } from "../types";
 import {
-  api, getStoredToken, setWorkspaceSession, storeToken, TOKEN_STORAGE_KEY,
+  api, beginTokenRotation, getStoredToken, setWorkspaceSession, storeToken, TOKEN_STORAGE_KEY,
   toApiError, watchSessionUnauthorized, type ApiError,
 } from "./api";
 import { canManage } from "./search";
@@ -15,6 +15,9 @@ export interface ReviewDraft {
   endText: string;
   note: string;
 }
+
+/** rotated: a new token is in use · ended: the server refused (sign in again) · unavailable: not attempted or not confirmed. */
+export type RefreshOutcome = "rotated" | "ended" | "unavailable";
 
 export interface SessionState {
   mode: SessionSnapshot["mode"];
@@ -29,6 +32,8 @@ export interface SessionState {
   error: ApiError | null;
   notice: string;
   retrySession: () => void;
+  /** Rotates the session token in place; the workspace and its requests stay open. */
+  refreshSession: () => Promise<RefreshOutcome>;
   workspaceKey: number;
   reviewDrafts: Map<string, ReviewDraft>;
 }
@@ -169,12 +174,53 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const response = await request(signal);
     signal.throwIfAborted();
     if (getStoredToken() !== token) throw new DOMException("Session changed", "AbortError");
-    storeToken(response.access_token);
+    storeToken(response.access_token, response.expires_at);
     const next = begin();
     knownToken.current = response.access_token;
     show({ mode: "signed-in", user: response.user, token: response.access_token });
     watch(response.access_token, next);
   }, [begin, show, snapshot.mode, watch]);
+
+  const refreshing = useRef<Promise<RefreshOutcome> | null>(null);
+  const refreshSession = useCallback((): Promise<RefreshOutcome> => {
+    if (refreshing.current) return refreshing.current;
+    const from = workspace.current?.token;
+    const user = workspace.current?.user;
+    if (!from || !user || getStoredToken() !== from) return Promise.resolve("unavailable");
+    const settle = beginTokenRotation(from);
+    const attempt = (async (): Promise<RefreshOutcome> => {
+      try {
+        const response = await api.refresh(from, logoutLifetime.current?.signal);
+        const to = response.access_token;
+        if (getStoredToken() !== from || workspace.current?.token !== from) {
+          // Signed out or switched account meanwhile: revoke the session nobody holds.
+          void api.logout(to).catch(() => undefined);
+          return "unavailable";
+        }
+        storeToken(to, response.expires_at);
+        knownToken.current = to;
+        if (response.user.id === user.id && response.user.role === user.role) {
+          // Same principal: keep the workspace, its requests and its page state.
+          workspace.current = { token: to, user: response.user };
+          settle(to);
+        } else {
+          // The account changed on the server (for example its role): reopen the workspace.
+          settle(null);
+        }
+        const next = begin();
+        show({ mode: "signed-in", user: response.user, token: to });
+        watch(to, next);
+        return "rotated";
+      } catch (failure) {
+        return toApiError(failure).status === 401 ? "ended" : "unavailable";
+      } finally {
+        settle(null);
+        refreshing.current = null;
+      }
+    })();
+    refreshing.current = attempt;
+    return attempt;
+  }, [begin, show, watch]);
 
   const signIn = useCallback((email: string, password: string, signal: AbortSignal) =>
     authenticate((requestSignal) => api.login(email, password, requestSignal), signal), [authenticate]);
@@ -221,12 +267,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       hasRetainedToken: Boolean(knownToken.current),
       canManage: role !== null && canManage(role),
       reviewerName: user ? user.full_name || user.email : "anonymous",
-      signIn, acceptInvitation, signOut, retrySession, workspaceKey,
+      signIn, acceptInvitation, signOut, retrySession, refreshSession, workspaceKey,
       reviewDrafts: reviewDrafts.current,
       error: snapshot.mode === "unavailable" ? snapshot.error : null,
       notice: snapshot.mode === "signed-out" ? snapshot.notice ?? "" : "",
     };
-  }, [snapshot, signIn, acceptInvitation, signOut, retrySession, workspaceKey]);
+  }, [snapshot, signIn, acceptInvitation, signOut, retrySession, refreshSession, workspaceKey]);
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }
