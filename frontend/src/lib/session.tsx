@@ -3,12 +3,13 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 
 import type { LoginResponse, User, UserRole } from "../types";
 import {
-  api, beginTokenRotation, getStoredToken, setWorkspaceSession, storeToken, TOKEN_STORAGE_KEY,
-  toApiError, watchSessionUnauthorized, type ApiError,
+  adoptTokenRotation, api, beginTokenRotation, getStoredExpiry, getStoredToken, setWorkspaceSession, storeToken,
+  TOKEN_STORAGE_KEY, toApiError, watchSessionUnauthorized, type ApiError,
 } from "./api";
 import { canManage } from "./search";
 import { resetWorkspaceRoute } from "./router";
 import { endSession, monitorSession, resolveSession, SESSION_ENDED, type SessionSnapshot } from "./sessionLifecycle";
+import { isRotationOf, recordRotation, refreshDue, withRefreshLock } from "./sessionRefresh";
 
 export interface ReviewDraft {
   startText: string;
@@ -122,6 +123,21 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     signal.addEventListener("abort", stop, { once: true });
   }, [observe]);
 
+  /** Moves the open workspace to a rotation of its own session; false if it is not one. */
+  const adopt = useCallback((from: string, to: string): boolean => {
+    const current = workspace.current;
+    if (!current?.user) return false;
+    if (current.token === to) return true;
+    if (current.token !== from) return false;
+    adoptTokenRotation(from, to);
+    workspace.current = { token: to, user: current.user };
+    knownToken.current = to;
+    const next = begin();
+    show({ mode: "signed-in", user: current.user, token: to });
+    watch(to, next);
+    return true;
+  }, [begin, show, watch]);
+
   const retrySession = useCallback(() => {
     const signal = begin();
     const token = getStoredToken();
@@ -131,13 +147,22 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (signal.aborted || getStoredToken() !== token) return;
       if (token && result.mode === "signed-out") {
         // The stored session may have expired while no tab was open: try the server's grace period.
-        const renewed = await api.refresh(token, signal).catch(() => null);
-        if (signal.aborted || getStoredToken() !== token) {
-          if (renewed) void api.logout(renewed.access_token).catch(() => undefined);
-          return;
-        }
+        // Under the lock, so tabs opening together do not revoke each other's refresh.
+        const renewed = await withRefreshLock(async () => {
+          if (signal.aborted || getStoredToken() !== token) return null;
+          const response = await api.refresh(token, signal).catch(() => null);
+          if (!response) return null;
+          if (signal.aborted || getStoredToken() !== token) {
+            void api.logout(response.access_token).catch(() => undefined);
+            return null;
+          }
+          recordRotation(token, response.access_token);
+          storeToken(response.access_token, response.expires_at);
+          return response;
+        }).catch(() => null);
+        // Another tab changed the session meanwhile: its storage event takes over.
+        if (signal.aborted || (getStoredToken() !== token && !renewed)) return;
         if (renewed) {
-          storeToken(renewed.access_token, renewed.expires_at);
           knownToken.current = renewed.access_token;
           show({ mode: "signed-in", user: renewed.user, token: renewed.access_token });
           watch(renewed.access_token, signal);
@@ -165,6 +190,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       syncDrafts();
       const token = getStoredToken();
       if (token === knownToken.current) return;
+      // Another tab refreshed this session: keep the workspace instead of reopening it.
+      const held = workspace.current?.token;
+      if (token && held && held === knownToken.current && isRotationOf(held, token) && adopt(held, token)) return;
       if (token) retrySession();
       else {
         begin();
@@ -183,7 +211,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setWorkspaceSession(null);
       workspace.current = null;
     };
-  }, [begin, clearToken, retrySession, show, syncDrafts]);
+  }, [adopt, begin, clearToken, retrySession, show, syncDrafts]);
 
   const authenticate = useCallback(async (
     request: (signal: AbortSignal) => Promise<LoginResponse>, pageSignal: AbortSignal,
@@ -211,27 +239,39 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const settle = beginTokenRotation(from);
     const attempt = (async (): Promise<RefreshOutcome> => {
       try {
-        const response = await api.refresh(from, logoutLifetime.current?.signal);
-        const to = response.access_token;
-        if (getStoredToken() !== from || workspace.current?.token !== from) {
-          // Signed out or switched account meanwhile: revoke the session nobody holds.
-          void api.logout(to).catch(() => undefined);
-          return "unavailable";
-        }
-        storeToken(to, response.expires_at);
-        knownToken.current = to;
-        if (response.user.id === user.id && response.user.role === user.role) {
-          // Same principal: keep the workspace, its requests and its page state.
-          workspace.current = { token: to, user: response.user };
-          settle(to);
-        } else {
-          // The account changed on the server (for example its role): reopen the workspace.
-          settle(null);
-        }
-        const next = begin();
-        show({ mode: "signed-in", user: response.user, token: to });
-        watch(to, next);
-        return "rotated";
+        return await withRefreshLock(async (): Promise<RefreshOutcome> => {
+          const stored = getStoredToken();
+          if (stored !== from || workspace.current?.token !== from) {
+            // Another tab refreshed while this one waited for the lock: follow it.
+            const held = workspace.current?.token ?? "";
+            return stored && (held === stored || isRotationOf(held, stored)) && adopt(held, stored)
+              ? "rotated" : "unavailable";
+          }
+          const response = await api.refresh(from, logoutLifetime.current?.signal);
+          const to = response.access_token;
+          if (getStoredToken() !== from || workspace.current?.token !== from) {
+            // Signed out or switched account meanwhile: revoke the session nobody holds.
+            void api.logout(to).catch(() => undefined);
+            return "unavailable";
+          }
+          const samePrincipal = response.user.id === user.id && response.user.role === user.role;
+          // Other tabs adopt a recorded rotation; a changed account makes them reload it instead.
+          if (samePrincipal) recordRotation(from, to);
+          storeToken(to, response.expires_at);
+          knownToken.current = to;
+          if (samePrincipal) {
+            // Same principal: keep the workspace, its requests and its page state.
+            workspace.current = { token: to, user: response.user };
+            settle(to);
+          } else {
+            // The account changed on the server (for example its role): reopen the workspace.
+            settle(null);
+          }
+          const next = begin();
+          show({ mode: "signed-in", user: response.user, token: to });
+          watch(to, next);
+          return "rotated";
+        });
       } catch (failure) {
         return toApiError(failure).status === 401 ? "ended" : "unavailable";
       } finally {
@@ -241,18 +281,56 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     })();
     refreshing.current = attempt;
     return attempt;
-  }, [begin, show, watch]);
+  }, [adopt, begin, show, watch]);
+
+  const endExpired = useCallback((token: string) => {
+    if (workspace.current?.token !== token || getStoredToken() !== token) return;
+    begin();
+    clearToken();
+    show({ mode: "signed-out", notice: SESSION_ENDED });
+  }, [begin, clearToken, show]);
 
   const recover = useCallback((token: string) => {
     void refreshSession().then((outcome) => {
-      if (outcome === "rotated") return;
-      if (workspace.current?.token !== token || getStoredToken() !== token) return;
-      begin();
-      clearToken();
-      show({ mode: "signed-out", notice: SESSION_ENDED });
+      if (outcome !== "rotated") endExpired(token);
     });
-  }, [begin, clearToken, refreshSession, show]);
+  }, [endExpired, refreshSession]);
   useEffect(() => { recoverRef.current = recover; }, [recover]);
+
+  // Proactive refresh shortly before expiry, only for a user active recently: an idle
+  // session still expires (and the 24 h grace period still lets a returning user in).
+  const signedIn = snapshot.mode === "signed-in";
+  useEffect(() => {
+    if (!signedIn) return;
+    let lastActivity = Date.now();
+    let lastCheck = 0;
+    const check = () => {
+      const token = workspace.current?.token;
+      if (!token || !refreshDue(Date.now(), getStoredExpiry(), lastActivity)) return;
+      void refreshSession().then((outcome) => {
+        if (outcome === "ended") endExpired(token);
+      });
+    };
+    const active = () => {
+      lastActivity = Date.now();
+      if (lastActivity - lastCheck < 60_000) return;
+      lastCheck = lastActivity;
+      check();
+    };
+    const visible = () => {
+      if (document.visibilityState === "visible") check();
+    };
+    const timer = window.setInterval(check, 60_000);
+    window.addEventListener("pointerdown", active, { capture: true, passive: true });
+    window.addEventListener("keydown", active, { capture: true, passive: true });
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("pointerdown", active, { capture: true });
+      window.removeEventListener("keydown", active, { capture: true });
+      document.removeEventListener("visibilitychange", visible);
+    };
+  }, [signedIn, endExpired, refreshSession]);
 
   const signIn = useCallback((email: string, password: string, signal: AbortSignal) =>
     authenticate((requestSignal) => api.login(email, password, requestSignal), signal), [authenticate]);

@@ -302,6 +302,77 @@ async function sessionRefresh(s, fixture) {
     assert.equal(await storedToken(p), null);
   });
   console.log('PASS revoked session still requires sign-in');
+
+  // Two tabs refused together: one refresh under the browser lock; the other tab adopts it.
+  await context(s, async (ctx,p1) => {
+    const token = await login(s);
+    await review(s,p1,fixture,token);
+    const p2 = await ctx.newPage();
+    await p2.goto(s.base + '/' + fixture.review);
+    await showReview(p2);
+    await p2.waitForFunction(() => Number(document.querySelector('#bound-end')?.value) > 0);
+    await markShell(p1);
+    await markShell(p2);
+    const refreshes = [];
+    ctx.on('request', r => { if (r.url().endsWith('/auth/refresh')) refreshes.push(r.method()); });
+    await expireWithinGrace(s, token);
+    await Promise.all([reviewRows(p1).nth(1).click(), reviewRows(p2).nth(1).click()]);
+    const fresh = await rotatedFrom(s, p1, token);
+    for (const p of [p1,p2]) {
+      await p.waitForFunction(() => Number(document.querySelector('#bound-end')?.value) > 0);
+      await turns(p);
+      assert.ok(await sameShell(p), 'workspace was not remounted');
+      assert.equal(await signIn(p).count(), 0);
+    }
+    assert.equal(await storedToken(p2), fresh);
+    assert.deepEqual(refreshes, ['POST']);
+  });
+  console.log('PASS concurrent tabs share one refresh');
+
+  const nearExpiry = p => p.evaluate(() => localStorage.setItem('vlm-annotate.session-expires-at',
+    new Date(Date.now() + 10 * 60_000).toISOString()));
+
+  // An active user is refreshed shortly before expiry, without any refused request.
+  await context(s, async (_,p) => {
+    const token = await login(s);
+    await clock(p);
+    await review(s,p,fixture,token);
+    await markShell(p);
+    const refreshes = [];
+    p.on('request', r => { if (r.url().endsWith('/auth/refresh')) refreshes.push(r.method()); });
+    await nearExpiry(p);
+    // Wait for the answer before moving the page clock: a jump would time the refresh out.
+    await Promise.all([p.waitForResponse(r => r.url().endsWith('/auth/refresh')), p.keyboard.press('Shift')]);
+    await rotatedFrom(s, p, token);
+    assert.ok(await sameShell(p), 'workspace was not remounted');
+    await advance(p, 61_000);
+    await turns(p);
+    assert.deepEqual(refreshes, ['POST']);
+  });
+  console.log('PASS active session refreshed before expiry');
+
+  // An idle tab is not kept alive: the session may expire (the grace period covers a return).
+  await context(s, async (_,p) => {
+    const token = await login(s);
+    await clock(p);
+    await review(s,p,fixture,token);
+    const refreshes = [];
+    p.on('request', r => { if (r.url().endsWith('/auth/refresh')) refreshes.push(r.method()); });
+    await advance(p, 16 * 60_000);
+    await nearExpiry(p);
+    await markShell(p);
+    // Short steps, so each heartbeat is answered before its own 10 s timeout comes due.
+    for (let elapsed = 0; elapsed < 61_000; elapsed += 5_000) {
+      await advance(p, 5_000);
+      await p.waitForTimeout(150);
+    }
+    await turns(p);
+    // Still the same open workspace: the check ran against a live session and chose not to refresh.
+    assert.ok(await sameShell(p), 'workspace closed during the idle wait');
+    assert.deepEqual(refreshes, []);
+    assert.equal(await storedToken(p), token);
+  });
+  console.log('PASS idle session not refreshed');
 }
 
 async function review(s,p,project,token) {

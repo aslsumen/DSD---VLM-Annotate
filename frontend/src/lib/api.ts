@@ -28,6 +28,7 @@ import type {
   Video,
 } from "../types";
 import type { ApiErrorBody } from "../types";
+import { isRotationOf } from "./sessionRefresh";
 
 export const API_BASE = "/api/v1";
 // Holds the session token returned by POST /auth/login (or a deployment-wide
@@ -148,6 +149,7 @@ export function setWorkspaceSession(token: string | null): AbortSignal {
 }
 
 function workspaceRequest(signal?: AbortSignal): { token: string; signal?: AbortSignal } {
+  if (workspace?.token) followStoredRotation(workspace.token);
   const scope = workspace;
   if (!scope) return { token: getStoredToken(), signal };
   scope.controller.signal.throwIfAborted();
@@ -159,7 +161,9 @@ function workspaceRequest(signal?: AbortSignal): { token: string; signal?: Abort
 }
 
 function assertWorkspaceToken(token: string): void {
-  if (workspace && latestToken(token) !== getStoredToken()) throw new DOMException("Session changed", "AbortError");
+  if (!workspace) return;
+  if (token) followStoredRotation(token);
+  if (latestToken(token) !== getStoredToken()) throw new DOMException("Session changed", "AbortError");
 }
 
 // --------------------------------------------------------------------------- //
@@ -196,13 +200,24 @@ export function beginTokenRotation(from: string): (to: string | null) => void {
   return (to) => {
     if (done) return;
     done = true;
-    if (to) {
-      successors.set(from, to);
-      if (workspace?.token === from) workspace = { ...workspace, token: to };
-    }
+    if (to) adoptTokenRotation(from, to);
     if (rotation === current) rotation = null;
     settle();
   };
+}
+
+/** Records that the session moved from `from` to `to`, and moves the workspace along. */
+export function adoptTokenRotation(from: string, to: string): void {
+  if (from === to) return;
+  successors.set(from, to);
+  if (workspace?.token === from) workspace = { ...workspace, token: to };
+}
+
+/** Another tab may have rotated this session: follow its recorded rotation, never another account. */
+function followStoredRotation(token: string): void {
+  const latest = latestToken(token);
+  const stored = getStoredToken();
+  if (stored && latest !== stored && isRotationOf(latest, stored)) adoptTokenRotation(latest, stored);
 }
 
 /** The token to retry a request rejected with `token`, if that token was (or is being) rotated. */
@@ -215,6 +230,7 @@ async function rotatedToken(token: string, signal?: AbortSignal): Promise<string
       void pending.settled.then(resolve);
     });
   }
+  followStoredRotation(token);
   const next = latestToken(token);
   return next !== token && next === getStoredToken() ? next : null;
 }
