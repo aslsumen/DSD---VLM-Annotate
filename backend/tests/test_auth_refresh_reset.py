@@ -397,3 +397,23 @@ def test_dev_token_visible_under_default_logging(auth_client, caplog) -> None:
     bootstrap_admin(auth_client, ADMIN_EMAIL, ADMIN_PASSWORD)
     _request_reset(auth_client, email=ADMIN_EMAIL)
     assert _extract_reset_token(caplog)
+
+
+def test_reset_rejects_too_long_password_with_named_error(auth_client, caplog) -> None:
+    """The 200-char ceiling lives in _enforce_password_policy, not the schema,
+    so an over-long password yields 422 PASSWORD_TOO_LONG and the token survives."""
+    bootstrap_admin(auth_client, ADMIN_EMAIL, ADMIN_PASSWORD)
+    with caplog.at_level(logging.INFO, logger="app.api.auth"):
+        _request_reset(auth_client, email=ADMIN_EMAIL)
+    token = _extract_reset_token(caplog)
+    too_long = auth_client.post(
+        "/api/v1/auth/password-reset/confirm",
+        json={"token": token, "new_password": "x" * 201},
+    )
+    assert too_long.status_code == 422
+    assert "PASSWORD_TOO_LONG" in str(too_long.json())
+    retry = auth_client.post(
+        "/api/v1/auth/password-reset/confirm",
+        json={"token": token, "new_password": "perfectly-fine-password"},
+    )
+    assert retry.status_code == 200

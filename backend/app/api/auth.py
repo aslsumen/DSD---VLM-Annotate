@@ -242,7 +242,7 @@ def refresh_session(
             "the session expired too long ago; sign in again",
         )
 
-    user = session.get(User, record.user_id)
+    user = session.get(User, record.user_id, with_for_update=True)
     if user is None or not user.is_active:
         raise ApiError(401, "INVALID_SESSION", "the session token is invalid or revoked")
 
@@ -417,7 +417,7 @@ def confirm_password_reset(payload: PasswordResetConfirm, request: Request, sess
     now = utcnow()
     if record is None or record.used_at is not None or record.expires_at <= now:
         raise ApiError(400, "INVALID_RESET_TOKEN", "the reset token is invalid, already used, or expired")
-    user = session.get(User, record.user_id)
+    user = session.get(User, record.user_id, with_for_update=True)
     if user is None or not user.is_active:
         raise ApiError(400, "INVALID_RESET_TOKEN", "the reset token is invalid, already used, or expired")
     settings = request.app.state.settings
