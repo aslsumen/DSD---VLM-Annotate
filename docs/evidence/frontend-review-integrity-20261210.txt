@@ -57,3 +57,27 @@ Verification from frontend/ with disposable mock-backend fixtures and empty Gemi
     Existing edit/override, conditional clear, recreation, missing ETag, controlled 409, failed recovery read and ordinary access-denial paths passed.
   ENGINE=chromium and ENGINE=webkit, node qa/session-recovery.mjs — 4/4 each.
   Media, scale and dialog evidence above is reused from the prior implementation.
+
+PR #97 review follow-up | 12 December 2026 | published 5de63ad with main 1f6249d integrated locally
+Production build with npm run build. Pinned Vitest 4.1.12: 214/214 in 13 files.
+Browser checks used disposable SQLite fixtures, authenticated sessions, the mock adapter and held HTTP responses.
+
+Before frontend changes, ENGINE=chromium and ENGINE=webkit node qa/integration.cjs --review-races each failed all four scenarios:
+  Delayed DELETE 204 after navigation: remount showed an empty note instead of the newer local edit.
+  Delayed PUT 412 after reapply and editing: remount restored the originally submitted note.
+  Delayed PUT 412 after discard: remount resurrected the discarded note instead of showing the winner.
+  Held candidate detail GET: the unreviewed note was disabled while the read was outstanding.
+
+After frontend changes, on Chromium 151.0.7922.34 and WebKit 26.5:
+  node qa/integration.cjs --review-integrity: passed. Includes 200/403 and 200/412, missing ETag, first-create wildcard, conditional edit/clear, failed reread and explicit recovery.
+  node qa/integration.cjs --review-ux: 5/5 per engine. Includes media reuse, filtered successor, draft restoration and cross-account isolation.
+  node qa/session-recovery.mjs: 4/4 per engine.
+  In the held-read test, A and R sent zero requests before readiness. A fresh R submitted the text entered during loading.
+  The original competing-first-save scenario checks the losing PUT body as well as the retained draft.
+
+An intermediate WebKit assertion expected Accept to be enabled immediately after filling the sibling candidate's note.
+Early note editing now intentionally precedes permission and validator readiness. The test waits for an actionable Accept after typing.
+The intermittent full-suite WebKit timeouts reported in Emma's review are separate from the four deterministic failures above. Full-suite stability was not reassessed.
+  Final standalone --review-races run: 4/4 per engine. Clear/reapply cases also submitted the newer local note explicitly and matched the actual PUT body and server response. Discard left the winner visible without a recovery prompt.
+
+Final full standard WebKit 26.5 integration run with QA_TRACE enabled: 23/23, exit 0, no timeouts. The harness retains traces for failed contexts only. The historical intermittent timeouts did not reproduce; their root causes remain unconfirmed.
