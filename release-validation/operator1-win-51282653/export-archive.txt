@@ -1,4 +1,4 @@
-﻿manifest.json
+manifest.json
 labels.csv
 openlabel.json
 README.txt

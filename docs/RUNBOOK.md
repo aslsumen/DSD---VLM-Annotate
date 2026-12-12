@@ -26,6 +26,10 @@ $Dst   = "$HOME\clean-install-test"  # ← YOUR clone path
 $EvBranch = "docs/p0-clean-install-validation"   # ← branch that receives the evidence (Phase 9)
 $Py = "$Dst\.venv\Scripts\python.exe"; $Ev = Join-Path $Dst "evidence"
 $Base = "http://127.0.0.1:8000/api/v1"
+# Decode a native child's stdout as UTF-8 (stock default is the OEM code page), and pin the child side.
+# There is deliberately no `$OutputEncoding` line: it does NOT make a piped stdin clean (see the §1 note).
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$env:PYTHONIOENCODING = "utf-8"
 function Out-Utf8 { param([string]$Path) [IO.File]::WriteAllText($Path, ((@($input) -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false)) }
 ```
 
@@ -37,16 +41,19 @@ function Out-Utf8 { param([string]$Path) [IO.File]::WriteAllText($Path, ((@($inp
   (`command not found: #`) and `DST=… # …` leaves `DST` empty. Keep that line first; it is a no-op in bash.
 - **Never paste an angle-bracket placeholder**: `git checkout <RC_SHA>` is an input redirect on bash
   and fails with `The '<' operator is reserved for future use` on Windows.
-- **Windows PS 5.1:** pipe native output through `ForEach-Object { "$_" }` and write with `Out-Utf8`
-  (§1), never `Tee-Object` (it wraps stderr in `CategoryInfo` blocks and writes UTF-16) and never
-  `Out-File -Encoding utf8` (it adds a BOM). Either one corrupts an evidence file.
 
-## 2. Evidence — every command below writes its own file into `EV`
+## 2. Evidence — every command below writes its own file into `EV` (one exception, below)
 
-Never retype an output file: a retyped file is indistinguishable from a fabricated one. The one
-exception is `smoke-results.txt` (§4.9), which you type. No shell transcripts (`Start-Transcript`,
-`script(1)`) — they record username, hostname and home directory. `export.zip` stays out of git;
-`export-archive.txt` is what gets committed.
+Never retype an output file: a retyped file is indistinguishable from a fabricated one. No shell
+transcripts (`Start-Transcript`, `script(1)`) — they record username, hostname and home directory.
+`export.zip` stays out of git; `export-archive.txt` is what gets committed.
+
+> **⚠️ `smoke-results.txt` is partly hand-written — on both platforms**
+>
+> It is the **only** evidence file that is not produced by a single command.
+> **Windows:** §4.9's block writes the `4.1`–`4.9` lines for you; you **type** the
+> `# P0 smoke …` header and lines `0`–`3`. **macOS:** nothing is written for you — you **type the
+> whole file**, one line per step, from what the commands above actually printed.
 
 ## 3. Phase 0 — Clone and fingerprint
 
@@ -80,12 +87,12 @@ Pre-flight — all four must match (`11` migrations and the `f3c8b1a6d4e2` filen
 values). Nothing here needs the venv: it does not exist until Phase 1, which is where the
 authoritative head check (`alembic current`, must end in `(head)`) runs.
 
-| bash                                                            | PowerShell                                                       | Expect                   |
-| --------------------------------------------------------------- | ---------------------------------------------------------------- | ------------------------ |
-| `test -f .env.example && echo ok`                               | `Test-Path .env.example`                                         | `ok` — **blocker**       |
-| `ls backend/alembic/versions/*.py \| wc -l`                     | `(Get-ChildItem backend\alembic\versions\*.py).Count`            | `11`                     |
-| `test -f backend/alembic/versions/f3c8b1a6d4e2_*.py && echo ok` | `Test-Path backend\alembic\versions\f3c8b1a6d4e2_*.py`           | `ok`                     |
-| `test -f scripts/setup.sh -a -f scripts/vlm.sh && echo ok`      | `(Test-Path scripts\setup.ps1) -and (Test-Path scripts\vlm.ps1)` | `ok`                     |
+| bash                                                            | PowerShell                                                       | Expect             |
+| --------------------------------------------------------------- | ---------------------------------------------------------------- | ------------------ |
+| `test -f .env.example && echo ok`                               | `Test-Path .env.example`                                         | `ok` — **blocker** |
+| `ls backend/alembic/versions/*.py \| wc -l`                     | `(Get-ChildItem backend\alembic\versions\*.py).Count`            | `11`               |
+| `test -f backend/alembic/versions/f3c8b1a6d4e2_*.py && echo ok` | `Test-Path backend\alembic\versions\f3c8b1a6d4e2_*.py`           | `ok`               |
+| `test -f scripts/setup.sh -a -f scripts/vlm.sh && echo ok`      | `(Test-Path scripts\setup.ps1) -and (Test-Path scripts\vlm.ps1)` | `ok`               |
 
 **Never start the API before setup** — with `VLM_AUTO_CREATE_SCHEMA=true` it creates tables *without*
 `alembic_version` and `alembic upgrade head` then fails (see §10).
@@ -149,8 +156,10 @@ Set-Location "$Dst\backend"
 
 ## 6. Phase 3 — Admin, start, health
 
-Credentials: `op1@example.com` / `Operator One` / `ChangeMe!123`, passed as flags on both platforms —
-an interactive prompt inside a pasted block would read the **next pasted lines** as its answers.
+Credentials: `op1@example.com` / `Operator One` / `ChangeMe!123`, non-interactive on both platforms —
+an interactive prompt inside a pasted block would read the **next pasted lines** as its answers. bash
+pipes `printf` into `--password-stdin` (byte-exact); PowerShell must not pipe at all (see §1), so it
+hands the bytes to `subprocess.run(input=b'…')` instead.
 
 ```bash
 cd "$DST"
@@ -169,7 +178,17 @@ else fail "API down after 30 s — read data/logs/api.log, check port 8000"; fi
 
 ```powershell
 Set-Location "$Dst\backend"     # `python -m app.cli` needs `app` importable — same cwd the launcher uses
-'ChangeMe!123' | & $Py -m app.cli create-admin --email op1@example.com --name "Operator One" --password-stdin
+# NEVER pipe the password: `'ChangeMe!123' | & $Py …` hands the child a BOM as its first byte, and
+# setting `$OutputEncoding` does not prevent it (observed twice, 2026-12-12: stdin
+# `'\ufeffChangeMe!123\n'`).  `--password-stdin` strips only a trailing `\r\n`
+# (`backend/app/cli.py:28`), so the BOM is hashed as the password's first character: `create-admin`
+# prints success and every later login fails INVALID_CREDENTIALS.  Let Python write the bytes instead —
+# `subprocess` bypasses PowerShell's encoder entirely.
+& $Py -c "import subprocess,sys; sys.exit(subprocess.run([sys.executable,'-m','app.cli','create-admin','--email','op1@example.com','--name','Operator One','--password-stdin'], input=b'ChangeMe!123\n').returncode)"
+if ($LASTEXITCODE -ne 0) { throw "admin not created — see Errors" }
+# Read the row back against the literal — before the API is even up.
+& $Py -c "import sys; from sqlalchemy import select; from app.db import SessionLocal; from app.models import User; from app.security import verify_password; db=SessionLocal(); u=db.scalar(select(User).where(User.email=='op1@example.com')); ok=bool(u) and verify_password('ChangeMe!123', u.password_hash); print('found:', bool(u), 'password_ok:', ok); sys.exit(0 if ok else 1)"
+if ($LASTEXITCODE -ne 0) { throw "admin check failed — see Errors" }
 Set-Location $Dst
 powershell -ExecutionPolicy Bypass -File scripts\vlm.ps1 start -Detach
 $deadline = (Get-Date).AddSeconds(30)
@@ -181,11 +200,10 @@ if (-not $Health) { throw "API down after 30 s — read data\logs\api.log, check
 $HealthJson = $Health | Select-Object * -ExcludeProperty database | ConvertTo-Json -Compress   # `database` holds your local path
 $HealthJson | Out-Utf8 "$Ev\health.json"; $HealthJson
 ```
-**Expect** `Created administrator op1@example.com`, `Running: http://127.0.0.1:8000`, then one compact line
+**Expect** `Created administrator op1@example.com`, `found: True password_ok: True`, `Running: http://127.0.0.1:8000`, then one compact line
 `{"status":"ok","app":…,"version":…,"environment":"development","adapter":"mock"}` — `database` is
 left out on purpose (it records the operator's local path), so `health.json` needs no hand redaction.
-**Errors** empty body or timeout → port 8000 taken: read `data/logs/api.log`, if it says `address already in use` check `lsof -i :8000` / `netstat -ano | findstr :8000`, then `stop` + `start --detach` and re-poll. `adapter` not `"mock"` → fix `.env`. `401` on admin → an admin exists, use its credentials. `error: missing input` → the pipe did not reach the CLI; run `create-admin` alone and answer the prompts. `No module named app` → the `Set-Location "$Dst\backend"` line was skipped.
-
+**Errors** `found: False` → `create-admin` wrote elsewhere (stray `VLM_DATA_DIR`/`VLM_ENV_FILE`); clear it, delete `data/vlm_annotate.db`, redo Phase 1. `found: True password_ok: False` → the row is unusable; delete `data/vlm_annotate.db`, redo Phase 1 and this phase. `409 EMAIL_ALREADY_EXISTS` → the row already exists (`backend/app/api/auth.py:82-83`); delete the DB, redo Phase 1. `no such table: users` → migrations did not run; back to Phase 1. timeout → port 8000 taken: read `data/logs/api.log`, then `stop` + `start --detach` and re-poll. `adapter` not `"mock"` → fix `.env`.
 `Running:` + exit `0` does **not** prove the API is up — the launcher's probe is a plain HTTP request,
 so a **foreign** process on port 8000 satisfies it while our uvicorn failed to bind. The poll is the
 real check.
@@ -203,13 +221,15 @@ TOKEN=$(curl -fsS --max-time 10 -X POST "$BASE/auth/login" -H 'Content-Type: app
 ```
 
 ```powershell
-$Login = Invoke-RestMethod -Method Post -Uri "$Base/auth/login" -ContentType "application/json" `
-  -Body (@{ email = "op1@example.com"; password = "ChangeMe!123" } | ConvertTo-Json)
+$Db = (Invoke-RestMethod -TimeoutSec 5 "$Base/health").database   # diagnostic only, never written to evidence
+try { $Login = Invoke-RestMethod -Method Post -Uri "$Base/auth/login" -ContentType "application/json" `
+  -Body (@{ email = "op1@example.com"; password = "ChangeMe!123" } | ConvertTo-Json) }
+catch { throw "LOGIN FAILED. API database = $Db — Phase 3 wrote the admin to $Dst\data\vlm_annotate.db; if these differ the two processes disagree on VLM_DATA_DIR" }
 $Token = $Login.access_token; $H = @{ Authorization = "Bearer $Token" }
 "role=$($Login.user.role) type=$($Login.token_type)"
 ```
 **Expect** `role=administrator type=bearer`, non-empty token.
-**Errors** `401` → no such admin or wrong password, redo Phase 3.
+**Errors** `401`/`INVALID_CREDENTIALS` → the throw above names the database the API is reading; if it is not `$Dst\data\vlm_annotate.db`, the API and the CLI disagree on `VLM_DATA_DIR` and the admin was written to the other file. 
 
 ### 4.2 Create dataset
 
@@ -364,6 +384,9 @@ if ($E.status -ne "ready") { throw "EXPORT $($E.status): $($E.error_message)" }
 
 ### 4.9 Download, inspect, write the smoke log
 
+**This file is hand-written on both platforms (§2 — read it before you start).** Windows: the block
+below writes `4.1`–`4.9`, you type the header and `0`–`3`. macOS: you type the whole file.
+
 ```bash
 rm -f "$EV/export.zip.part" "$EV/export-archive.txt"      # a retry must never list an older ZIP
 if curl -fsS --max-time 60 -o "$EV/export.zip.part" "$BASE/exports/$EXP_ID/download" -H "Authorization: Bearer $TOKEN" \
@@ -384,14 +407,21 @@ $arc.Dispose()
 Move-Item "$Zip.part" $Zip -Force
 $names | Out-Utf8 "$Ev\export-archive.txt"
 "manifest=$(($names -contains 'manifest.json')) labels=$(($names -contains 'labels.csv')) clips=$(@($names -match '^clips/').Count)"
+@(
+  "# P0 smoke | $(Get-Date -Format s) | HEAD $($HeadSha.Substring(0,7)) | Windows"
+  "4.1 login   -> role=$($Login.user.role) type=$($Login.token_type)"
+  "4.2 dataset -> id=$($Ds.id)"
+  "4.3 upload  -> id=$($Vid.id) status=$($Vid.status) size=$($Vid.size_bytes)"
+  "4.4 search  -> id=$($Sr.id) status=$($Sr.status)"
+  "4.5 worker  -> status=$($S.status) done=$($S.done_videos) candidates=$($S.candidates_total)"
+  "4.6 list    -> candidates=$($Cands.Count) first_id=$($Cid) state=$($Cands[0].review_state)"
+  "4.7 review  -> state=$($Rev.review_state) verdict=$($Rev.annotation.verdict) version=$($Rev.review_version)"
+  "4.8 export  -> status=$($E.status) items=$($E.item_count) size=$($E.size_bytes)"
+  "4.9 zip     -> manifest=$(($names -contains 'manifest.json')) labels=$(($names -contains 'labels.csv')) clips=$(@($names -match '^clips/').Count)"
+) | Out-Utf8 "$Ev\smoke-results.txt"
 ```
 **Expect** `manifest=True`, `labels=True`, `clips>=1`; `export-archive.txt` lists `manifest.json`, `labels.csv`, `clips/…`.
 **Errors** `Unable to find type [IO.Compression.ZipFile]` → the `Add-Type` line above was skipped, run it first. 0-byte or missing zip, or `download refused or ZIP corrupt` → the download was refused (check for `409`) or cut short, re-run 4.8. Both platforms delete the old `export-archive.txt` first and read the new `.part` file, so a failed retry leaves no stale listing and `export.zip` keeps its previous contents.
-
-Then type `$EV/smoke-results.txt` (`$Ev\smoke-results.txt`), one line per step, pass **or** fail,
-under a header `# P0 smoke | <timestamp> | HEAD <short sha> | <os>` — e.g.
-`4.3 upload  -> id=1 status=ready size=4241272`. A line reading `4.6 list -> 401` is worth more than
-a missing line: the diff against the other operator must show the *same steps*.
 
 ## 8. Phase 5 — Tests and lint
 
@@ -489,7 +519,7 @@ if ($Branch -ne $EvBranch) { throw "on '$Branch', not $EvBranch — run step 1" 
 **Expect** exactly seven `A` lines (`sha.txt`, `alembic-current.txt`, `health.json`, `smoke-results.txt`,
 `export-archive.txt`, `pytest.txt`, `ruff.txt`); `export.zip`, `synthetic.mp4` and any `.db` absent
 from `git status` (`git status --short --ignored` shows them as `!!`). Commit on `EV_BRANCH` and push it.
-**Errors** `missing: evidence/smoke-results.txt` → you have not typed it yet (§4.9). `missing: .gitignore:…`
+**Errors** `missing: evidence/smoke-results.txt` → §4.9 was not finished (Windows' block writes it; on macOS you type it, §2). `missing: .gitignore:…`
 → add the rule, commit it, re-run step 2. `on '…', not …` → step 1 failed. `git switch` refused → a
 tracked file was modified during the run: `git status`, then `git stash` it (never commit it with the
 evidence). `mv` into an existing folder would **nest** it (`operator1/evidence/`) — that is what the
