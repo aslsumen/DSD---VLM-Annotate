@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { Brand } from "../components/Shell";
 import { ErrorNotice, Frame, Icon } from "../components/ui";
-import { toApiError } from "../lib/api";
+import { api, toApiError } from "../lib/api";
 import { navigate } from "../lib/router";
 import { useSession } from "../lib/session";
 
@@ -155,19 +155,226 @@ export function SessionUnavailablePage() {
   );
 }
 
-/** USR-6 is a Should requirement: the email service is not chosen yet (TBD). */
+/** Mirrors the server's password policy (backend `_enforce_password_policy`). */
+const PASSWORD_MIN_LENGTH = 8;
+const PASSWORD_MAX_LENGTH = 200;
+
+/** Checks a new password and its confirmation; returns the message to show, or "". */
+function newPasswordProblem(password: string, confirm: string): string {
+  if (password.length < PASSWORD_MIN_LENGTH) {
+    return `The password must have at least ${PASSWORD_MIN_LENGTH} characters.`;
+  }
+  if (password.length > PASSWORD_MAX_LENGTH) {
+    return `The password must have at most ${PASSWORD_MAX_LENGTH} characters.`;
+  }
+  if (password !== confirm) return "The two passwords are different.";
+  return "";
+}
+
+function passwordPolicyMessage(code: string, fallback: string): string {
+  if (code === "PASSWORD_TOO_SHORT") return `The password must have at least ${PASSWORD_MIN_LENGTH} characters.`;
+  if (code === "PASSWORD_TOO_LONG") return `The password must have at most ${PASSWORD_MAX_LENGTH} characters.`;
+  return fallback;
+}
+
+/** USR-6, NFR-14: the confirmation is the same whether or not the email has an account. */
 export function ForgotPasswordPage() {
+  const request = useAccountRequest();
+  const [email, setEmail] = useState("");
+  const [sentTo, setSentTo] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (request.current) return;
+    setError("");
+    const address = email.trim();
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    try {
+      await api.requestPasswordReset(address, controller.signal);
+      controller.signal.throwIfAborted();
+      setSentTo(address);
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      const apiError = toApiError(failure);
+      setError(apiError.code === "INVALID_EMAIL" ? "Enter a valid email address." : apiError.message);
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
+  if (sentTo) {
+    return (
+      <AuthLayout>
+        <div className="stack">
+          <Icon name="info" size={28} className="accent" />
+          <h2>Check your email</h2>
+          <p className="muted" role="status">
+            If <strong>{sentTo}</strong> belongs to an account, a link to choose a new password is on its way.
+            The link can be used once and expires after 30 minutes.
+          </p>
+          <button
+            type="button"
+            className="btn btn-ghost align-start"
+            onClick={() => { setSentTo(""); setEmail(""); }}
+          >
+            Use another email
+          </button>
+          <a className="btn btn-secondary align-start" href="#/signin">
+            Back to sign in
+          </a>
+        </div>
+      </AuthLayout>
+    );
+  }
+
   return (
     <AuthLayout>
-      <div className="stack">
+      <form className="stack" onSubmit={(event) => void submit(event)}>
         <h2>Reset your password</h2>
         <p className="muted">
-          Password recovery by email is unavailable. Contact your administrator for assistance.
+          Enter the email you sign in with. We will send you a link to choose a new password.
         </p>
-        <a className="btn btn-secondary align-start" href="#/signin">
+        <div className="field">
+          <label htmlFor="forgot-email">Email</label>
+          <input
+            id="forgot-email"
+            className="input"
+            type="email"
+            autoComplete="username"
+            required
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+            placeholder="name@company.com"
+          />
+        </div>
+        <FieldError message={error} />
+        <button type="submit" className="btn btn-primary btn-lg btn-block" disabled={busy}>
+          {busy ? "Sending…" : "Send reset link"}
+        </button>
+        <a className="btn btn-ghost align-start" href="#/signin">
           Back to sign in
         </a>
-      </div>
+      </form>
+    </AuthLayout>
+  );
+}
+
+/**
+ * Redeems a reset link. The server signs out every session of the account, this tab's
+ * included when it belongs to the same person: the session layer then asks to sign in again.
+ */
+export function ResetPasswordPage({ token }: { token: string }) {
+  const request = useAccountRequest();
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [error, setError] = useState("");
+  const [state, setState] = useState<"form" | "invalid" | "done">("form");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (request.current) return;
+    const problem = newPasswordProblem(password, confirm);
+    setError(problem);
+    if (problem) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    try {
+      await api.confirmPasswordReset(token, password, controller.signal);
+      controller.signal.throwIfAborted();
+      setPassword("");
+      setConfirm("");
+      setState("done");
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      const apiError = toApiError(failure);
+      if (apiError.code === "INVALID_RESET_TOKEN") setState("invalid");
+      else setError(passwordPolicyMessage(apiError.code, apiError.message));
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
+  if (state === "done") {
+    return (
+      <AuthLayout>
+        <div className="stack">
+          <Icon name="check" size={28} className="accent" />
+          <h2>Password changed</h2>
+          <p className="muted" role="status">
+            Your new password is set. For your security, this account was signed out everywhere,
+            on every device.
+          </p>
+          <a className="btn btn-primary align-start" href="#/signin">
+            Sign in
+          </a>
+        </div>
+      </AuthLayout>
+    );
+  }
+
+  if (state === "invalid") {
+    return (
+      <AuthLayout>
+        <div className="stack">
+          <Icon name="clock" size={28} className="accent" />
+          <h2>This reset link is not valid</h2>
+          <p className="muted">
+            Reset links work once and expire after 30 minutes. Changing the password also cancels
+            every other link sent for the account. Ask for a new link to continue.
+          </p>
+          <a className="btn btn-primary align-start" href="#/forgot-password">
+            Ask for a new link
+          </a>
+          <a className="btn btn-ghost align-start" href="#/signin">
+            Go to sign in
+          </a>
+        </div>
+      </AuthLayout>
+    );
+  }
+
+  return (
+    <AuthLayout>
+      <form className="stack" onSubmit={(event) => void submit(event)}>
+        <h2>Choose a new password</h2>
+        <div className="field">
+          <label htmlFor="reset-password">New password</label>
+          <input
+            id="reset-password"
+            className="input"
+            type="password"
+            autoComplete="new-password"
+            required
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+          />
+        </div>
+        <div className="field">
+          <label htmlFor="reset-confirm">Confirm password</label>
+          <input
+            id="reset-confirm"
+            className="input"
+            type="password"
+            autoComplete="new-password"
+            required
+            value={confirm}
+            onChange={(event) => setConfirm(event.target.value)}
+          />
+        </div>
+        <div className="muted small">At least {PASSWORD_MIN_LENGTH} characters.</div>
+        <FieldError message={error} />
+        <button type="submit" className="btn btn-primary btn-lg btn-block" disabled={busy}>
+          {busy ? "Saving…" : "Set new password"}
+        </button>
+      </form>
     </AuthLayout>
   );
 }
@@ -186,12 +393,9 @@ export function AcceptInvitePage({ token }: { token: string }) {
     event.preventDefault();
     if (request.current) return;
     setError("");
-    if (password.length < 8) {
-      setError("The password must have at least 8 characters.");
-      return;
-    }
-    if (password !== confirm) {
-      setError("The two passwords are different.");
+    const problem = newPasswordProblem(password, confirm);
+    if (problem) {
+      setError(problem);
       return;
     }
     const controller = new AbortController();
@@ -207,7 +411,7 @@ export function AcceptInvitePage({ token }: { token: string }) {
       if (apiError.code === "INVITATION_EXPIRED") setInvalid("expired");
       else if (apiError.code === "INVITATION_ALREADY_USED") setInvalid("used");
       else if (apiError.code === "INVITATION_INVALID") setInvalid("invalid");
-      else setError(apiError.message);
+      else setError(passwordPolicyMessage(apiError.code, apiError.message));
     } finally {
       request.current = null;
       if (!controller.signal.aborted) setBusy(false);
@@ -282,7 +486,7 @@ export function AcceptInvitePage({ token }: { token: string }) {
             onChange={(event) => setConfirm(event.target.value)}
           />
         </div>
-        <div className="muted small">At least 8 characters.</div>
+        <div className="muted small">At least {PASSWORD_MIN_LENGTH} characters.</div>
         <FieldError message={error} />
         <button type="submit" className="btn btn-primary btn-lg btn-block" disabled={busy}>
           {busy ? "Creating account…" : "Set password and continue"}

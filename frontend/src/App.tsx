@@ -2,7 +2,9 @@ import { useEffect } from "react";
 
 import { Shell, useTheme } from "./components/Shell";
 import { Frame, Loading } from "./components/ui";
-import { AcceptInvitePage, ForgotPasswordPage, SessionUnavailablePage, SignInPage } from "./pages/AuthPages";
+import {
+  AcceptInvitePage, ForgotPasswordPage, ResetPasswordPage, SessionUnavailablePage, SignInPage,
+} from "./pages/AuthPages";
 import { DatasetPage } from "./pages/DatasetPage";
 import { DatasetsPage } from "./pages/DatasetsPage";
 import { ExportPage } from "./pages/ExportPage";
@@ -61,6 +63,10 @@ function Routed() {
   if (session.mode === "unavailable" && session.hasRetainedToken) return <SessionUnavailablePage />;
   if (route.name === "invite") {
     return <AcceptInvitePage key={route.token} token={route.token} />;
+  }
+  // Reachable while signed in: the link may be for this account or for another one.
+  if (route.name === "reset") {
+    return <ResetPasswordPage key={route.token} token={route.token} />;
   }
   if (route.name === "forgot") {
     return <ForgotPasswordPage />;

@@ -375,6 +375,99 @@ async function sessionRefresh(s, fixture) {
   console.log('PASS idle session not refreshed');
 }
 
+async function passwordReset(s) {
+  const admin = await login(s);
+  const email = 'reset-user@example.test';
+  const invite = await s.json('post','/auth/invitations',201,{headers:auth(admin),data:{email,role:'annotator'}});
+  await s.call('post','/auth/accept-invitation',201,{data:{token:invite.token,full_name:'Reset User',password:secret}});
+  const stamp = offset => new Date(Date.now() + offset).toISOString().replace('T',' ').slice(0,19);
+  const resetRows = async () => Number((await run(python, ['-c',
+    'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute("SELECT COUNT(*) FROM password_reset_tokens t JOIN users u ON u.id=t.user_id WHERE u.email=?",(sys.argv[2],)).fetchone()[0])',
+    s.db, email])).stdout);
+  // The server only logs reset tokens (no mail service yet): issue one the way it does, hash only.
+  async function issue(lifetime = 30 * 60_000) {
+    const token = randomUUID().replace(/-/g,'') + '_QA-reset';
+    await dbEdit(s, 'INSERT INTO password_reset_tokens (user_id, token_hash, expires_at, created_at) SELECT id, ?, ?, ? FROM users WHERE email=?',
+      createHash('sha256').update(token).digest('hex'), stamp(lifetime), stamp(0), email);
+    return token;
+  }
+  const newPassword = 'Changed-' + randomUUID();
+  const fill = async (p, password, confirm = password) => {
+    await p.locator('#reset-password').fill(password);
+    await p.locator('#reset-confirm').fill(confirm);
+    await p.getByRole('button',{name:'Set new password'}).click();
+  };
+
+  // The request page answers the same way for any address, and only a real account gets a link.
+  await context(s, async (_,p) => {
+    await open(s,p,'#/signin');
+    await p.getByRole('link',{name:'Forgot password?'}).click();
+    await head(p,'Reset your password').waitFor();
+    const before = await resetRows();
+    const confirmation = async address => {
+      await p.locator('#forgot-email').fill(address);
+      await p.getByRole('button',{name:'Send reset link'}).click();
+      await head(p,'Check your email').waitFor();
+      const text = (await p.locator('.stack > p[role=status]').textContent()).replace(address,'<address>');
+      await p.getByRole('button',{name:'Use another email'}).click();
+      await head(p,'Reset your password').waitFor();
+      return text;
+    };
+    const known = await confirmation(email);
+    assert.equal(await resetRows(), before + 1);
+    assert.equal(await confirmation('nobody-' + randomUUID() + '@example.test'), known);
+    assert.equal(await resetRows(), before + 1);
+  });
+  console.log('PASS reset request is neutral');
+
+  // A signed-in tab of the same account opens the link, sets a password, and is signed out with every session.
+  await context(s, async (_,p) => {
+    const session = await login(s, email);
+    const token = await issue();
+    const confirms = [];
+    p.on('request', r => { if (r.url().endsWith('/password-reset/confirm')) confirms.push(r.method()); });
+    await open(s,p,'#/reset-password/' + token, session);
+    await head(p,'Choose a new password').waitFor();
+    await fill(p, 'short');
+    await p.getByRole('alert').getByText('The password must have at least 8 characters.').waitFor();
+    await fill(p, newPassword, newPassword + 'x');
+    await p.getByRole('alert').getByText('The two passwords are different.').waitFor();
+    assert.deepEqual(confirms, []);
+    await fill(p, newPassword);
+    await head(p,'Password changed').waitFor();
+    assert.deepEqual(confirms, ['POST']);
+    await s.call('get','/auth/me',401,{headers:auth(session)});
+    await s.call('post','/auth/login',401,{data:{email,password:secret}});
+    await s.call('post','/auth/login',200,{data:{email,password:newPassword}});
+    await p.getByRole('link',{name:'Sign in',exact:true}).click();
+    await signIn(p).waitFor();
+    assert.equal(await storedToken(p), null);
+    // The link works once.
+    await p.goto(s.base + '/#/reset-password/' + token);
+    await fill(p, 'Another-' + randomUUID());
+    await head(p,'This reset link is not valid').waitFor();
+    await p.getByRole('link',{name:'Ask for a new link'}).click();
+    await head(p,'Reset your password').waitFor();
+  });
+  console.log('PASS reset link sets the password once and signs the account out');
+
+  // Another account's tab keeps its session; an expired link is refused.
+  await context(s, async (_,p) => {
+    const token = await issue();
+    await open(s,p,'#/reset-password/' + token, admin);
+    await fill(p, 'Third-' + randomUUID());
+    await head(p,'Password changed').waitFor();
+    await p.getByRole('link',{name:'Sign in',exact:true}).click();
+    await head(p,'Datasets').waitFor();
+    assert.equal(await storedToken(p), admin);
+    await p.goto(s.base + '/#/reset-password/' + await issue(-60_000));
+    await head(p,'Choose a new password').waitFor();
+    await fill(p, 'Fourth-' + randomUUID());
+    await head(p,'This reset link is not valid').waitFor();
+  });
+  console.log('PASS reset leaves another account signed in and refuses an expired link');
+}
+
 async function review(s,p,project,token) {
   await open(s,p,project.review,token);
   await showReview(p);
@@ -874,6 +967,7 @@ async function annotatorAccess(s,p,fixture) {
         holdDialogRequest});
       if (process.argv.includes('--dataset-ui')) return datasetUi();
       if (process.argv.includes('--session-refresh')) return sessionRefresh(s, project);
+      if (process.argv.includes('--password-reset')) return passwordReset(s);
       if (process.argv.includes('--beta')) {
         const { runBeta } = require('./beta.cjs');
         await runBeta({server:s, fixture:project, admin:await login(s), annotator:await login(s,emailB),
@@ -884,6 +978,7 @@ async function annotatorAccess(s,p,fixture) {
       console.log('PASS reauthentication, pending save, SQLite and OpenLABEL');
       await context(s, (ctx,p)=>tabDrafts(s,ctx,p,project));
       await sessionRefresh(s, await makeFixtures(s));
+      await passwordReset(s);
       await context(s, (_,p)=>pendingUpload(s,p,project));
       console.log('PASS pending upload canceled on heartbeat 503');
       await context(s, (_,p)=>datasetLifecycle(s,p,project));

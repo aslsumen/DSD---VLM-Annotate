@@ -90,7 +90,7 @@ try {
           if (action === "sign out") {
             await page.getByRole("link", { name: /forgot/i }).click();
             await heading("Reset your password").waitFor();
-            await page.getByText("Password recovery by email is unavailable. Contact your administrator for assistance.").waitFor();
+            await page.getByRole("button", { name: "Send reset link" }).waitFor();
             await page.getByText(/Server sign-out could not be confirmed/).waitFor();
             await page.getByRole("link", { name: "Back to sign in" }).click();
           }
