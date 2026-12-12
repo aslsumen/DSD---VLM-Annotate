@@ -62,3 +62,9 @@ tmp/
 Thumbs.db
 desktop.ini
 pytest-of-*
+
+# ---- Clean Install ----
+/evidence/
+/synthetic.mp4
+release-validation/**/export.zip
+release-validation/**/*.db
