@@ -1,0 +1,118 @@
+Frontend review integrity | 10 December 2026 | macOS arm64
+Branch feat/frontend-review-integrity. Backend and common base 032457b.
+Frontend commits 3be86f8, 62abf8d, 0574b7f. Browser tests 5e44dc8.
+The checks below ran during implementation. The focused run was repeated after the final recovery assertions were added.
+PO record: https://github.com/aslsumen/DSD---VLM-Annotate/pull/91#issuecomment-7571246477
+
+Environment and commands (from frontend/)
+  npm run build  — TypeScript and Vite production build passed.
+  ../.worktrees/obs-001/frontend/node_modules/.bin/vitest run  — 214/214 in 13 files, Vitest 4.1.12.
+  The main checkout's existing npm test runner was 3.2.7. The pinned runner was already installed in the sibling worktree.
+  Browser commands used the existing Playwright 1.62.1 installation, an isolated SQLite database, authenticated test accounts and the mock adapter.
+  For the full integration reruns both GEMINI_API_KEY and VLM_GEMINI_API_KEY were set to empty in the test process.
+  Chromium 151.0.7922.34 and WebKit 26.5.
+
+Coverage and readback
+  The removal dialog returned focus to its Remove button after keyboard-open/backdrop dismissal and pointer-open/Cancel or Escape.
+  The busy dialog and successful-removal focus fallback were covered by the existing dataset UI suite.
+  An annotator's stale draft survived an administrator override and HTTP 403. A sibling candidate remained editable.
+  A stale administrator edit got HTTP 412. Explicit reapplication left the database unchanged until the user submitted again.
+  A remotely cleared decision returned current:null. Its draft survived the Accepted filter and explicit recovery before a new save.
+  A controlled 409 and a failed recovery GET retained the note. A reviewed detail without a readable ETag disabled saving until reload.
+  Two authorized sessions using the same reviewed ETag returned one 200 and one 412. Stale DELETE and stale PUT after clear/recreate left the winner intact.
+  First-create limitation: a delayed privileged headerless save overwrote an earlier first review. A live concurrent first-save observation also returned [200, 200], with the second note persisted.
+  The simulated 409 verifies frontend behavior for an overlapping-insert rejection. The live observation does not guarantee such a rejection.
+  Historic QA failures and video-wide finality expectations remain dated in the earlier reports.
+
+Verification notes
+  An initial full integration run timed out on the new-search form. A registry probe in the existing Python environment reproduced a missing google namespace with Gemini enabled. Mock-only reruns disabled that optional adapter.
+  The original WebKit timestamp test could click a disabled control through DOM evaluation before the detail read completed. The browser test now waits for an actionable button.
+  The initial scale check timed out waiting for a count across all table rows. The rerun waited for the last video and verified the dataset via the API. Hard links share the identical source file for each fixture resolution.
+
+Observed suite outputs (PASS lines counted for the full integration suites)
+  ENGINE=chromium node qa/integration.cjs — 18 PASS, exit 0
+  ENGINE=webkit node qa/integration.cjs — 18 PASS, exit 0
+  ENGINE=chromium node qa/integration.cjs --review-integrity — 1 PASS, exit 0
+  ENGINE=chromium node qa/integration.cjs --review-ux — 5 PASS, exit 0
+  ENGINE=chromium node qa/integration.cjs --beta --scale — 5 PASS, exit 0
+    HD uploads [[1920,1080,300,482199664],[1280,720,300,238520686],[1280,720,300,238520686]] plus 17 sub-HD videos accepted
+    Restart: after one worker exit and API restart counts stayed 1 done / 19 queued; fresh worker finished all 20
+    Scale review 94 candidates / 20 videos; object URLs 5 created / 5 revoked; peak live blob bytes 721617056 end 0 browser-process RSS samples {"beforeReviewKiB":224384,"firstHDKiB":501344,"afterSwitchKiB":388608,"afterLeavingKiB":360256}
+  ENGINE=webkit node qa/integration.cjs --beta — 4 PASS, exit 0
+    Concurrent headerless first-save observation [ 200, 200 ] persisted create 1
+  ENGINE=chromium node qa/session-recovery.mjs — 4 PASS, exit 0
+  ENGINE=webkit node qa/session-recovery.mjs — 4 PASS, exit 0
+
+Follow-up with PR #94 | backend 00fd707 | frontend d91772d | tests 35ebdd8
+The first-create limitation recorded above was reproduced with headerless PUTs before the UI adopted create-only writes.
+Legacy headerless clients can still overwrite an existing decision when authorized.
+
+Verification from frontend/ with disposable mock-backend fixtures and empty Gemini API key variables:
+  npm run build — TypeScript and production Vite build passed.
+  ../.worktrees/obs-001/frontend/node_modules/.bin/vitest run — pinned Vitest 4.1.12, 214/214 in 13 files.
+  ENGINE=chromium node qa/integration.cjs --beta — 4/4. Two authorized create-only PUTs returned 200/412. The saved annotation and quoted version ETag matched the winner. Conditional edits, stale clear and stale PUT after recreation passed.
+  ENGINE=chromium and ENGINE=webkit, node qa/integration.cjs --review-integrity — both passed on Chromium 151.0.7922.34 and WebKit 26.5.
+    Parallel first saves from distinct annotators returned 200/403. Readback verified the winner's user ID, full annotation and version ETag.
+    Browser PUTs after observed absence carried the wildcard only. A competing member committed before the browser PUT arrived. The admin draft survived 412 and explicit reapplication without a second write. The peer draft survived 403 with details.owner and read-only recovery. GET returned the winning annotation and unchanged validator in both cases.
+    Existing edit/override, conditional clear, recreation, missing ETag, controlled 409, failed recovery read and ordinary access-denial paths passed.
+  ENGINE=chromium and ENGINE=webkit, node qa/session-recovery.mjs — 4/4 each.
+  Media, scale and dialog evidence above is reused from the prior implementation.
+
+PR #97 review follow-up | 12 December 2026 | published 5de63ad with main 1f6249d integrated locally
+Production build with npm run build. Pinned Vitest 4.1.12: 214/214 in 13 files.
+Browser checks used disposable SQLite fixtures, authenticated sessions, the mock adapter and held HTTP responses.
+
+Before frontend changes, ENGINE=chromium and ENGINE=webkit node qa/integration.cjs --review-races each failed all four scenarios:
+  Delayed DELETE 204 after navigation: remount showed an empty note instead of the newer local edit.
+  Delayed PUT 412 after reapply and editing: remount restored the originally submitted note.
+  Delayed PUT 412 after discard: remount resurrected the discarded note instead of showing the winner.
+  Held candidate detail GET: the unreviewed note was disabled while the read was outstanding.
+
+After frontend changes, on Chromium 151.0.7922.34 and WebKit 26.5:
+  node qa/integration.cjs --review-integrity: passed. Includes 200/403 and 200/412, missing ETag, first-create wildcard, conditional edit/clear, failed reread and explicit recovery.
+  node qa/integration.cjs --review-ux: 5/5 per engine. Includes media reuse, filtered successor, draft restoration and cross-account isolation.
+  node qa/session-recovery.mjs: 4/4 per engine.
+  In the held-read test, A and R sent zero requests before readiness. A fresh R submitted the text entered during loading.
+  The original competing-first-save scenario checks the losing PUT body as well as the retained draft.
+
+An intermediate WebKit assertion expected Accept to be enabled immediately after filling the sibling candidate's note.
+Early note editing now intentionally precedes permission and validator readiness. The test waits for an actionable Accept after typing.
+The intermittent full-suite WebKit timeouts reported in Emma's review are separate from the four deterministic failures above. Full-suite stability was not reassessed.
+  Final standalone --review-races run: 4/4 per engine. Clear/reapply cases also submitted the newer local note explicitly and matched the actual PUT body and server response. Discard left the winner visible without a recovery prompt.
+
+Final full standard WebKit 26.5 integration run with QA_TRACE enabled: 23/23, exit 0, no timeouts. The harness retains traces for failed contexts only. The historical intermittent timeouts did not reproduce; their root causes remain unconfirmed.
+
+PR #97 re-review | 12 December 2026 | local changes on 57ca63e, main 1f6249d
+The new Chromium races failed on the reviewed build with real SQLite writes and Playwright request/response gates.
+  After commit, before delivery of PUT 200, returning to the row left Accept disabled after delivery.
+  Before commit, returning to the unreviewed row left Clear unavailable after delivery.
+  Both waits expired at 6500 ms. The existing delayed clear, reapply, discard and loading cases passed.
+
+Additional findings during validation
+  Holding a first PUT before dispatch and failing a replacement with a controlled 503 exposed an ignored older success.
+  The server saved the first note. The page now rereads that version and preserves the newer note for explicit recovery.
+  The first full Chromium run exposed an empty note on immediate return from a sibling while the queue refreshed.
+  The page now keeps the confirmed row until refresh, with priority for newer observations. The original immediate assertion passed.
+
+Local validation used the same browser versions and authenticated disposable fixtures as above.
+  npm run build passed (TypeScript and Vite 7.3.7). Pinned Vitest 4.1.12 passed 219/219 in 14 files.
+  Browser coverage includes held PUT before and after commit, a late GET body, a later override, 503, two overlapping saves,
+  failed replacement, delayed successful DELETE with and without a newer edit, reapply/discard after 412, early note input,
+  A/R suppression and delivery across logout/account replacement. Subsequent writes check the actual note and validator.
+  Chromium 151.0.7922.34 and WebKit 26.5 each passed node qa/integration.cjs --review-ux (5/5),
+  node qa/integration.cjs --beta (4/4) and node qa/session-recovery.mjs (4/4).
+  Full node qa/integration.cjs with QA_TRACE on the final build passed 32/32 on Chromium and 32/32 on each of three
+  consecutive WebKit runs. All exited 0 without timeouts. Each included all 12 review races and the pending logout check.
+  An earlier WebKit run that spanned the final build is excluded. Historical intermittent timeout causes remain unconfirmed.
+  After the 32-check runs, two Chromium probes became permanent review races. With the production code unchanged,
+  node qa/integration.cjs --review-queues passed 2/2 on both Chromium and WebKit. These checks are additional to the
+  full-run counts above. They held a successful PUT while moving to another search in the same dataset
+  and to another dataset. The other queue retained its own note and submitted it with If-None-Match: * (200).
+
+Mutation checks in a disposable copy, with sources restored and compared afterward
+  Six unit variants failed as expected when removing set/delete/clear invalidation, same-key generation comparison,
+  observation separation or session identity protection.
+  Chromium detected missing settlement notification, a read treated as a user edit, ignored remount, duplicate submission,
+  missing refresh for superseded success and removal of both stale-read cancellations.
+  Removing immediate abort alone survived because effect cleanup also cancelled the old read. Removing both let the stale
+  detail hide Clear. In total 12 of 13 variants were detected, including both unit and browser probes of observation.

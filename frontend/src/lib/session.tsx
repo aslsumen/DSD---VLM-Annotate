@@ -9,12 +9,7 @@ import {
 import { canManage } from "./search";
 import { resetWorkspaceRoute } from "./router";
 import { endSession, monitorSession, resolveSession, SESSION_ENDED, type SessionSnapshot } from "./sessionLifecycle";
-
-export interface ReviewDraft {
-  startText: string;
-  endText: string;
-  note: string;
-}
+import { ReviewDrafts } from "./reviewDrafts";
 
 export interface SessionState {
   mode: SessionSnapshot["mode"];
@@ -30,7 +25,7 @@ export interface SessionState {
   notice: string;
   retrySession: () => void;
   workspaceKey: number;
-  reviewDrafts: Map<string, ReviewDraft>;
+  reviewDrafts: ReviewDrafts;
 }
 
 const SessionContext = createContext<SessionState | null>(null);
@@ -50,7 +45,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const operation = useRef<AbortController | null>(null);
   const logoutLifetime = useRef<AbortController | null>(null);
   const knownToken = useRef("");
-  const reviewDrafts = useRef(new Map<string, ReviewDraft>());
+  const reviewDrafts = useRef(new ReviewDrafts());
   const draftOwner = useRef<number | null>(null);
 
   const generation = useRef(logoutGeneration());

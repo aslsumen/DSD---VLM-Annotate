@@ -9,9 +9,7 @@
  *   model times stay stored for the timestamp-precision KPI (NFR-5).
  * - Accept / reject is reversible (REV-3): a reviewer can change the verdict or clear
  *   the decision and return the candidate to "unreviewed" at any time.
- * - One reviewer per video (REV-5): the first person who decides a candidate of a
- *   video owns it; others see that video read-only. Enforced in the client until the
- *   backend lock (Video.reviewer_id) exists.
+ * - Saved decisions belong to individual reviewers per candidate.
  */
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
@@ -38,13 +36,14 @@ import {
   partialLoadMessage,
   reviewStatus,
   summarizeSearch,
-  videoReviewers,
+  canReview,
   withSavedReviews,
   type ReviewStatus,
   type SavedReview,
 } from "../lib/search";
 import { moveReviewBound, reviewInterval, reviewSeconds } from "../lib/reviewBounds";
-import { useSession, type ReviewDraft } from "../lib/session";
+import { useSession } from "../lib/session";
+import type { ReviewDraft } from "../lib/reviewDrafts";
 import { createThumbnailStore } from "../lib/thumbnails";
 import type { Candidate, Video } from "../types";
 
@@ -131,8 +130,54 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
     }
     return list;
   }, [candidates, sort]);
-  const visible = useMemo(() => ordered.filter((candidate) => filter === "all" || reviewStatus(candidate) === filter), [ordered, filter]);
-  const selected = visible.find((candidate) => candidate.id === selectedId) ?? null;
+  const drafts = session.reviewDrafts;
+  const draftKey = (id: number) => `${datasetId}/${searchId}/${id}`;
+  const pinnedId = selectedId !== null && drafts.get(draftKey(selectedId))?.conflict !== undefined ? selectedId : null;
+  const visible = useMemo(() => ordered.filter(candidate => filter === "all" ||
+    reviewStatus(candidate) === filter || candidate.id === pinnedId), [ordered, filter, pinnedId]);
+  const row = visible.find(candidate => candidate.id === selectedId) ?? null;
+  const rowId = row?.id;
+  const [detail, setDetail] = useState<Awaited<ReturnType<typeof api.getReview>> | null>(null);
+  const detailRead = useRef<{ id: number; controller: AbortController } | null>(null);
+  const [detailError, setDetailError] = useState<ApiError | null>(null);
+  const [attempt, reloadDetail] = useReducer(value => value + 1, 0);
+  // A mutation can finish on a previous mount, or after a newer read has started.
+  useEffect(() => drafts.subscribe((key, failure) => {
+    if (!key.startsWith(`${datasetId}/${searchId}/`)) return;
+    const read = detailRead.current;
+    if (read && key === draftKey(read.id)) {
+      read.controller.abort();
+      setDetail(null);
+      if (failure) setSaveError({ id: read.id, error: failure });
+      reloadDetail();
+    } else {
+      data.reload();
+    }
+  }), [drafts, datasetId, searchId, data.reload]);
+
+  useEffect(() => {
+    setDetail(null);
+    setDetailError(null);
+    if (rowId === undefined) return;
+    const controller = new AbortController();
+    detailRead.current = { id: rowId, controller };
+    api.getReview(rowId, controller.signal).then(result => {
+      if (!controller.signal.aborted) {
+        const key = draftKey(result.candidate.id);
+        if (!result.candidate.annotation || result.etag) drafts.observe(key, result.etag);
+        setDetail(result);
+        keepSaved(result.candidate);
+      }
+    }).catch(error => {
+      if (!controller.signal.aborted) setDetailError(toApiError(error));
+    });
+    return () => {
+      controller.abort();
+      detailRead.current = null;
+    };
+  }, [rowId, attempt, datasetId, searchId, session.user?.id, data.data?.startedAt]);
+  const snapshot = detail?.candidate.id === rowId ? detail : null;
+  const selected = row && (snapshot?.candidate ?? row);
   const selectedVideo = selected ? videoById.get(selected.video_id) ?? null : null;
   const duration = selectedVideo?.duration_seconds ?? (selected ? selected.preview_end_seconds : 0);
 
@@ -181,17 +226,15 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   }, [mediaPath, protectedMedia, mediaAttempt]);
   const mediaSrc = protectedMedia ? (media?.path === mediaPath ? media?.url : undefined) : mediaPath ?? undefined;
 
-  // One pass per list change: rows look their video's owner up instead of rescanning the list.
-  const owners = useMemo(() => videoReviewers(candidates), [candidates]);
-  const owner = selected ? owners.get(selected.video_id) ?? null : null;
-  const lockedByOther = Boolean(owner && owner !== reviewer && session.user);
+  const lockedByOther = Boolean(selected && !canReview(selected, session.user));
   const decided = Boolean(selected?.annotation);
-  // Reversible review: only another reviewer's video is read-only, never our own decision.
   const readOnly = lockedByOther;
 
-  const drafts = session.reviewDrafts;
-  const draftKey = (id: number) => `${datasetId}/${searchId}/${id}`;
-  const draft = selected && !readOnly ? drafts.get(draftKey(selected.id)) : undefined;
+  const draft = selected ? drafts.get(draftKey(selected.id)) : undefined;
+  const missingTag = Boolean(snapshot?.candidate.annotation && !snapshot.etag);
+  const conflict = draft?.conflict || (snapshot && !missingTag && draft && draft.base !== snapshot.etag
+    ? "The saved decision changed since you started editing." : "");
+  const unavailable = !snapshot || missingTag || Boolean(detailError);
 
   const bounds = selected ? finalBounds(selected) : { start: 0, end: 0 };
   const startText = draft?.startText ?? String(bounds.start);
@@ -202,11 +245,15 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   const dirty = draft && ("error" in interval || interval.start !== bounds.start || interval.end !== bounds.end || note !== (selected?.annotation?.note ?? ""));
   const startValue = reviewSeconds(startText) ?? bounds.start;
   const endValue = reviewSeconds(endText) ?? bounds.end;
-  const editingDisabled = readOnly || (selected !== null && savingId === selected.id);
+  const pending = selectedId !== null && drafts.isSaving(draftKey(selectedId));
+  const writing = pending || savingId !== null;
+  const editingDisabled = readOnly || unavailable || Boolean(conflict) || (selected !== null && savingId === selected.id);
 
+  const loadingDecision = Boolean(selected && !snapshot && !detailError);
+  const allowEarlyNote = loadingDecision && !decided && !draft?.conflict && savingId !== selected?.id;
   function editDraft(changes: Partial<ReviewDraft>) {
-    if (!selected || editingDisabled) return;
-    drafts.set(draftKey(selected.id), { startText, endText, note, ...changes });
+    if (!selected || (editingDisabled && !(allowEarlyNote && "note" in changes))) return;
+    drafts.set(draftKey(selected.id), { base: snapshot?.etag ?? null, ...draft, startText, endText, note, ...changes });
     refreshDraft();
   }
 
@@ -222,8 +269,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
       setSelectedId(visible[Math.min(slot, visible.length - 1)].id);
       return;
     }
-    const first = visible.find((candidate) => !candidate.annotation
-      && drafts.has(`${datasetId}/${searchId}/${candidate.id}`))
+    const first = visible.find((candidate) => drafts.get(`${datasetId}/${searchId}/${candidate.id}`))
       ?? visible.find((candidate) => !candidate.annotation) ?? visible[0];
     setSelectedId(first.id);
   }, [visible, selected, selectedId, filter, sort, drafts, datasetId, searchId]);
@@ -272,14 +318,47 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
     editDraft(which === "start" ? { startText: String(value) } : { endText: String(value) });
   }
 
-  function keepSaved(candidate: Candidate) {
-    const review = { candidate, at: ++clock.current };
-    setSaved((current) => ({ ...current, [candidate.id]: review }));
+  function keepSaved(candidate: Candidate, at = ++clock.current) {
+    setSaved(current => {
+      if (current[candidate.id]?.at > at) return current;
+      return { ...current, [candidate.id]: { candidate, at } };
+    });
+  }
+
+  function applyMutation(result: Awaited<ReturnType<typeof api.getReview>>) {
+    keepSaved(result.candidate);
+    if (detailRead.current?.id === result.candidate.id) {
+      detailRead.current.controller.abort();
+      setDetailError(null);
+      setDetail(result);
+    }
+  }
+
+  function rejectMutation(failure: unknown, candidate: Candidate, attempted: ReviewDraft) {
+    const error = toApiError(failure);
+    setSaveError({ id: candidate.id, error });
+    const owner = error.details?.owner;
+    const ownershipConflict = error.status === 403 && error.code === "REVIEW_FORBIDDEN"
+      && (attempted.base !== null || typeof owner === "string");
+    if (ownershipConflict || error.code === "REVIEW_CONFLICT" || error.code === "REVIEW_STALE_WRITE") {
+      const conflict = ownershipConflict && owner ? `${error.message} (reviewer: ${owner})` : error.message;
+      drafts.set(draftKey(candidate.id), { ...attempted, conflict });
+      refreshDraft();
+      // Refetch the representation and validator together. Only the user may rebase a draft.
+      if (detailRead.current?.id === candidate.id) {
+        setDetail(null);
+        reloadDetail();
+      }
+    }
   }
 
   async function decide(verdict: "true_positive" | "false_positive") {
-    if (!selected || readOnly || savingId !== null || "error" in interval) return;
+    if (!selected || editingDisabled || !snapshot || writing || "error" in interval) return;
+    const attempted = { base: snapshot.etag, startText, endText, note, action: verdict };
     const adjusted = interval.start !== selected.start_seconds || interval.end !== selected.end_seconds;
+    const origin = detailRead.current;
+    const startedAt = ++clock.current;
+    const finish = drafts.beginMutation(draftKey(selected.id));
     setSavingId(selected.id);
     setSaveError(null);
     try {
@@ -287,19 +366,24 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
         verdict,
         ...(adjusted ? { corrected_start_seconds: interval.start, corrected_end_seconds: interval.end } : {}),
         note: note.trim(),
-        reviewer,
-      });
-      if (drafts.get(draftKey(selected.id)) === draft) drafts.delete(draftKey(selected.id));
-      keepSaved(withAnnotation(selected, result.annotation));
+        ...(session.user ? {} : { reviewer }),
+      }, snapshot.etag);
+      const reconcile = detailRead.current !== origin;
+      if (!finish(reconcile)) return;
+      drafts.delete(draftKey(selected.id));
+      // While another row is selected, keep this row usable until the refreshed list arrives.
+      // A newer detail observation takes precedence over this delayed response.
+      if (reconcile) keepSaved(result.candidate, startedAt);
+      else applyMutation(result);
       setLive(`Candidate ${verdict === "true_positive" ? "accepted" : "rejected"}.`);
-      if (autoAdvance) {
+      if (autoAdvance && !reconcile) {
         const index = visible.findIndex((candidate) => candidate.id === selected.id);
         const after = [...visible.slice(index + 1), ...visible.slice(0, index)];
         const next = after.find((candidate) => candidate.id !== selected.id && !candidate.annotation);
         if (next) setSelectedId((current) => current === selected.id ? next.id : current);
       }
     } catch (failure) {
-      setSaveError({ id: selected.id, error: toApiError(failure) });
+      if (finish(detailRead.current !== origin, toApiError(failure))) rejectMutation(failure, selected, attempted);
     } finally {
       setSavingId(null);
     }
@@ -307,16 +391,24 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
 
   /** Clear a decision: the candidate goes back to "unreviewed" and can be redone. */
   async function resetDecision() {
-    if (!selected || readOnly || savingId !== null) return;
+    if (!selected || editingDisabled || !snapshot?.etag || writing) return;
+    const origin = detailRead.current;
+    const startedAt = ++clock.current;
+    const finish = drafts.beginMutation(draftKey(selected.id));
     setSavingId(selected.id);
     setSaveError(null);
+    const attempted = { base: snapshot.etag, startText, endText, note, action: "clear" as const };
     try {
-      await api.deleteAnnotation(selected.id);
+      await api.deleteAnnotation(selected.id, snapshot.etag);
+      const reconcile = detailRead.current !== origin;
+      if (!finish(reconcile)) return;
       drafts.delete(draftKey(selected.id));
-      keepSaved(withAnnotation(selected, null));
+      const cleared = withAnnotation(selected, null);
+      if (reconcile) keepSaved(cleared, startedAt);
+      else applyMutation({ candidate: cleared, etag: null });
       setLive("Decision cleared. Candidate is unreviewed again.");
     } catch (failure) {
-      setSaveError({ id: selected.id, error: toApiError(failure) });
+      if (finish(detailRead.current !== origin, toApiError(failure))) rejectMutation(failure, selected, attempted);
     } finally {
       setSavingId(null);
     }
@@ -507,7 +599,12 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                   role="tab"
                   aria-selected={filter === item.value}
                   className={filter === item.value ? "seg-filter__opt is-on" : "seg-filter__opt"}
-                  onClick={() => setFilter(item.value)}
+                  onClick={() => {
+                    if (item.value !== filter && item.value !== "all" && selected && reviewStatus(selected) !== item.value) {
+                      setSelectedId(null);
+                    }
+                    setFilter(item.value);
+                  }}
                 >
                   <span>{item.label}</span>
                   <span className="tabular strong">{counts[item.value]}</span>
@@ -540,8 +637,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
               const bounds = finalBounds(candidate);
               const video = videoById.get(candidate.video_id);
               const status = reviewStatus(candidate);
-              const ownerName = owners.get(candidate.video_id) ?? null;
-              const lock = Boolean(session.user && ownerName && ownerName !== reviewer);
+              const lock = !canReview(candidate, session.user);
               return (
                 <li key={candidate.id}>
                   <button
@@ -603,6 +699,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
 
           {selected && selectedVideo ? (
             <>
+              {loadingDecision && <div role="status"><strong>Loading saved decision…</strong> Accept and Reject (A/R) will be available after the ownership check if you can review this candidate.</div>}
               <div className="player">
                 <div className="player__bar">
                   <span className="small">
@@ -817,7 +914,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
 
               {lockedByOther ? (
                 <Notice tone="warning" title="Reviewed by someone else">
-                  {owner} reviews this video (one reviewer per video). Its candidates are read-only for you.
+                  This decision is read-only for your account.
                 </Notice>
               ) : null}
 
@@ -825,7 +922,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                 <div className="review-decision-current">
                   <Notice
                     tone={selected.annotation.verdict === "true_positive" ? "ok" : "danger"}
-                    title={`${reviewStatus(selected) === "accepted" ? "Accepted" : "Rejected"} — you can change this decision`}
+                    title={`${reviewStatus(selected) === "accepted" ? "Accepted" : "Rejected"} ${readOnly ? "— read-only" : "— you can change this decision"}`}
                   >
                     By {selected.annotation.reviewer || "anonymous"}
                     {selected.annotation.note ? ` · “${selected.annotation.note}”` : ""}
@@ -834,7 +931,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
-                      disabled={savingId !== null}
+                      disabled={editingDisabled || writing}
                       onClick={() => void resetDecision()}
                     >
                       Clear decision (mark unreviewed)
@@ -848,7 +945,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                   <button
                     type="button"
                     className="decide__btn decide__btn--reject blueprint"
-                    disabled={savingId !== null || Boolean(inputError)}
+                    disabled={editingDisabled || writing || Boolean(inputError)}
                     onClick={() => void decide("false_positive")}
                     aria-label="Reject candidate (R)"
                   >
@@ -859,7 +956,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                   <button
                     type="button"
                     className="decide__btn decide__btn--accept blueprint"
-                    disabled={savingId !== null || Boolean(inputError)}
+                    disabled={editingDisabled || writing || Boolean(inputError)}
                     onClick={() => void decide("true_positive")}
                     aria-label="Accept candidate (A)"
                   >
@@ -869,6 +966,24 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                   </button>
                 </div>
               ) : null}
+              {detailError && <ErrorNotice error={detailError} title="Could not reload the saved decision" onRetry={reloadDetail} />}
+              {missingTag && <Notice tone="warning" title="Saved version unavailable">
+                <button type="button" className="btn btn-secondary btn-sm" onClick={reloadDetail}>Reload decision</button>
+              </Notice>}
+              {pending && !conflict && <div role="status">Saving decision…</div>}
+              {conflict && draft && <Notice tone="warning" title={pending ? "Waiting for save confirmation" : "Your draft is preserved"}>
+                <p>{!pending && conflict} {draft.action && `Attempted action: ${draft.action === "true_positive" ? "Accept" : draft.action === "false_positive" ? "Reject" : "Clear"}.`}</p>
+                {snapshot && <p>Current saved decision: {snapshot.candidate.annotation
+                  ? `${snapshot.candidate.annotation.verdict === "true_positive" ? "Accepted" : "Rejected"} by ${snapshot.candidate.annotation.reviewer} · ${finalBounds(snapshot.candidate).start}–${finalBounds(snapshot.candidate).end}s${snapshot.candidate.annotation.note ? ` · ${snapshot.candidate.annotation.note}` : ""}`
+                  : "Unreviewed"}.</p>}
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => {
+                  drafts.delete(draftKey(selected.id)); setSaveError(null); refreshDraft();
+                }}>Discard local draft</button>
+                {!readOnly && !unavailable && <button type="button" className="btn btn-secondary btn-sm" onClick={() => {
+                  drafts.set(draftKey(selected.id), { ...draft, base: snapshot!.etag, conflict: "" });
+                  setSaveError(null); refreshDraft();
+                }}>Use my draft with this version</button>}
+              </Notice>}
               {saveError?.id === selected.id ? <ErrorNotice error={saveError.error} title="The decision was not saved" /> : null}
 
               <div className="review__nav">
@@ -901,7 +1016,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                     id="review-note"
                     className="input"
                     value={note}
-                    disabled={editingDisabled}
+                    disabled={editingDisabled && !allowEarlyNote}
                     maxLength={2000}
                     onChange={(event) => {
                       const value = event.target.value;
