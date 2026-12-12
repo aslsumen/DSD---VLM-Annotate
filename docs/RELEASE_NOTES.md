@@ -8,7 +8,7 @@
   session token (24 h grace after expiry for Beta; the 2 h inactivity rule goes to the customer on Dec 18),
   and `POST /api/v1/auth/password-reset/request` + `/confirm` reset a password with a single-use token that
   burns all other open reset links and signs out every session. No mail transport yet: an administrator
-  hands the reset link to the user manually.
+  dev-only: the token is logged when VLM_AUTH_DEV_LOG_RESET_TOKENS is enabled, until a delivery channel exists (tracked in #99).
 - **Remove** a member from the dataset page, after a confirmation (USR-3, USR-4). Administrators can remove anyone;
   Dataset Administrators can remove Annotators only, never themselves. The person's review decisions are kept.
 
@@ -39,7 +39,7 @@
 
 ### Known limitations
 
-- Password reset and session refresh are API-only so far (no UI); reset links are handed over manually — no mail transport.
+- Password reset and session refresh are API-only so far (no UI); reset tokens are dev-only (logged when VLM_AUTH_DEV_LOG_RESET_TOKENS is enabled) until a delivery channel exists, tracked in #99.
 - Pending invitations cannot be listed or revoked.
 - A candidate **deleted** (with its video) while the pages are read can make one remaining row slip past the
   offset; the listing has no total to detect it. **Refresh** or reopening the screen lists it.
@@ -62,7 +62,7 @@
 ### Known limitations
 
 - Memberships could only be removed through the API (fixed 2026-12-09).
-- Password reset and session refresh are API-only so far (no UI); reset links are handed over manually — no mail transport.
+- Password reset and session refresh are API-only so far (no UI); reset tokens are dev-only (logged when VLM_AUTH_DEV_LOG_RESET_TOKENS is enabled) until a delivery channel exists, tracked in #99.
 - Thumbnails downloaded preview clips (replaced by the image route 2026-12-09).
 - More than 1,000 accepted or rejected candidates in one search could not all be listed (fixed 2026-12-09).
 - Preview playback includes context around the candidate interval (REV-1 partial).

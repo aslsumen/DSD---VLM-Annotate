@@ -144,7 +144,7 @@ remains open): when enabled, the **auth, dataset and search** routes reject anon
 The existing project/video/job routes still accept `VLM_API_TOKEN` for anonymous legacy work, but since 2026-11-25
 they also resolve a session principal and enforce the dataset boundary (see "Dataset authorization on the shared
 routes" below); fully migrating them to sessions and signed media URLs is the remaining step (R-18). Session refresh (rotation, 24 h Beta grace) and password reset
-(single-use tokens; no mail transport — links are handed over manually) are implemented under `/api/v1` since 2026-12-11. Paging is `limit`/`offset` on the search list and
+(single-use tokens; dev-only: logged when VLM_AUTH_DEV_LOG_RESET_TOKENS is enabled until a delivery channel exists, tracked in #99) are implemented under `/api/v1` since 2026-12-11. Paging is `limit`/`offset` on the search list and
 both candidate listings; no other collection is paged. Dataset
 assignment uses `dataset_memberships`. Dataset videos are uploaded through `POST /api/v1/datasets/{id}/videos`;
 the legacy `/projects/{id}/videos` route remains for existing projects. **Decided (2026-11-20):** the new dataset,
