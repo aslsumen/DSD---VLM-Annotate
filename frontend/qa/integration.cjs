@@ -671,11 +671,54 @@ async function datasetLifecycle(s, p, fixture) {
   console.log('PASS dataset administrator membership, two uploads, native search history, cancel/retry, protected source/clip and deletion');
 }
 
+async function queueIsolation(s,fixture) {
+  const token=await login(s);
+  const search=await s.json('post','/datasets/'+fixture.id+'/searches',202,{
+    headers:auth(token),data:{prompt:'Another search',adapter_name:'mock'}
+  });
+  await s.worker();
+  const dataset=await makeFixtures(s);
+  for (const hash of [fixture.hash+'/searches/'+search.id+'/review',dataset.review]) {
+    await context(s,async(_,p)=>{
+      await open(s,p,fixture.review,token);
+      await reviewRows(p).first().click();
+      await accept(p).click({trial:true});
+      await note(p).fill('from other queue');
+      const sent=defer(), release=defer(), done=defer();
+      await p.route('**/annotation',async route=>{
+        const reply=await route.fetch();
+        sent.resolve(reply);
+        await release.promise;
+        try { await route.fulfill({response:reply}); } finally { done.resolve(); }
+      },{times:1});
+      await accept(p).click();
+      try {
+        assert.equal((await within(sent.promise)).status(),200);
+        await p.evaluate(hash=>{location.hash=hash;},hash);
+        await p.waitForFunction(()=>document.querySelector('#review-note')?.value==='');
+        await accept(p).click({trial:true});
+        await note(p).fill('other queue local edit');
+      } finally {release.resolve();}
+      await within(done.promise);
+      await turns(p);
+      assert.equal(await note(p).inputValue(),'other queue local edit');
+      assert.equal(await p.getByRole('button',{name:/Clear decision/}).count(),0);
+      assert.equal(await accept(p).isEnabled(),true);
+      const [created]=await Promise.all([p.waitForResponse(r=>annotation(r.request())), accept(p).click()]);
+      assert.equal(created.status(),200);
+      assert.equal(created.request().headers()['if-none-match'],'*');
+      assert.equal((await created.json()).annotation.note,'other queue local edit');
+    });
+    console.log('PASS other queue',hash);
+  }
+}
+
 async function reviewRaces(s, fixture) {
   const token = await login(s);
   const credentials = {headers:auth(token)};
   const failures = [];
-  for (const scenario of ['clear','reapply','discard','loading']) {
+  const settlements = ['after commit','before commit','stale read','later override','failed save','overlap','failed replacement','confirmed clear'];
+  for (const scenario of [...settlements,'clear','reapply','discard','loading']) {
     try {
       await context(s, async (_,p) => {
         const ready = () => p.waitForFunction(() => document.querySelector('.decide__btn--accept:enabled'));
@@ -716,6 +759,143 @@ async function reviewRaces(s, fixture) {
         await ready();
         const id = (await p.locator('.facts dt').filter({hasText:'Candidate'}).locator('+ dd').innerText()).slice(1);
         const path = '/candidates/'+id+'/annotation';
+        await s.call('delete',path,204,credentials);
+        if (settlements.includes(scenario)) {
+          const detail = path.replace('/annotation','');
+          const before = ['before commit','stale read','failed save','confirmed clear'].includes(scenario);
+          const clear = p.getByRole('button',{name:/Clear decision/});
+          const clearing = scenario==='confirmed clear';
+          const stale = scenario==='stale read';
+          const draft = 'save across navigation';
+          if (clearing || scenario==='later override') {
+            await s.call('put',path,200,{...credentials,data:{verdict:'false_positive',note:'existing'}});
+          }
+          await reopen();
+          await ready();
+          await note(p).fill(draft);
+          const writes = [];
+          p.on('request',req=>{ if (req.url().endsWith(path)) writes.push(req.method()); });
+          if (scenario==='failed replacement') {
+            await p.evaluate(path=>{
+              const send = window.fetch;
+              window.fetch = async (url,options)=>{
+                if (!url.endsWith(path)) return send(url,options);
+                if (window.releaseFirst) {
+                  window.fetch = send;
+                  return Response.json({code:'UNAVAILABLE',message:'Second save unavailable'},{status:503});
+                }
+                await new Promise(resolve=>{ window.releaseFirst = resolve; });
+                return send(url,options);
+              };
+            },path);
+            await accept(p).click();
+            await p.waitForFunction(()=>window.releaseFirst !== undefined);
+            await reopen();
+            await note(p).fill('newer unsaved edit');
+            await accept(p).click();
+            await p.getByRole('alert').getByText('Second save unavailable').waitFor();
+            const [first] = await Promise.all([
+              p.waitForResponse(r=>annotation(r.request())), p.evaluate(()=>window.releaseFirst()),
+            ]);
+            assert.equal(first.status(),200);
+            await p.getByText('Your draft is preserved').waitFor();
+            assert.equal(await note(p).inputValue(),'newer unsaved edit');
+            assert.equal((await s.json('get',detail,200,credentials)).annotation.note,draft);
+            assert.deepEqual(writes,['PUT']);
+            return;
+          }
+          await p.route('**'+path,async route=>{
+            if (before) {
+              arrived.resolve();
+              await release.promise;
+            }
+            if (scenario==='failed save') {
+              await route.fulfill({status:503,json:{code:'UNAVAILABLE',message:'Save unavailable'}});
+              delivered.resolve();
+              return;
+            }
+            const result = await route.fetch();
+            if (!before) {
+              arrived.resolve();
+              await release.promise;
+            }
+            await route.fulfill({response:result});
+            delivered.resolve(result);
+          },{times:1});
+          let latest;
+          try {
+            await (clearing ? clear : accept(p)).click();
+            await within(arrived.promise);
+            if (scenario==='later override') {
+              latest = await s.call('put',path,200,{...credentials,data:{verdict:'false_positive',note:'latest saved'}});
+            }
+            if (stale) {
+              // Delay decoding a real detail response even if the request is subsequently aborted.
+              await p.evaluate(path=>{
+                const text = Response.prototype.text;
+                Response.prototype.text = async function () {
+                  const body = await text.call(this);
+                  if (this.url.endsWith(path)) {
+                    Response.prototype.text = text;
+                    window.oldDecision = JSON.parse(body);
+                    await new Promise(resolve=>{ window.releaseRead = resolve; });
+                  }
+                  return body;
+                };
+              },detail);
+              await reopen();
+              await p.waitForFunction(()=>window.releaseRead !== undefined);
+              assert.equal(await p.evaluate(()=>window.oldDecision.annotation),null);
+            } else {
+              const [read] = await Promise.all([p.waitForResponse(r=>r.url().endsWith(detail)),reopen()]);
+              const expected = latest ? 'latest saved' : clearing ? 'existing' : before ? null : draft;
+              assert.equal((await read.json()).annotation?.note ?? null,expected);
+              await p.getByText('Loading saved decision…',{exact:true}).waitFor({state:'hidden'});
+              await p.keyboard.press('a');
+              await p.keyboard.press('r');
+              assert.equal(writes.length,1);
+              if (scenario==='overlap') {
+                await p.getByRole('button',{name:'Use my draft with this version'}).click();
+                await note(p).fill('second generation');
+                await p.getByRole('checkbox',{name:/Go to the next/}).uncheck();
+                const [second] = await Promise.all([p.waitForResponse(r=>annotation(r.request())),accept(p).click()]);
+                assert.equal(second.status(),200);
+                latest = second;
+                await ready();
+              }
+            }
+          } finally {
+            release.resolve();
+            await within(delivered.promise);
+          }
+          const result = await delivered.promise;
+          if (scenario==='failed save') {
+            await p.getByRole('alert').getByText('Save unavailable').waitFor();
+            await ready();
+            assert.equal(await note(p).inputValue(),draft);
+            assert.equal((await s.json('get',detail,200,credentials)).annotation,null);
+            assert.deepEqual(writes,['PUT']);
+            return;
+          }
+          assert.equal(result.status(),clearing ? 204 : 200);
+          try {
+            if (!clearing) await clear.waitFor();
+            await ready();
+          } finally { if (stale) await p.evaluate(()=>window.releaseRead()); }
+          await turns(p);
+          assert.equal(await p.getByText('Your draft is preserved').count(),0);
+          assert.equal(await clear.count(),clearing ? 0 : 1);
+          const expected = latest ? (await latest.json()).annotation.note : clearing ? '' : draft;
+          assert.equal(await note(p).inputValue(),expected);
+          await note(p).fill('confirmed edit');
+          const [edit] = await Promise.all([p.waitForResponse(r=>annotation(r.request())),accept(p).click()]);
+          const headers = edit.request().headers();
+          if (clearing) assert.equal(headers['if-none-match'],'*');
+          else assert.equal(headers['if-match'],(latest || result).headers().etag);
+          assert.equal(edit.status(),200);
+          assert.equal((await edit.json()).annotation.note,'confirmed edit');
+          return;
+        }
         await s.call('put',path,200,{...credentials,data:{verdict:'true_positive',note:'saved original'}});
         await reopen();
         await ready();
@@ -766,7 +946,42 @@ async function reviewRaces(s, fixture) {
       console.error('FAIL review race',scenario,error.message);
     }
   }
+  // Suspend a real response across sign-out and a different account opening the same queue.
+  await context(s, async (_,p)=>{
+    await open(s,p,fixture.review,token);
+    await reviewRows(p).first().click();
+    await accept(p).click({trial:true});
+    await note(p).fill('pending at logout');
+    await p.evaluate(()=>{
+      const text = Response.prototype.text;
+      Response.prototype.text = async function () {
+        const body = await text.call(this);
+        if (this.url.endsWith('/annotation')) {
+          Response.prototype.text = text;
+          await new Promise(resolve=>{ window.finishOldSession = resolve; });
+        }
+        return body;
+      };
+    });
+    const [saved] = await Promise.all([p.waitForResponse(r=>annotation(r.request())),accept(p).click()]);
+    assert.equal(saved.status(),200);
+    await p.waitForFunction(()=>window.finishOldSession !== undefined);
+    await signOut(p).click();
+    await signIn(p).waitFor();
+    await uiLogin(p,emailB);
+    await head(p,'Datasets').waitFor();
+    await p.goto(s.base+'/'+fixture.review);
+    await reviewRows(p).first().click();
+    await p.getByText('This decision is read-only for your account.').waitFor();
+    await p.evaluate(()=>window.finishOldSession());
+    await turns(p);
+    assert.equal(await p.getByText('Your draft is preserved').count(),0);
+    assert.equal(await accept(p).count(),0);
+    assert.equal(await p.getByRole('button',{name:/Clear decision/}).count(),0);
+  });
+  console.log('PASS pending write isolated across logout and account switch');
   assert.deepEqual(failures,[]);
+  await queueIsolation(s,fixture);
 }
 
 async function reviewIntegrity(s, fixture) {
@@ -1006,6 +1221,7 @@ async function annotatorAccess(s,p,fixture) {
         freshFixture:() => makeFixtures(s), open, login, uiLogin, auth, head, run, python, password:secret, emailA, emailB,
         holdDialogRequest});
       if (process.argv.includes('--dataset-ui')) return datasetUi();
+      if (process.argv.includes('--review-queues')) return queueIsolation(s, project);
       if (process.argv.includes('--review-races')) return reviewRaces(s, project);
       if (process.argv.includes('--review-integrity')) return reviewIntegrity(s, project);
       if (process.argv.includes('--beta')) {

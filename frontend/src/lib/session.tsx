@@ -9,41 +9,7 @@ import {
 import { canManage } from "./search";
 import { resetWorkspaceRoute } from "./router";
 import { endSession, monitorSession, resolveSession, SESSION_ENDED, type SessionSnapshot } from "./sessionLifecycle";
-
-export interface ReviewDraft {
-  base: string | null;
-  action?: "true_positive" | "false_positive" | "clear";
-  conflict?: string;
-  startText: string;
-  endText: string;
-  note: string;
-}
-
-// A request may outlive the review page. Keep its ownership beside the session's drafts.
-class ReviewDrafts extends Map<string, ReviewDraft> {
-  private pending = new Map<string, symbol>();
-
-  beginMutation(key: string) {
-    const generation = Symbol();
-    this.pending.set(key, generation);
-    return () => this.pending.get(key) === generation && this.pending.delete(key);
-  }
-
-  override set(key: string, value: ReviewDraft) {
-    this.pending.delete(key);
-    return super.set(key, value);
-  }
-
-  override delete(key: string) {
-    this.pending.delete(key);
-    return super.delete(key);
-  }
-
-  override clear() {
-    this.pending.clear();
-    super.clear();
-  }
-}
+import { ReviewDrafts } from "./reviewDrafts";
 
 export interface SessionState {
   mode: SessionSnapshot["mode"];

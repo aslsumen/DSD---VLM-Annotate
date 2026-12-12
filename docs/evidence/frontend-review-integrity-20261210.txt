@@ -81,3 +81,38 @@ The intermittent full-suite WebKit timeouts reported in Emma's review are separa
   Final standalone --review-races run: 4/4 per engine. Clear/reapply cases also submitted the newer local note explicitly and matched the actual PUT body and server response. Discard left the winner visible without a recovery prompt.
 
 Final full standard WebKit 26.5 integration run with QA_TRACE enabled: 23/23, exit 0, no timeouts. The harness retains traces for failed contexts only. The historical intermittent timeouts did not reproduce; their root causes remain unconfirmed.
+
+PR #97 re-review | 12 December 2026 | local changes on 57ca63e, main 1f6249d
+The new Chromium races failed on the reviewed build with real SQLite writes and Playwright request/response gates.
+  After commit, before delivery of PUT 200, returning to the row left Accept disabled after delivery.
+  Before commit, returning to the unreviewed row left Clear unavailable after delivery.
+  Both waits expired at 6500 ms. The existing delayed clear, reapply, discard and loading cases passed.
+
+Additional findings during validation
+  Holding a first PUT before dispatch and failing a replacement with a controlled 503 exposed an ignored older success.
+  The server saved the first note. The page now rereads that version and preserves the newer note for explicit recovery.
+  The first full Chromium run exposed an empty note on immediate return from a sibling while the queue refreshed.
+  The page now keeps the confirmed row until refresh, with priority for newer observations. The original immediate assertion passed.
+
+Local validation used the same browser versions and authenticated disposable fixtures as above.
+  npm run build passed (TypeScript and Vite 7.3.7). Pinned Vitest 4.1.12 passed 219/219 in 14 files.
+  Browser coverage includes held PUT before and after commit, a late GET body, a later override, 503, two overlapping saves,
+  failed replacement, delayed successful DELETE with and without a newer edit, reapply/discard after 412, early note input,
+  A/R suppression and delivery across logout/account replacement. Subsequent writes check the actual note and validator.
+  Chromium 151.0.7922.34 and WebKit 26.5 each passed node qa/integration.cjs --review-ux (5/5),
+  node qa/integration.cjs --beta (4/4) and node qa/session-recovery.mjs (4/4).
+  Full node qa/integration.cjs with QA_TRACE on the final build passed 32/32 on Chromium and 32/32 on each of three
+  consecutive WebKit runs. All exited 0 without timeouts. Each included all 12 review races and the pending logout check.
+  An earlier WebKit run that spanned the final build is excluded. Historical intermittent timeout causes remain unconfirmed.
+  After the 32-check runs, two Chromium probes became permanent review races. With the production code unchanged,
+  node qa/integration.cjs --review-queues passed 2/2 on both Chromium and WebKit. These checks are additional to the
+  full-run counts above. They held a successful PUT while moving to another search in the same dataset
+  and to another dataset. The other queue retained its own note and submitted it with If-None-Match: * (200).
+
+Mutation checks in a disposable copy, with sources restored and compared afterward
+  Six unit variants failed as expected when removing set/delete/clear invalidation, same-key generation comparison,
+  observation separation or session identity protection.
+  Chromium detected missing settlement notification, a read treated as a user edit, ignored remount, duplicate submission,
+  missing refresh for superseded success and removal of both stale-read cancellations.
+  Removing immediate abort alone survived because effect cleanup also cancelled the old read. Removing both let the stale
+  detail hide Clear. In total 12 of 13 variants were detected, including both unit and browser probes of observation.
