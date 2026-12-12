@@ -26,6 +26,7 @@ $Dst   = "$HOME\clean-install-test"  # ← YOUR clone path
 $EvBranch = "docs/p0-clean-install-validation"   # ← branch that receives the evidence (Phase 9)
 $Py = "$Dst\.venv\Scripts\python.exe"; $Ev = Join-Path $Dst "evidence"
 $Base = "http://127.0.0.1:8000/api/v1"
+function Out-Utf8 { param([string]$Path) [IO.File]::WriteAllText($Path, ((@($input) -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false)) }
 ```
 
 - `PY` is absolute because `scripts/setup.sh` creates the venv in the **clone root**, not `backend/`.
@@ -36,9 +37,9 @@ $Base = "http://127.0.0.1:8000/api/v1"
   (`command not found: #`) and `DST=… # …` leaves `DST` empty. Keep that line first; it is a no-op in bash.
 - **Never paste an angle-bracket placeholder**: `git checkout <RC_SHA>` is an input redirect on bash
   and fails with `The '<' operator is reserved for future use` on Windows.
-- **Windows PS 5.1:** pipe native output through `ForEach-Object { "$_" }` and write with
-  `Out-File -Encoding utf8`, never `Tee-Object` (it wraps stderr in `CategoryInfo` blocks and writes
-  UTF-16). Either one corrupts an evidence file.
+- **Windows PS 5.1:** pipe native output through `ForEach-Object { "$_" }` and write with `Out-Utf8`
+  (§1), never `Tee-Object` (it wraps stderr in `CategoryInfo` blocks and writes UTF-16) and never
+  `Out-File -Encoding utf8` (it adds a BOM). Either one corrupts an evidence file.
 
 ## 2. Evidence — every command below writes its own file into `EV`
 
@@ -70,7 +71,7 @@ git checkout $RcSha
 $HeadSha = (git rev-parse HEAD).Trim()
 if ($HeadSha -ne $RcSha) { throw "HEAD is $HeadSha, expected $RcSha" }
 New-Item -ItemType Directory -Force $Ev | Out-Null
-$HeadSha | Out-File -Encoding utf8 "$Ev\sha.txt"
+$HeadSha | Out-Utf8 "$Ev\sha.txt"
 ```
 **Expect** `sha.txt` = one 40-char line equal to `RC_SHA`; a detached `HEAD` is correct.
 **Errors** `destination path already exists` → skip `git clone`/`cd`, run the rest from the clone root. SHA guard fires → `$RcSha` was empty; a bare `git checkout` exits `0` and leaves the default branch.
@@ -110,7 +111,7 @@ else fail "setup.sh failed — read its last lines above (backend or frontend st
 Set-Location $Dst
 powershell -ExecutionPolicy Bypass -File scripts\setup.ps1     # -SkipFrontend to skip the UI build
 Set-Location "$Dst\backend"                                    # alembic.ini lives here, not in the clone root
-..\.venv\Scripts\python.exe -m alembic current 2>&1 | ForEach-Object { "$_" } | Out-File -Encoding utf8 "$Ev\alembic-current.txt"
+..\.venv\Scripts\python.exe -m alembic current 2>&1 | ForEach-Object { "$_" } | Out-Utf8 "$Ev\alembic-current.txt"
 if ($LASTEXITCODE -ne 0) { throw "alembic current failed" }
 ```
 
@@ -138,19 +139,18 @@ cd "$DST/backend"
 
 ```powershell
 Set-Location "$Dst\backend"
-& $Py -m alembic downgrade -1; & $Py -m alembic current      # expect e7c1a4d9b2f6
-& $Py -m alembic upgrade head;  & $Py -m alembic current      # expect f3c8b1a6d4e2
-if ($LASTEXITCODE -ne 0) { throw "migration round trip failed" }
+& $Py -m alembic downgrade -1; if ($LASTEXITCODE -ne 0) { throw "downgrade failed" }
+& $Py -m alembic current;      if ($LASTEXITCODE -ne 0) { throw "alembic current failed" }   # expect e7c1a4d9b2f6
+& $Py -m alembic upgrade head; if ($LASTEXITCODE -ne 0) { throw "upgrade failed" }
+& $Py -m alembic current;      if ($LASTEXITCODE -ne 0) { throw "alembic current failed" }   # expect f3c8b1a6d4e2
 ```
 **Expect** all four exit `0`; `e7c1a4d9b2f6` then `f3c8b1a6d4e2` — the head is downgradable.
 **Errors** `Can't locate revision` → not on `RC_SHA`, redo Phase 0. `Target database is not up to date` → `upgrade head` first.
 
 ## 6. Phase 3 — Admin, start, health
 
-Credentials: `op1@example.com` / `Operator One` / `ChangeMe!123`. On bash they are passed as flags:
+Credentials: `op1@example.com` / `Operator One` / `ChangeMe!123`, passed as flags on both platforms —
 an interactive prompt inside a pasted block would read the **next pasted lines** as its answers.
-On Windows, run the `admin` line **on its own** and answer the prompts (password twice, must match),
-then paste the rest of the block.
 
 ```bash
 cd "$DST"
@@ -168,9 +168,9 @@ else fail "API down after 30 s — read data/logs/api.log, check port 8000"; fi
 ```
 
 ```powershell
+Set-Location "$Dst\backend"     # `python -m app.cli` needs `app` importable — same cwd the launcher uses
+'ChangeMe!123' | & $Py -m app.cli create-admin --email op1@example.com --name "Operator One" --password-stdin
 Set-Location $Dst
-#use the suggested credentials
-powershell -ExecutionPolicy Bypass -File scripts\vlm.ps1 admin 
 powershell -ExecutionPolicy Bypass -File scripts\vlm.ps1 start -Detach
 $deadline = (Get-Date).AddSeconds(30)
 do {
@@ -179,12 +179,12 @@ do {
 } until ($Health -or (Get-Date) -gt $deadline)
 if (-not $Health) { throw "API down after 30 s — read data\logs\api.log, check port 8000" }
 $HealthJson = $Health | Select-Object * -ExcludeProperty database | ConvertTo-Json -Compress   # `database` holds your local path
-$HealthJson | Set-Content "$Ev\health.json" -Encoding utf8; $HealthJson
+$HealthJson | Out-Utf8 "$Ev\health.json"; $HealthJson
 ```
 **Expect** `Created administrator op1@example.com`, `Running: http://127.0.0.1:8000`, then one compact line
 `{"status":"ok","app":…,"version":…,"environment":"development","adapter":"mock"}` — `database` is
 left out on purpose (it records the operator's local path), so `health.json` needs no hand redaction.
-**Errors** empty body or timeout → port 8000 taken: read `data/logs/api.log`, if it says `address already in use` check `lsof -i :8000` / `netstat -ano | findstr :8000`, then `stop` + `start --detach` and re-poll. `adapter` not `"mock"` → fix `.env`. `401` on admin → an admin exists, use its credentials.
+**Errors** empty body or timeout → port 8000 taken: read `data/logs/api.log`, if it says `address already in use` check `lsof -i :8000` / `netstat -ano | findstr :8000`, then `stop` + `start --detach` and re-poll. `adapter` not `"mock"` → fix `.env`. `401` on admin → an admin exists, use its credentials. `error: missing input` → the pipe did not reach the CLI; run `create-admin` alone and answer the prompts. `No module named app` → the `Set-Location "$Dst\backend"` line was skipped.
 
 `Running:` + exit `0` does **not** prove the API is up — the launcher's probe is a plain HTTP request,
 so a **foreign** process on port 8000 satisfies it while our uvicorn failed to bind. The poll is the
@@ -283,12 +283,13 @@ echo "$S" | jq '{status, total_videos, done_videos, failed_videos, candidates_to
 ```
 
 ```powershell
-$deadline = (Get-Date).AddMinutes(2)
+$deadline = (Get-Date).AddMinutes(2); $S = $null
 do {
-  Start-Sleep -Seconds 2; $S = Invoke-RestMethod -Uri "$Base/searches/$($Sr.id)" -Headers $H
+  try { $S = Invoke-RestMethod -TimeoutSec 5 -Uri "$Base/searches/$($Sr.id)" -Headers $H } catch { }
+  Start-Sleep -Seconds 2
 } until ($S.status -in @("done","partial","failed") -or (Get-Date) -gt $deadline)
 "search status=$($S.status) done=$($S.done_videos) candidates=$($S.candidates_total)"
-if ($S.status -in @("partial","failed")) { throw "SEARCH SETTLED AS $($S.status)" }
+if ($S.status -ne "done") { throw "SEARCH ENDED AS '$($S.status)' — see Errors below" }
 ```
 **Expect** `done`, `done_videos=1`, `failed_videos=0`, 3–6 candidates, each labelled `MOCK PROPOSAL — no video pixels were analysed`.
 **Errors** still `queued`/`running` at the deadline → worker not processing, read `<data>/logs/worker.log`, keep one worker, `stop` + `start --detach`. `done=0` → no `ready` video, back to 4.3. `partial` → the video finished with failures, read the worker log.
@@ -350,9 +351,10 @@ echo "$E" | jq '{status, has_file, item_count, size_bytes, error_message}'
 ```powershell
 $Exp = Invoke-RestMethod -Method Post -Uri "$Base/datasets/$($Ds.id)/exports" -Headers $H `
   -ContentType "application/json" -Body (@{ include_unreviewed = $false } | ConvertTo-Json)
-$Eid = $Exp.export.id; $deadline = (Get-Date).AddMinutes(3)
+$Eid = $Exp.export.id; $deadline = (Get-Date).AddMinutes(3); $E = $null
 do {
-  Start-Sleep -Seconds 2; $E = Invoke-RestMethod -Uri "$Base/exports/$Eid" -Headers $H
+  try { $E = Invoke-RestMethod -TimeoutSec 5 -Uri "$Base/exports/$Eid" -Headers $H } catch { }
+  Start-Sleep -Seconds 2
 } until ($E.status -in @("ready","failed") -or (Get-Date) -gt $deadline)
 "export status=$($E.status) has_file=$($E.has_file) items=$($E.item_count)"
 if ($E.status -ne "ready") { throw "EXPORT $($E.status): $($E.error_message)" }
@@ -373,16 +375,18 @@ else rm -f "$EV/export.zip.part"; fail "download refused or ZIP corrupt — see 
 
 ```powershell
 $Zip = "$Ev/export.zip"
-Invoke-WebRequest -Uri "$Base/exports/$Eid/download" -Headers $H -OutFile $Zip
+Remove-Item "$Zip.part","$Ev\export-archive.txt" -Force -ErrorAction SilentlyContinue   # a retry must never list an older ZIP
+Invoke-WebRequest -TimeoutSec 60 -Uri "$Base/exports/$Eid/download" -Headers $H -OutFile "$Zip.part"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$arc   = [IO.Compression.ZipFile]::OpenRead($Zip)
+$arc   = [IO.Compression.ZipFile]::OpenRead("$Zip.part")     # validates the NEW download, not the old zip
 $names = @($arc.Entries | ForEach-Object { $_.FullName })
 $arc.Dispose()
-$names | Set-Content -Encoding utf8 "$Ev\export-archive.txt"
+Move-Item "$Zip.part" $Zip -Force
+$names | Out-Utf8 "$Ev\export-archive.txt"
 "manifest=$(($names -contains 'manifest.json')) labels=$(($names -contains 'labels.csv')) clips=$(@($names -match '^clips/').Count)"
 ```
 **Expect** `manifest=True`, `labels=True`, `clips>=1`; `export-archive.txt` lists `manifest.json`, `labels.csv`, `clips/…`.
-**Errors** `Unable to find type [IO.Compression.ZipFile]` → the `Add-Type` line above was skipped, run it first. 0-byte or missing zip, or `download refused or ZIP corrupt` → the download was refused (check for `409`) or cut short, re-run 4.8. On bash the old `export-archive.txt` is deleted first, so a failed retry leaves no stale listing.
+**Errors** `Unable to find type [IO.Compression.ZipFile]` → the `Add-Type` line above was skipped, run it first. 0-byte or missing zip, or `download refused or ZIP corrupt` → the download was refused (check for `409`) or cut short, re-run 4.8. Both platforms delete the old `export-archive.txt` first and read the new `.part` file, so a failed retry leaves no stale listing and `export.zip` keeps its previous contents.
 
 Then type `$EV/smoke-results.txt` (`$Ev\smoke-results.txt`), one line per step, pass **or** fail,
 under a header `# P0 smoke | <timestamp> | HEAD <short sha> | <os>` — e.g.
@@ -399,8 +403,9 @@ cd "$DST"
 
 ```powershell
 Set-Location "$Dst"
-& $Py -m pytest -q backend 2>&1 | ForEach-Object { "$_" } | Out-File -Encoding utf8 "$Ev\pytest.txt"
-& $Py -m ruff check --no-cache backend\app backend\tests 2>&1 | ForEach-Object { "$_" } | Out-File -Encoding utf8 "$Ev\ruff.txt"
+& $Py -m pytest -q backend 2>&1 | ForEach-Object { "$_" } | Out-Utf8 "$Ev\pytest.txt"
+if ($LASTEXITCODE -ne 0) { throw "pytest failed — keep pytest.txt as is" }
+& $Py -m ruff check --no-cache backend\app backend\tests 2>&1 | ForEach-Object { "$_" } | Out-Utf8 "$Ev\ruff.txt"
 if ($LASTEXITCODE -ne 0) { throw "ruff is not clean — read $Ev\ruff.txt" }
 ```
 **Expect** pytest exits `0` with **`0 failed`**; ruff prints `All checks passed!`.

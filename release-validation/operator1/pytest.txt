@@ -1,8 +1,0 @@
-﻿........................................................................ [ 25%]
-.......................................ssss............................. [ 50%]
-........................................................................ [ 75%]
-......................................................................   [100%]
-=========================== short test summary info ===========================
-SKIPPED [1] tests\test_prompt_refinement.py:128: live Gemini refinement needs GEMINI_API_KEY in .env or the environment
-SKIPPED [3] tests\test_prompt_refinement.py:142: live Gemini refinement needs GEMINI_API_KEY in .env or the environment
-282 passed, 4 skipped in 62.37s (0:01:02)
