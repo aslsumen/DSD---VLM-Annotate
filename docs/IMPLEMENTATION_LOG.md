@@ -1523,3 +1523,21 @@ an offline machine can still finish setup; the alternative (hard fail) would bre
 silent hang into an error message, they do not prove which of the four candidates it was. If it recurs, the pip
 output will now say which phase failed. No automated test covers either setup script.
 
+
+## 2026-12-11 — Session refresh rotation + password reset API (PR #95)
+
+**Change:** `POST /api/v1/auth/refresh` (rotation, 24 h Beta grace) and
+`POST /api/v1/auth/password-reset/request` + `/confirm` (hashed single-use tokens; confirm burns all open
+links and revokes all sessions; password policy shared with bootstrap/invitation and checked before the token
+is claimed). Alembic history linearized: single head `f2a7b3c9d1e4`, `downgrade -1` restored.
+
+**Verification:** 34 tests in the auth suites green locally; Ruff clean; CodeQL green. Concurrency claims
+tested through the routes with a `_consume_after_select` race helper (row consumed between SELECT and UPDATE:
+refresh → 401, confirm → 400, two-link race → 400).
+
+**Decisions / trade-offs:** 24 h grace kept for Beta (Judith, 2026-12-10); the 2 h inactivity rule goes to the
+customer on Dec 18. Dev token delivery via `VLM_AUTH_DEV_LOG_RESET_TOKENS` (off by default, logged at WARNING
+so it survives uvicorn's default log config); no mail transport, links handed over manually.
+
+**Open items / blockers:** rate limit on the reset-request route, expired-token pruning, successor revocation
+on rotated-token reuse (follow-up issue), reset/refresh UI (Emma, from the updated contract).
