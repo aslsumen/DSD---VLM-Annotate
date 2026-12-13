@@ -10,6 +10,13 @@
 /** Recent rotations, as fingerprints only: never a token. */
 export const ROTATION_KEY = "vlm-annotate.session-rotations";
 const LOCK_NAME = "vlm-annotate.session-refresh";
+/** Held (shared) by every video upload: the server checks an upload's token only after its body. */
+const UPLOAD_LOCK = "vlm-annotate.upload";
+/** Fallback when Web Locks are missing (plain HTTP is not a secure context). */
+export const LEASE_KEY = "vlm-annotate.session-refresh-lease";
+/** Longer than a refresh request's 10 s timeout. */
+const LEASE_MS = 15_000;
+const LEASE_POLL_MS = 100;
 const ROTATION_HISTORY = 5;
 
 /** Refresh this long before the session expires... */
@@ -75,10 +82,85 @@ export function isRotationOf(from: string, to: string): boolean {
   return false;
 }
 
+function webLocks(): LockManager | undefined {
+  return typeof navigator === "undefined" ? undefined : navigator.locks;
+}
+
 /** Runs `task` while no other tab of this browser refreshes. */
 export function withRefreshLock<T>(task: () => Promise<T>): Promise<T> {
-  const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
-  return locks ? locks.request(LOCK_NAME, task) as Promise<T> : task();
+  const locks = webLocks();
+  return locks ? locks.request(LOCK_NAME, task) as Promise<T> : withStorageLease(task);
+}
+
+interface Lease { owner: string; until: number }
+
+function readLease(): Lease | null {
+  try {
+    const value: unknown = JSON.parse(storage()?.getItem(LEASE_KEY) ?? "null");
+    if (typeof value !== "object" || value === null) return null;
+    const { owner, until } = value as Partial<Lease>;
+    return typeof owner === "string" && typeof until === "number" ? { owner, until } : null;
+  } catch {
+    return null;
+  }
+}
+
+const pause = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
+
+/**
+ * Best-effort mutual exclusion through localStorage, for browsers without Web Locks.
+ * Not atomic: two tabs may still both win in the same few milliseconds, and a stuck
+ * holder is waited for at most LEASE_MS. Each task re-checks the stored token first.
+ */
+async function withStorageLease<T>(task: () => Promise<T>): Promise<T> {
+  const owner = Array.from(crypto.getRandomValues(new Uint32Array(2)), (part) => part.toString(36)).join("");
+  const deadline = Date.now() + LEASE_MS;
+  for (;;) {
+    const lease = readLease();
+    if (!lease || lease.until <= Date.now() || lease.owner === owner || Date.now() >= deadline) {
+      try {
+        storage()?.setItem(LEASE_KEY, JSON.stringify({ owner, until: Date.now() + LEASE_MS }));
+      } catch {
+        break;
+      }
+      // Another tab may have written at the same moment: the last write wins, the other waits.
+      await pause(LEASE_POLL_MS / 4);
+      if (readLease()?.owner === owner || Date.now() >= deadline) break;
+    }
+    await pause(LEASE_POLL_MS);
+  }
+  try {
+    return await task();
+  } finally {
+    try {
+      if (readLease()?.owner === owner) storage()?.removeItem(LEASE_KEY);
+    } catch {
+      // The lease expires on its own.
+    }
+  }
+}
+
+let localUploads = 0;
+
+/** Runs a video upload under the shared upload lock, so no tab refreshes the session proactively meanwhile. */
+export function whileUploading<T>(task: () => Promise<T>): Promise<T> {
+  localUploads += 1;
+  const locks = webLocks();
+  const run = locks ? locks.request(UPLOAD_LOCK, { mode: "shared" }, task) as Promise<T> : task();
+  return run.finally(() => { localUploads -= 1; });
+}
+
+/** Whether a video upload is in flight in this tab or, with Web Locks, in any tab of this browser. */
+export async function uploadInProgress(): Promise<boolean> {
+  if (localUploads > 0) return true;
+  const locks = webLocks();
+  if (!locks) return false;
+  try {
+    const state = await locks.query();
+    return [...(state.held ?? []), ...(state.pending ?? [])].some((lock) => lock.name === UPLOAD_LOCK);
+  } catch {
+    return false;
+  }
 }
 
 /** Whether an active user's session is close enough to expiry to refresh it now. */

@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { api, setWorkspaceSession, storeToken } from "./api";
+import { api, getStoredExpiry, sessionExpiry, setWorkspaceSession, storeToken } from "./api";
 import {
-  ACTIVITY_WINDOW_MS, isRotationOf, recordRotation, REFRESH_LEAD_MS, refreshDue, ROTATION_KEY,
-  tokenFingerprint, withRefreshLock,
+  ACTIVITY_WINDOW_MS, isRotationOf, LEASE_KEY, recordRotation, REFRESH_LEAD_MS, refreshDue, ROTATION_KEY,
+  tokenFingerprint, uploadInProgress, whileUploading, withRefreshLock,
 } from "./sessionRefresh";
 
 const storage = new Map<string, string>();
@@ -88,6 +88,115 @@ describe("refresh lock", () => {
   it("still runs without the Web Locks API", async () => {
     vi.stubGlobal("navigator", {});
     await expect(withRefreshLock(async () => "done")).resolves.toBe("done");
+    expect(storage.has(LEASE_KEY)).toBe(false);
+  });
+
+  it("serialises tasks through a storage lease without the Web Locks API", async () => {
+    vi.stubGlobal("navigator", {});
+    const order: string[] = [];
+    let release!: () => void;
+    const first = withRefreshLock(async () => {
+      order.push("first start");
+      expect(storage.has(LEASE_KEY)).toBe(true);
+      await new Promise<void>((resolve) => { release = resolve; });
+      order.push("first end");
+      return 1;
+    });
+    await vi.waitFor(() => expect(order).toEqual(["first start"]));
+    const second = withRefreshLock(async () => { order.push("second"); return 2; });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(order).toEqual(["first start"]);
+    release();
+    await expect(Promise.all([first, second])).resolves.toEqual([1, 2]);
+    expect(order).toEqual(["first start", "first end", "second"]);
+    expect(storage.has(LEASE_KEY)).toBe(false);
+  });
+
+  it("waits for a stuck lease at most its lifetime, and ignores an expired one", async () => {
+    vi.stubGlobal("navigator", {});
+    vi.useFakeTimers();
+    try {
+      storage.set(LEASE_KEY, JSON.stringify({ owner: "other-tab", until: Date.now() + 15_000 }));
+      let ran = false;
+      const waiting = withRefreshLock(async () => { ran = true; });
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(ran).toBe(false);
+      await vi.advanceTimersByTimeAsync(1_500);
+      await waiting;
+      expect(ran).toBe(true);
+      storage.set(LEASE_KEY, JSON.stringify({ owner: "other-tab", until: Date.now() - 1 }));
+      const expired = withRefreshLock(async () => "free");
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(expired).resolves.toBe("free");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("uploads in flight", () => {
+  it("are seen in this tab while they run", async () => {
+    vi.stubGlobal("navigator", {});
+    let finish!: () => void;
+    const upload = whileUploading(() => new Promise<void>((resolve) => { finish = resolve; }));
+    await expect(uploadInProgress()).resolves.toBe(true);
+    finish();
+    await upload;
+    await expect(uploadInProgress()).resolves.toBe(false);
+  });
+
+  it("are seen in other tabs through the shared upload lock", async () => {
+    const query = vi.fn(async () => ({ held: [{ name: "vlm-annotate.upload", mode: "shared" }], pending: [] }));
+    vi.stubGlobal("navigator", { locks: { query } });
+    await expect(uploadInProgress()).resolves.toBe(true);
+    query.mockResolvedValueOnce({ held: [{ name: "vlm-annotate.session-refresh", mode: "exclusive" }], pending: [] });
+    await expect(uploadInProgress()).resolves.toBe(false);
+  });
+
+  it("release the upload lock even when the upload fails", async () => {
+    const request = vi.fn((_name: string, options: { mode: string }, task: () => Promise<unknown>) => {
+      expect(options.mode).toBe("shared");
+      return task();
+    });
+    vi.stubGlobal("navigator", { locks: { request, query: async () => ({ held: [], pending: [] }) } });
+    await expect(whileUploading(async () => { throw new Error("network"); })).rejects.toThrow("network");
+    await expect(uploadInProgress()).resolves.toBe(false);
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("session expiry on the local clock", () => {
+  const user = {
+    id: 1, email: "person@example.test", full_name: "Test Person", role: "annotator",
+    created_at: "2026-11-23T12:00:00Z", is_active: true,
+  };
+  const session = (date: string | null) => {
+    const headers = new Headers({ "Content-Type": "application/json" });
+    if (date) headers.set("Date", date);
+    return new Response(JSON.stringify({
+      access_token: "fresh", token_type: "bearer", expires_at: "2026-12-12T12:00:00Z", user,
+    }), { status: 200, headers });
+  };
+
+  it("shifts the server's expiry by the clock difference seen in the Date header", async () => {
+    // The server says it is 00:00; this browser's clock is 3 h ahead.
+    vi.useFakeTimers({ now: Date.parse("2026-12-12T03:00:00Z"), toFake: ["Date"] });
+    try {
+      fetchMock.mockResolvedValueOnce(session("Sat, 12 Dec 2026 00:00:00 GMT"));
+      const response = await api.refresh("old");
+      expect(response.expires_at).toBe("2026-12-12T12:00:00Z");
+      expect(sessionExpiry(response)).toBe("2026-12-12T15:00:00.000Z");
+      storeToken(response.access_token, sessionExpiry(response));
+      expect(getStoredExpiry()).toBe(Date.parse("2026-12-12T15:00:00Z"));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the server's expiry without a readable Date header", async () => {
+    fetchMock.mockResolvedValueOnce(session(null));
+    const response = await api.refresh("old");
+    expect(sessionExpiry(response)).toBe("2026-12-12T12:00:00Z");
   });
 });
 

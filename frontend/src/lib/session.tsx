@@ -3,13 +3,13 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 
 import type { LoginResponse, User, UserRole } from "../types";
 import {
-  adoptTokenRotation, api, beginTokenRotation, getStoredExpiry, getStoredToken, setWorkspaceSession, storeToken,
-  TOKEN_STORAGE_KEY, toApiError, watchSessionUnauthorized, type ApiError,
+  adoptTokenRotation, api, beginTokenRotation, getStoredExpiry, getStoredToken, sessionExpiry, setWorkspaceSession,
+  storeToken, TOKEN_STORAGE_KEY, toApiError, watchSessionUnauthorized, type ApiError,
 } from "./api";
 import { canManage } from "./search";
 import { resetWorkspaceRoute } from "./router";
 import { endSession, monitorSession, resolveSession, SESSION_ENDED, type SessionSnapshot } from "./sessionLifecycle";
-import { isRotationOf, recordRotation, refreshDue, withRefreshLock } from "./sessionRefresh";
+import { isRotationOf, recordRotation, refreshDue, uploadInProgress, withRefreshLock } from "./sessionRefresh";
 
 export interface ReviewDraft {
   startText: string;
@@ -17,8 +17,11 @@ export interface ReviewDraft {
   note: string;
 }
 
-/** rotated: a new token is in use · ended: the server refused (sign in again) · unavailable: not attempted or not confirmed. */
-export type RefreshOutcome = "rotated" | "ended" | "unavailable";
+/**
+ * rotated: a new token is in use · ended: the server refused it (sign in again) ·
+ * failed: tried, but no answer could be read (network, timeout, 5xx) · unavailable: not attempted.
+ */
+export type RefreshOutcome = "rotated" | "ended" | "failed" | "unavailable";
 
 export interface SessionState {
   mode: SessionSnapshot["mode"];
@@ -33,8 +36,13 @@ export interface SessionState {
   error: ApiError | null;
   notice: string;
   retrySession: () => void;
-  /** Rotates the session token in place; the workspace and its requests stay open. */
-  refreshSession: () => Promise<RefreshOutcome>;
+  /**
+   * Rotates the session token in place; the workspace and its requests stay open.
+   * `proactive` refreshes give way to video uploads in flight.
+   */
+  refreshSession: (options?: { proactive?: boolean }) => Promise<RefreshOutcome>;
+  /** Asks the server whether this tab's session is still valid, and recovers or signs out if not. */
+  checkSession: () => void;
   workspaceKey: number;
   reviewDrafts: Map<string, ReviewDraft>;
 }
@@ -148,20 +156,29 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (token && result.mode === "signed-out") {
         // The stored session may have expired while no tab was open: try the server's grace period.
         // Under the lock, so tabs opening together do not revoke each other's refresh.
+        const attempt: { failure: ApiError | null } = { failure: null };
         const renewed = await withRefreshLock(async () => {
           if (signal.aborted || getStoredToken() !== token) return null;
-          const response = await api.refresh(token, signal).catch(() => null);
+          const response = await api.refresh(token, signal).catch((failure: unknown) => {
+            attempt.failure = toApiError(failure);
+            return null;
+          });
           if (!response) return null;
           if (signal.aborted || getStoredToken() !== token) {
             void api.logout(response.access_token).catch(() => undefined);
             return null;
           }
           recordRotation(token, response.access_token);
-          storeToken(response.access_token, response.expires_at);
+          storeToken(response.access_token, sessionExpiry(response));
           return response;
         }).catch(() => null);
         // Another tab changed the session meanwhile: its storage event takes over.
         if (signal.aborted || (getStoredToken() !== token && !renewed)) return;
+        if (!renewed && attempt.failure && attempt.failure.status !== 401) {
+          // The server may still accept this session: keep it and offer a retry.
+          show({ mode: "unavailable", error: attempt.failure });
+          return;
+        }
         if (renewed) {
           knownToken.current = renewed.access_token;
           show({ mode: "signed-in", user: renewed.user, token: renewed.access_token });
@@ -223,7 +240,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const response = await request(signal);
     signal.throwIfAborted();
     if (getStoredToken() !== token) throw new DOMException("Session changed", "AbortError");
-    storeToken(response.access_token, response.expires_at);
+    storeToken(response.access_token, sessionExpiry(response));
     const next = begin();
     knownToken.current = response.access_token;
     show({ mode: "signed-in", user: response.user, token: response.access_token });
@@ -231,7 +248,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [begin, show, snapshot.mode, watch]);
 
   const refreshing = useRef<Promise<RefreshOutcome> | null>(null);
-  const refreshSession = useCallback((): Promise<RefreshOutcome> => {
+  const refreshFailure = useRef<ApiError | null>(null);
+  const refreshSession = useCallback((options?: { proactive?: boolean }): Promise<RefreshOutcome> => {
     if (refreshing.current) return refreshing.current;
     const from = workspace.current?.token;
     const user = workspace.current?.user;
@@ -241,12 +259,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       try {
         return await withRefreshLock(async (): Promise<RefreshOutcome> => {
           const stored = getStoredToken();
-          if (stored !== from || workspace.current?.token !== from) {
-            // Another tab refreshed while this one waited for the lock: follow it.
-            const held = workspace.current?.token ?? "";
-            return stored && (held === stored || isRotationOf(held, stored)) && adopt(held, stored)
-              ? "rotated" : "unavailable";
-          }
+          if (stored !== from || workspace.current?.token !== from) return follow();
+          // An upload sends its token only after its whole body: rotating now would refuse it.
+          // The proactive check runs again every minute.
+          if (options?.proactive && await uploadInProgress()) return "unavailable";
           const response = await api.refresh(from, logoutLifetime.current?.signal);
           const to = response.access_token;
           if (getStoredToken() !== from || workspace.current?.token !== from) {
@@ -257,7 +273,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           const samePrincipal = response.user.id === user.id && response.user.role === user.role;
           // Other tabs adopt a recorded rotation; a changed account makes them reload it instead.
           if (samePrincipal) recordRotation(from, to);
-          storeToken(to, response.expires_at);
+          storeToken(to, sessionExpiry(response));
           knownToken.current = to;
           if (samePrincipal) {
             // Same principal: keep the workspace, its requests and its page state.
@@ -273,12 +289,26 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           return "rotated";
         });
       } catch (failure) {
-        return toApiError(failure).status === 401 ? "ended" : "unavailable";
+        if (logoutLifetime.current?.signal.aborted) return "unavailable";
+        const error = toApiError(failure);
+        if (error.status !== 401) {
+          refreshFailure.current = error;
+          return "failed";
+        }
+        // Without Web Locks another tab may have rotated this token a moment ago: follow it.
+        return getStoredToken() !== from && follow() === "rotated" ? "rotated" : "ended";
       } finally {
         settle(null);
         refreshing.current = null;
       }
     })();
+    /** Another tab refreshed this session: adopt its token, never another account's. */
+    function follow(): RefreshOutcome {
+      const stored = getStoredToken();
+      const held = workspace.current?.token ?? "";
+      return stored && (held === stored || isRotationOf(held, stored)) && adopt(held, stored)
+        ? "rotated" : "unavailable";
+    }
     refreshing.current = attempt;
     return attempt;
   }, [adopt, begin, show, watch]);
@@ -292,10 +322,26 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const recover = useCallback((token: string) => {
     void refreshSession().then((outcome) => {
-      if (outcome !== "rotated") endExpired(token);
+      if (outcome === "rotated") return;
+      const error = refreshFailure.current;
+      if (outcome === "failed" && error && workspace.current?.token === token && getStoredToken() === token) {
+        // Not refused, just not confirmed: keep the token and offer a retry (the grace period still applies).
+        begin();
+        show({ mode: "unavailable", error });
+        return;
+      }
+      endExpired(token);
     });
-  }, [endExpired, refreshSession]);
+  }, [begin, endExpired, refreshSession, show]);
   useEffect(() => { recoverRef.current = recover; }, [recover]);
+
+  const checkSession = useCallback(() => {
+    const token = workspace.current?.token;
+    if (!token) return;
+    void api.me(token).then(() => undefined, (failure: unknown) => {
+      if (toApiError(failure).status === 401) recoverRef.current(token);
+    });
+  }, []);
 
   // Proactive refresh shortly before expiry, only for a user active recently: an idle
   // session still expires (and the 24 h grace period still lets a returning user in).
@@ -307,7 +353,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const check = () => {
       const token = workspace.current?.token;
       if (!token || !refreshDue(Date.now(), getStoredExpiry(), lastActivity)) return;
-      void refreshSession().then((outcome) => {
+      void refreshSession({ proactive: true }).then((outcome) => {
         if (outcome === "ended") endExpired(token);
       });
     };
@@ -323,11 +369,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const timer = window.setInterval(check, 60_000);
     window.addEventListener("pointerdown", active, { capture: true, passive: true });
     window.addEventListener("keydown", active, { capture: true, passive: true });
+    window.addEventListener("wheel", active, { capture: true, passive: true });
     document.addEventListener("visibilitychange", visible);
     return () => {
       window.clearInterval(timer);
       window.removeEventListener("pointerdown", active, { capture: true });
       window.removeEventListener("keydown", active, { capture: true });
+      window.removeEventListener("wheel", active, { capture: true });
       document.removeEventListener("visibilitychange", visible);
     };
   }, [signedIn, endExpired, refreshSession]);
@@ -377,12 +425,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       hasRetainedToken: Boolean(knownToken.current),
       canManage: role !== null && canManage(role),
       reviewerName: user ? user.full_name || user.email : "anonymous",
-      signIn, acceptInvitation, signOut, retrySession, refreshSession, workspaceKey,
+      signIn, acceptInvitation, signOut, retrySession, refreshSession, checkSession, workspaceKey,
       reviewDrafts: reviewDrafts.current,
       error: snapshot.mode === "unavailable" ? snapshot.error : null,
       notice: snapshot.mode === "signed-out" ? snapshot.notice ?? "" : "",
     };
-  }, [snapshot, signIn, acceptInvitation, signOut, retrySession, refreshSession, workspaceKey]);
+  }, [snapshot, signIn, acceptInvitation, signOut, retrySession, refreshSession, checkSession, workspaceKey]);
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }

@@ -158,6 +158,8 @@ export function SessionUnavailablePage() {
 /** Mirrors the server's password policy (backend `_enforce_password_policy`). */
 const PASSWORD_MIN_LENGTH = 8;
 const PASSWORD_MAX_LENGTH = 200;
+/** Mirrors backend `PASSWORD_RESET_TOKEN_LIFETIME`. */
+const RESET_LINK_MINUTES = 30;
 
 /** Checks a new password and its confirmation; returns the message to show, or "". */
 function newPasswordProblem(password: string, confirm: string): string {
@@ -212,10 +214,14 @@ export function ForgotPasswordPage() {
       <AuthLayout>
         <div className="stack">
           <Icon name="info" size={28} className="accent" />
-          <h2>Check your email</h2>
+          <h2>Reset link requested</h2>
           <p className="muted" role="status">
-            If <strong>{sentTo}</strong> belongs to an account, a link to choose a new password is on its way.
-            The link can be used once and expires after 30 minutes.
+            If <strong>{sentTo}</strong> belongs to an account, a link to choose a new password was created.
+            It can be used once and expires after {RESET_LINK_MINUTES} minutes.
+          </p>
+          <p className="muted">
+            Email delivery is not available on every installation. If no link reaches you, ask your
+            administrator for one.
           </p>
           <button
             type="button"
@@ -237,7 +243,7 @@ export function ForgotPasswordPage() {
       <form className="stack" onSubmit={(event) => void submit(event)}>
         <h2>Reset your password</h2>
         <p className="muted">
-          Enter the email you sign in with. We will send you a link to choose a new password.
+          Enter the email you sign in with to request a link for choosing a new password.
         </p>
         <div className="field">
           <label htmlFor="forgot-email">Email</label>
@@ -254,7 +260,7 @@ export function ForgotPasswordPage() {
         </div>
         <FieldError message={error} />
         <button type="submit" className="btn btn-primary btn-lg btn-block" disabled={busy}>
-          {busy ? "Sending…" : "Send reset link"}
+          {busy ? "Requesting…" : "Request reset link"}
         </button>
         <a className="btn btn-ghost align-start" href="#/signin">
           Back to sign in
@@ -269,6 +275,7 @@ export function ForgotPasswordPage() {
  * included when it belongs to the same person: the session layer then asks to sign in again.
  */
 export function ResetPasswordPage({ token }: { token: string }) {
+  const session = useSession();
   const request = useAccountRequest();
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -291,6 +298,8 @@ export function ResetPasswordPage({ token }: { token: string }) {
       setPassword("");
       setConfirm("");
       setState("done");
+      // If the reset account is this tab's, its session was just revoked: sign out now, not at the next check.
+      session.checkSession();
     } catch (failure) {
       if (controller.signal.aborted) return;
       const apiError = toApiError(failure);
@@ -327,7 +336,7 @@ export function ResetPasswordPage({ token }: { token: string }) {
           <Icon name="clock" size={28} className="accent" />
           <h2>This reset link is not valid</h2>
           <p className="muted">
-            Reset links work once and expire after 30 minutes. Changing the password also cancels
+            Reset links work once and expire after {RESET_LINK_MINUTES} minutes. Changing the password also cancels
             every other link sent for the account. Ask for a new link to continue.
           </p>
           <a className="btn btn-primary align-start" href="#/forgot-password">

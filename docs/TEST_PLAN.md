@@ -224,3 +224,22 @@ On deddff6 both engines recovered a draft after 503 and discarded it after
 cross-tab logout or account replacement. Two preloaded editors both received
 200 for a save; SQLite retained the second note while the first tab showed
 its own note. Firefox was unavailable. Selected [browser output](evidence/pr56-integration-browser.txt).
+
+### 2026-12-12 — Web app session refresh and password reset (`feat/frontend-auth-refresh-reset`)
+
+Branch on `ee3e9a2` (PR #95 merged): frontend only, no backend change. macOS 27.2 arm64, isolated SQLite and
+storage, mock detector, auth required. Reset tokens are inserted in the QA database the way the server stores them
+(SHA-256 hash), since nothing delivers them yet (#99).
+
+| Check | Observed result |
+|---|---|
+| npm test / npm run build | 252/252 Vitest (rotation, cross-tab records, storage lease, upload lock, local-clock expiry), TypeScript and production Vite build passed. |
+| `node frontend/qa/integration.cjs` (standard) | Chromium 151: 31/31. WebKit 26.5: 31/31 on two runs. One earlier WebKit run timed out in `annotatorAccess` (no refresh or reset involved); WebKit runs on the base before this work also failed intermittently, in `tabDrafts` and `checkTimestamp`. |
+| `--session-refresh` (11 scenarios) | Refused request refreshed in place; heartbeat refresh; reload within the grace period; revoked session signs out; two tabs share one refresh, with and without Web Locks; unanswered refresh (503) keeps the session and **Try again** recovers, during use and on opening; active user refreshed before expiry; idle tab not refreshed; proactive refresh waits for an upload whose body is still in flight. |
+| `--password-reset` (3 scenarios) | Request answer identical for a known and an unknown address, one reset row only for the known one; client checks block a short or mismatched password before any request; the link sets the password once, revokes every session and signs the same-account tab out; another account's tab stays signed in; an expired link is refused. |
+| `node frontend/qa/session-recovery.mjs` | 4/4 on Chromium and WebKit. |
+| Mutation checks (Chromium, build-guarded) | Each listed fault made at least one scenario fail: no refresh lock, no storage-event adoption, no proactive refresh, refresh while idle, refresh during an upload, sign-out on an unanswered refresh (in use and on opening), no session check after a reset, reset page hidden when signed in, non-neutral request answer, used link not recognised, no client password checks. The storage lease and the post-401 rotation check only fail the suite when both are removed: each covers the race the browser test can produce; the lease alone is covered by unit tests. |
+
+Not exercised: a lost answer to a successful refresh (the user is signed out; needs a server reuse window, #99),
+two tabs refreshing in the same few milliseconds without Web Locks, and a client clock skew in a browser (unit
+tests only).

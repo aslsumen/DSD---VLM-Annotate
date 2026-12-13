@@ -28,7 +28,7 @@ import type {
   Video,
 } from "../types";
 import type { ApiErrorBody } from "../types";
-import { isRotationOf } from "./sessionRefresh";
+import { isRotationOf, whileUploading } from "./sessionRefresh";
 
 export const API_BASE = "/api/v1";
 // Holds the session token returned by POST /auth/login (or a deployment-wide
@@ -130,6 +130,8 @@ interface RequestOptions {
   expectedStatus?: number;
   /** Set on the single retry after a token rotation. */
   rotated?: boolean;
+  /** Sees the raw response (headers) before its body is read. */
+  onResponse?: (response: Response) => void;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -173,6 +175,7 @@ function assertWorkspaceToken(token: string): void {
 // A refresh revokes the old token at once, so requests still carrying it get a
 // 401. Rotation is not a change of principal: the workspace keeps its requests,
 // and a request rejected with a rotated token is sent again with its successor.
+// Never pruned: about one entry per 12 h session per tab, cleared on reload.
 const successors = new Map<string, string>();
 let rotation: { from: string; settled: Promise<void> } | null = null;
 
@@ -273,6 +276,35 @@ function isUser(value: unknown): value is User {
   return isRecord(value) && Number.isInteger(value.id) && typeof value.email === "string"
     && typeof value.full_name === "string" && value.is_active === true && typeof value.created_at === "string"
     && (value.role === "administrator" || value.role === "dataset_admin" || value.role === "annotator");
+}
+
+// Session expiries on this browser's clock: the server's `expires_at` shifted by the
+// difference between the response's `Date` header and the local time it arrived.
+const localExpiries = new WeakMap<LoginResponse, string>();
+
+/**
+ * When the session in `response` expires, on the local clock, so a skewed clock
+ * neither refreshes every minute nor too late. Falls back to the server value.
+ */
+export function sessionExpiry(response: LoginResponse): string {
+  return localExpiries.get(response) ?? response.expires_at;
+}
+
+async function sessionRequest(path: string, options: RequestOptions): Promise<LoginResponse> {
+  let serverDate = Number.NaN;
+  let arrived = 0;
+  const response = sessionResponse(await request<unknown>(path, {
+    ...options,
+    onResponse: (raw) => {
+      arrived = Date.now();
+      serverDate = Date.parse(raw.headers.get("Date") ?? "");
+    },
+  }));
+  if (Number.isFinite(serverDate)) {
+    const local = Date.parse(response.expires_at) - serverDate + arrived;
+    if (Number.isFinite(local)) localExpiries.set(response, new Date(local).toISOString());
+  }
+  return response;
 }
 
 function sessionResponse(value: unknown): LoginResponse {
@@ -397,6 +429,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     throw networkError();
   }
   checkAborted();
+  options.onResponse?.(response);
   if (options.token !== undefined && response.redirected) throw invalidSessionResponse();
   if (options.token === undefined && response.status === 401 && token) {
     // The server authenticates before any side effect, so a rejected write is safe to send again.
@@ -568,7 +601,7 @@ export const api = {
     datasetId: number,
     file: File,
     onProgress?: (fraction: number) => void,
-  ): Promise<Video> => uploadWithProgress(datasetId, file, onProgress),
+  ): Promise<Video> => whileUploading(() => uploadWithProgress(datasetId, file, onProgress)),
 
   getJob: (id: number, signal?: AbortSignal) => request<Job>(`/jobs/${id}`, { signal }),
 
@@ -594,9 +627,9 @@ export const api = {
 
   // Accounts (USR-1, USR-5, NFR-12)
   login: async (email: string, password: string, signal?: AbortSignal): Promise<LoginResponse> =>
-    sessionResponse(await request<unknown>("/auth/login", {
+    sessionRequest("/auth/login", {
       method: "POST", body: { email, password }, token: "", signal, expectedStatus: 200,
-    })),
+    }),
 
   logout: (token: string, signal?: AbortSignal): Promise<void> =>
     request<void>("/auth/logout", { method: "POST", token, signal, expectedStatus: 204 }),
@@ -606,9 +639,9 @@ export const api = {
    * session for the same user. Works shortly after expiry (server grace period).
    */
   refresh: async (token: string, signal?: AbortSignal): Promise<LoginResponse> =>
-    sessionResponse(await request<unknown>("/auth/refresh", {
+    sessionRequest("/auth/refresh", {
       method: "POST", token, signal, expectedStatus: 200,
-    })),
+    }),
 
   /** Always 202, whether or not the email is registered (no account enumeration). */
   requestPasswordReset: async (email: string, signal?: AbortSignal): Promise<void> => {
@@ -631,11 +664,11 @@ export const api = {
   },
 
   acceptInvitation: async (token: string, fullName: string, password: string, signal?: AbortSignal): Promise<LoginResponse> =>
-    sessionResponse(await request<unknown>("/auth/accept-invitation", {
+    sessionRequest("/auth/accept-invitation", {
       method: "POST",
       body: { token, full_name: fullName, password },
       token: "", signal, expectedStatus: 201,
-    })),
+    }),
 
   createInvitation: (email: string, role: UserRole): Promise<InvitationCreated> =>
     request<InvitationCreated>("/auth/invitations", { method: "POST", body: { email, role } }),

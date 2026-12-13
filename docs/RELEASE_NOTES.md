@@ -1,5 +1,31 @@
 # Release Notes
 
+## Unreleased — session refresh and password reset in the web app
+
+### Added
+
+- **The session renews itself** (NFR-13). A request refused because the session expired renews the session
+  through the server's grace period and is sent again, without reopening the page or losing a draft. An active user
+  (click, key or wheel within 15 minutes) is renewed shortly before the 12 h expiry; an idle tab is left to expire.
+  Tabs of the same browser share one renewal. A renewal waits for video uploads in progress, which the server
+  checks only once their file has arrived. If the server cannot be reached during a renewal, the session is kept and
+  **Authentication unavailable** offers **Try again** instead of signing out.
+- **Forgot password** asks for an email and gives the same answer whether or not it has an account (NFR-14).
+  **`#/reset-password/<token>`** sets a new password from a reset link and signs the account out everywhere; a used or
+  expired link says so and offers to request a new one. Links are not delivered yet (#99): see
+  `VLM_AUTH_DEV_LOG_RESET_TOKENS` in the installation manual.
+
+### Changed
+
+- Invitation acceptance checks the same password rules as reset (8 to 200 characters).
+
+### Known limitations
+
+- If the answer to a successful renewal is lost (timeout), the old token is already revoked and the user must sign
+  in again. A short reuse window for the old token on the server would fix it (#99).
+- Over plain HTTP on another machine, tabs coordinate renewals without Web Locks (best effort; see the installation
+  manual).
+
 ## Unreleased — Beta: member removal, server thumbnails, full candidate paging (2026-12-09)
 
 ### Added
@@ -7,7 +33,7 @@
 - **Password reset and session refresh API** (USR-6, NFR-12/13): `POST /api/v1/auth/refresh` rotates the
   session token (24 h grace after expiry for Beta; the 2 h inactivity rule goes to the customer on Dec 18),
   and `POST /api/v1/auth/password-reset/request` + `/confirm` reset a password with a single-use token that
-  burns all other open reset links and signs out every session. No mail transport yet: an administrator
+  burns all other open reset links and signs out every session. No mail transport yet, so reset is
   dev-only: the token is logged when VLM_AUTH_DEV_LOG_RESET_TOKENS is enabled, until a delivery channel exists (tracked in #99).
 - **Remove** a member from the dataset page, after a confirmation (USR-3, USR-4). Administrators can remove anyone;
   Dataset Administrators can remove Annotators only, never themselves. The person's review decisions are kept.
