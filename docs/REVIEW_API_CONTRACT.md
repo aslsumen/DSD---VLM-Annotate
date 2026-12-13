@@ -3,7 +3,7 @@
 **Status:** D1–D5 and REV-5 formally confirmed by Judith (Product Owner) on 10 Dec 2026; phases 1 and 2 implemented
 **Date:** 2026-12-10 · **Owner:** Lluís (review integrity, #68)
 **Refs:** #68 · REV-3 / REV-5 · reversible review (5 Dec 2026) · `docs/QA_FRONTEND_DATASET_SEARCH_BETA.md`
-**Verified against:** `main` @ `2f5cee5`
+**Implementation baseline:** backend `00fd707`. Section 1 records the earlier behavior on `2f5cee5`.
 
 ## 0. Why this document exists
 
@@ -17,7 +17,7 @@ against the same rules. It describes the implementation and the agreed requireme
 
 ---
 
-## 1. Current behaviour (verified on `2f5cee5`)
+## 1. Historical behaviour (verified on `2f5cee5`)
 
 | Operation | Endpoint | What the server does today |
 |---|---|---|
@@ -184,18 +184,15 @@ unique `annotations.candidate_id` still return `409 REVIEW_CONFLICT` to the lose
 
 | Phase | Client | Server |
 |---|---|---|
-| 1 (now) | unchanged | records identity and ownership; `If-Match` accepted if present |
-| 2 | review UI sends `If-Match` and handles `412`/`409` | `If-Match` still optional; a write without it keeps today's last-write-wins and answers `X-Review-Precondition: optional` |
+| 1 | unchanged | records identity and ownership; `If-Match` accepted if present |
+| 2 | review UI sends `If-None-Match: *` for first saves and `If-Match` for edits and clears. Rejected drafts follow §5.2 | `If-Match` still optional; a write without it keeps today's last-write-wins and answers `X-Review-Precondition: optional` |
 | 3 (after the Beta demo) | — | `If-Match` **required** for updates to an existing decision; missing header → `428 PRECONDITION_REQUIRED` |
 
-Phase 1 is safe on its own and closes attribution and ownership. Phase 3 is what actually removes
-silent overwrites; the UI must ship first so it does not break the current screens.
-
-**Implemented 2026-12-09:** phases 1 and 2. A save (or delete) carrying a matching `ETag` succeeds and
-returns the next one; a stale one is refused with `412 REVIEW_STALE_WRITE` and the winner in
-`details.current`. Without the header the write keeps the old last-write-wins behaviour and the
-response says `X-Review-Precondition: optional`, so phase 3 can flip it to required once the UI sends
-the header.
+The Beta frontend uses exactly one precondition per mutation. A successful PUT returns the new ETag.
+DELETE returns 204 without a replacement token. After clearing, the next save uses the wildcard.
+A conflict triggers a detail GET. Reapplying a draft to the refreshed version and submitting it
+require separate user actions. Legacy headerless clients retain upsert behavior during Beta.
+Mandatory update preconditions remain a post-Beta change.
 
 ---
 
@@ -306,6 +303,6 @@ these cases and the ownership, legacy, malformed-header and CORS checks.
 
 1. Record the PO decisions. Completed on 10 Dec 2026 (§9).
 2. Backend: identity, `reviewer_user_id`, migration, annotator ownership, `403`/`409`. Phase 1.
-3. Gioele: review UI sends `If-Match`, handles `412`/`409`, keeps the local draft on a rejected save.
+3. Frontend implements conditional creation, editing and clearing with draft recovery (§5).
 4. Backend: `412` compare-and-swap, `ETag`, phase 3 (require the header).
 5. Tests 1–9 in the Beta evidence; QA re-runs REV-3/5 from FAIL to PASS.

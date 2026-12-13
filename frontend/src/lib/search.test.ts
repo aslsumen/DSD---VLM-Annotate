@@ -8,7 +8,7 @@ import {
   summarizeSearch,
   candidateCount,
   partialLoadMessage,
-  videoReviewers,
+  canReview,
 } from "./search";
 
 function job(overrides: Partial<Job>): Job {
@@ -41,6 +41,7 @@ function annotation(overrides: Partial<Annotation>): Annotation {
     corrected_start_seconds: null,
     corrected_end_seconds: null,
     note: "",
+    reviewer_user_id: 1,
     reviewer: "ana@example.com",
     created_at: "2026-11-19T10:00:00Z",
     updated_at: "2026-11-19T10:00:00Z",
@@ -139,36 +140,17 @@ describe("review helpers", () => {
     ).toEqual({ start: 11, end: 14 });
   });
 
-  it("finds the first reviewer of a video (REV-5)", () => {
-    const list = [
-      candidate({ id: 1, annotation: annotation({ reviewer: "late", created_at: "2026-11-19T12:00:00Z" }) }),
-      candidate({ id: 2, annotation: annotation({ reviewer: "first", created_at: "2026-11-19T09:00:00Z" }) }),
-      candidate({ id: 3, video_id: 2, annotation: annotation({ reviewer: "other" }) }),
-    ];
-    const owners = videoReviewers(list);
-    expect(owners.get(1)).toBe("first");
-    expect(owners.get(3)).toBeUndefined();
-  });
-
-  it("maps every video to its first reviewer in one pass, skipping undecided videos", () => {
-    const list = [
-      candidate({ id: 1, annotation: annotation({ reviewer: "late", created_at: "2026-11-19T12:00:00Z" }) }),
-      candidate({ id: 2, annotation: annotation({ reviewer: "first", created_at: "2026-11-19T09:00:00Z" }) }),
-      candidate({ id: 3, video_id: 2, annotation: annotation({ reviewer: "other" }) }),
-      candidate({ id: 4, video_id: 3 }),
-    ];
-    expect(videoReviewers(list)).toEqual(new Map([[1, "first"], [2, "other"]]));
-  });
-
-  it("stays linear on a large list", () => {
-    const list = Array.from({ length: 20_000 }, (_, i) =>
-      candidate({ id: i, video_id: i % 50, annotation: annotation({ reviewer: `r${i}`, created_at: `2026-11-19T${String(10 + (i % 10)).padStart(2, "0")}:00:00Z` }) }));
-    const started = performance.now();
-    const owners = videoReviewers(list);
-    expect(performance.now() - started).toBeLessThan(200);
-    expect(owners.size).toBe(50);
-    // The earliest time is hour 10, reached first by the lowest index of each video.
-    expect(owners.get(7)).toBe("r7");
+  it("authorizes by candidate owner id and role", () => {
+    const member = { id: 2, role: "annotator" as const };
+    const saved = candidate({ annotation: annotation({ reviewer_user_id: 1 }) });
+    expect(canReview(candidate({}), member)).toBe(true);
+    expect(canReview(saved, member)).toBe(false);
+    expect(canReview(saved, { ...member, id: 1 })).toBe(true);
+    expect(canReview(saved, null)).toBe(true);
+    for (const role of ["dataset_admin", "administrator"] as const) {
+      expect(canReview(saved, { ...member, role })).toBe(true);
+    }
+    expect(canReview(candidate({ annotation: annotation({ reviewer_user_id: null }) }), member)).toBe(false);
   });
 });
 

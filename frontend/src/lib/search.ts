@@ -152,22 +152,9 @@ export function finalBounds(candidate: Candidate): { start: number; end: number 
   return { start: candidate.start_seconds, end: candidate.end_seconds };
 }
 
-/**
- * REV-5 (one reviewer per video). The backend does not lock videos yet, so the
- * client derives each video's owner from its first saved decision. One pass over
- * the list, so a screen can look owners up per row without rescanning it.
- */
-export function videoReviewers(candidates: Candidate[]): Map<number, string> {
-  const first = new Map<number, { at: string; reviewer: string }>();
-  for (const candidate of candidates) {
-    if (!candidate.annotation) continue;
-    const at = candidate.annotation.created_at;
-    const current = first.get(candidate.video_id);
-    if (!current || at < current.at) first.set(candidate.video_id, { at, reviewer: candidate.annotation.reviewer });
-  }
-  return new Map([...first].map(([videoId, owner]) => [videoId, owner.reviewer]));
+export function canReview(candidate: Candidate, user: { id: number; role: UserRole } | null): boolean {
+  return !candidate.annotation || !user || canManage(user.role) || candidate.annotation.reviewer_user_id === user.id;
 }
-
 
 export function canManage(role: UserRole): boolean {
   return role === "administrator" || role === "dataset_admin";
