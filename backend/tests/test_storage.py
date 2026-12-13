@@ -62,6 +62,10 @@ BAD_KEYS = [
     "C:foo",
     r"C:\Windows\win.ini",
     "C:/Windows/win.ini",
+    # colons in nested components: alternate-data-stream syntax on Windows
+    "a:b",
+    "clips/a:b.mp4",
+    "clips/x.mp4:stream",
     # null byte injection
     "clips/\x00.mp4",
     "\x00",
@@ -92,6 +96,85 @@ def test_path_for_rejects_before_touching_filesystem(
         storage.path_for(bad_key)
     assert outside.read_bytes() == b"secret"
     assert list(storage.root.iterdir()) == []
+
+
+def test_path_for_validates_before_any_filesystem_access(
+    storage: LocalStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Validation must run before resolve(), so no key ever reaches the OS.
+
+    Patching ``Path.resolve`` rather than inspecting files afterwards is what
+    actually pins the ordering: an implementation that resolved first and only
+    then rejected the key would still leave unrelated files untouched.
+    """
+
+    def _boom(*args: object, **kwargs: object) -> None:
+        raise AssertionError("filesystem touched before key validation")
+
+    monkeypatch.setattr(Path, "resolve", _boom)
+    for bad_key in BAD_KEYS:
+        with pytest.raises(StorageError):
+            storage.path_for(bad_key)
+
+
+def test_path_for_normalizes_before_resolving(
+    storage: LocalStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lexical guard must stop traversal on its own, before resolve() runs.
+
+    Key validation is bypassed on purpose: it would otherwise mask whether
+    ``os.path.normpath`` is applied at all, so deleting the normalization step
+    would keep the suite green.  With normalization the guard raises; without it
+    the guard passes and ``resolve()`` is reached.
+    """
+    monkeypatch.setattr(LocalStorage, "_validate_key", staticmethod(lambda key: None))
+
+    def _boom(*args: object, **kwargs: object) -> None:
+        raise AssertionError("resolve() reached without the lexical guard firing")
+
+    monkeypatch.setattr(Path, "resolve", _boom)
+    with pytest.raises(StorageError):
+        storage.path_for("../escape.mp4")
+
+
+def test_path_for_rejects_sibling_sharing_the_root_prefix(
+    storage: LocalStorage, tmp_path: Path
+) -> None:
+    """``relative_to`` must decide containment; a string prefix would accept this.
+
+    ``<root>-evil`` shares the root's string prefix, so a containment check written
+    as ``str(candidate).startswith(str(root))`` would let it through.
+    """
+    sibling = tmp_path / "storage-evil"
+    sibling.mkdir()
+    (sibling / "secret.txt").write_bytes(b"secret")
+    try:
+        os.symlink(sibling, storage.root / "evil", target_is_directory=True)
+    except (OSError, NotImplementedError):  # pragma: no cover - host dependent
+        pytest.skip("symlinks are not available on this host")
+    with pytest.raises(StorageError):
+        storage.path_for("evil/secret.txt")
+
+
+def test_path_for_keeps_the_initialized_root_boundary(
+    storage: LocalStorage, tmp_path: Path
+) -> None:
+    """Replacing the root with a symlink must not move the containment boundary.
+
+    ``__init__`` already canonicalized ``self.root``; re-resolving it per call
+    would adopt the new target and accept a path outside the original root.
+    """
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.txt").write_bytes(b"secret")
+    root = storage.root
+    root.rmdir()
+    try:
+        os.symlink(outside, root, target_is_directory=True)
+    except (OSError, NotImplementedError):  # pragma: no cover - host dependent
+        pytest.skip("symlinks are not available on this host")
+    with pytest.raises(StorageError):
+        storage.path_for("secret.txt")
 
 
 def test_path_for_accepts_nested_key(storage: LocalStorage) -> None:
