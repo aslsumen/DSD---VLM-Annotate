@@ -429,8 +429,8 @@ export function Dialog({
       className="dialog-backdrop"
       onMouseDown={(event) => {
         // While busy, a click outside neither closes the dialog nor takes focus out of it.
-        if (busy) event.preventDefault();
-        else onClose();
+        event.preventDefault();
+        if (!busy) onClose();
       }}
     >
       <div

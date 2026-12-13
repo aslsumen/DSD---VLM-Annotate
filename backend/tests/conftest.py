@@ -67,7 +67,7 @@ class FakeExtractor:
         destination.write_bytes(b"\xff\xd8\xff\xe0" + b"fake-frame" * 8 + b"\xff\xd9")
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture()
 def settings() -> Settings:
     return get_settings()
 
@@ -108,6 +108,7 @@ def auth_settings(settings: Settings) -> Settings:
     return Settings(
         auth_required=True,
         bootstrap_token="test-bootstrap-token",
+        auth_dev_log_reset_tokens=True,
         database_url=settings.database_url,
         data_dir=settings.data_dir,
         auth_max_failed_logins=3,

@@ -171,6 +171,7 @@ export interface Annotation {
   corrected_start_seconds: number | null;
   corrected_end_seconds: number | null;
   note: string;
+  reviewer_user_id: number | null;
   reviewer: string;
   created_at: string;
   updated_at: string;

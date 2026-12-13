@@ -3,6 +3,7 @@
 # Usage (from the repository root):
 #   powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
 #   powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -SkipFrontend
+#   powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -SkipInstall   (deps already installed)
 #
 # The script installs the backend dependencies into .venv, applies Alembic
 # migrations, and (unless -SkipFrontend) installs and builds the React UI.
@@ -39,9 +40,22 @@ $venvPython = Join-Path $root ".venv\Scripts\python.exe"
 
 if (-not $SkipInstall) {
     Write-Host "Installing backend dependencies ..."
-    & $venvPython -m pip install --upgrade pip
-    & $venvPython -m pip install -r (Join-Path $root "backend\requirements.lock.txt")
-    if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
+    # Every pip call is bounded on purpose. Without these flags pip can block forever without printing
+    # anything: a stale cache lock left by a killed install (README "pip install stalls silently"), a
+    # black-holed index that it retries silently, or the update check it makes on exit.
+    #   --no-cache-dir              never touches the shared cache, so a stale lock cannot block us
+    #   --disable-pip-version-check skips the index call pip makes on exit
+    #   --no-input                  never waits for a Y/n prompt
+    #   --timeout 20 --retries 2    fails after about a minute per request instead of hanging
+    # Not fatal: with the lockfile already satisfied, setup must still work offline.
+    & $venvPython -m pip install --upgrade pip --disable-pip-version-check --no-input --timeout 20 --retries 2 --no-cache-dir
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "pip self-upgrade failed (exit $LASTEXITCODE) - continuing with the installed pip" -ForegroundColor Yellow
+    }
+    & $venvPython -m pip install -r (Join-Path $root "backend\requirements.lock.txt") --disable-pip-version-check --no-input --timeout 20 --retries 2 --no-cache-dir
+    if ($LASTEXITCODE -ne 0) {
+        throw "pip install failed (exit $LASTEXITCODE). If it printed nothing, see README Troubleshooting: 'pip install stalls silently'"
+    }
 }
 
 Write-Host "Applying database migrations ..."

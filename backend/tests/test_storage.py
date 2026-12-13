@@ -34,7 +34,16 @@ def test_save_stream_rejects_oversize_and_leaves_no_file(storage: LocalStorage) 
 
 @pytest.mark.parametrize(
     "bad_key",
-    ["../escape.mp4", "..\\escape.mp4", "/etc/passwd", "C:\\Windows\\win.ini", "", "a/../../b"],
+    [
+        "../escape.mp4",
+        r"..\escape.mp4",
+        "/etc/passwd",
+        r"C:\Windows\win.ini",
+        "",
+        "a/../../b",
+        "clips/../videos/file.mp4",
+        r"clips\nested/file.mp4",
+    ],
 )
 def test_path_for_rejects_traversal(storage: LocalStorage, bad_key: str) -> None:
     with pytest.raises(StorageError):
@@ -44,6 +53,12 @@ def test_path_for_rejects_traversal(storage: LocalStorage, bad_key: str) -> None
 def test_path_for_accepts_nested_key(storage: LocalStorage) -> None:
     path = storage.path_for("clips/1-2-3.mp4")
     assert path.is_relative_to(storage.root)
+
+
+def test_save_stream_rejects_backslash_subdir(storage: LocalStorage) -> None:
+    with pytest.raises(StorageError):
+        storage.save_stream(io.BytesIO(b"x"), subdir="videos\\", suffix=".mp4", max_bytes=1)
+    assert list(storage.root.iterdir()) == []
 
 
 def test_delete_is_idempotent(storage: LocalStorage) -> None:

@@ -18,11 +18,18 @@ from tests.test_review_ownership import (
 PREVIOUS = "e7c1a4d9b2f6"
 SUCCESSOR = "f3c8b1a6d4e2"
 OWNER_INDEX = "ix_annotations_reviewer_user_id"
-INI = Path(__file__).resolve().parents[1] / "alembic.ini"
+
+
+@pytest.fixture()
+def migration_config():
+    # Keep the CLI logging configuration out of the embedding pytest process.
+    config = Config(output_buffer=StringIO())
+    config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
+    return config
 
 
 def test_successor_preserves_reviews_and_repairs_only_dangling_owners(
-    auth_client, settings, tmp_path, monkeypatch
+    auth_client, settings, tmp_path, monkeypatch, migration_config
 ):
     _, _, people, ids = _dataset_review(auth_client)
     ids.append(_project_candidate(auth_client))
@@ -34,9 +41,8 @@ def test_successor_preserves_reviews_and_repairs_only_dangling_owners(
     with db.engine.connect() as source, sqlite3.connect(database) as copy:
         source.connection.driver_connection.backup(copy)
     monkeypatch.setattr(settings, "database_url", f"sqlite:///{database}")
-    config = Config(str(INI))
-    command.stamp(config, SUCCESSOR)
-    command.downgrade(config, PREVIOUS)
+    command.stamp(migration_config, SUCCESSOR)
+    command.downgrade(migration_config, PREVIOUS)
 
     with sqlite3.connect(database) as conn:
         conn.execute(
@@ -49,7 +55,7 @@ def test_successor_preserves_reviews_and_repairs_only_dangling_owners(
         read_reviews = f"SELECT {fields} FROM annotations ORDER BY id"
         before = conn.execute(read_reviews).fetchall()
 
-    command.upgrade(config, SUCCESSOR)
+    command.upgrade(migration_config, SUCCESSOR)
     with sqlite3.connect(database) as conn:
         assert conn.execute(read_reviews).fetchall() == before
         owners = dict(conn.execute("SELECT candidate_id, reviewer_user_id FROM annotations"))
@@ -66,7 +72,7 @@ def test_successor_preserves_reviews_and_repairs_only_dangling_owners(
         assert remaining == (0,)
         assert conn.execute(read_reviews).fetchall() == before
 
-    command.downgrade(config, PREVIOUS)
+    command.downgrade(migration_config, PREVIOUS)
     with sqlite3.connect(database) as conn:
         assert conn.execute(read_reviews).fetchall() == before
         indexes = conn.execute("PRAGMA index_list(annotations)").fetchall()
@@ -74,15 +80,13 @@ def test_successor_preserves_reviews_and_repairs_only_dangling_owners(
 
 
 @pytest.mark.parametrize("direction", ["upgrade", "downgrade"])
-def test_postgresql_rebuilds_owner_index_once(settings, monkeypatch, direction):
+def test_postgresql_rebuilds_owner_index_once(settings, monkeypatch, direction, migration_config):
     monkeypatch.setattr(settings, "database_url", "postgresql://localhost/offline_ddl")
-    output = StringIO()
-    config = Config(str(INI), output_buffer=output)
     if direction == "upgrade":
-        command.upgrade(config, f"{PREVIOUS}:{SUCCESSOR}", sql=True)
+        command.upgrade(migration_config, f"{PREVIOUS}:{SUCCESSOR}", sql=True)
     else:
-        command.downgrade(config, f"{SUCCESSOR}:{PREVIOUS}", sql=True)
-    sql = output.getvalue()
+        command.downgrade(migration_config, f"{SUCCESSOR}:{PREVIOUS}", sql=True)
+    sql = migration_config.output_buffer.getvalue()
     drop = f"DROP INDEX {OWNER_INDEX}"
     create = f"CREATE INDEX {OWNER_INDEX}"
     assert sql.count(drop) == sql.count(create) == 1

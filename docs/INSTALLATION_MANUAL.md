@@ -49,8 +49,12 @@ bash scripts/setup.sh
 ```
 
 The script checks Python/Node versions, creates `.venv`, installs the backend lockfile, applies migrations and
-builds the UI. Then create the first administrator and start the app with `scripts/vlm.sh admin` and
-`scripts/vlm.sh start` (`scripts\vlm.ps1` on Windows; section 3).
+builds the UI. The pip calls are bounded (`--no-cache-dir --disable-pip-version-check --no-input --timeout 20
+--retries 2`), so a stale cache lock or an unreachable package index fails in about a minute instead of hanging
+with no output; a failed `pip --upgrade pip` is a warning, not an error, and the lockfile install must succeed.
+Pass `-SkipInstall` (Windows) or `SKIP_INSTALL=1` (macOS/Linux) to skip the install step when `.venv` already
+matches `backend/requirements.lock.txt`. Then create the first administrator and start the app with
+`scripts/vlm.sh admin` and `scripts/vlm.sh start` (`scripts\vlm.ps1` on Windows; section 3).
 
 ## 3. Backend and worker
 
@@ -166,6 +170,7 @@ Environment variables (prefix `VLM_`) or a `.env` file at the repository root. T
 |---|---|---|
 | `VLM_DATA_DIR` | `./data` | The one data-source knob: database, `storage/videos`, `storage/clips`, `storage/exports`, `logs/` and `run/` live under it. Relative paths resolve against the repository root, not the working directory |
 | `VLM_DATABASE_URL` | *(empty)* | Optional override. Empty = `sqlite:///<VLM_DATA_DIR>/vlm_annotate.db`; a relative SQLite path resolves against the repository root; PostgreSQL supported |
+| `VLM_AUTH_DEV_LOG_RESET_TOKENS` | `false` | **Local development only.** Logs password-reset tokens to the API console so the reset flow can be completed without a mail service. Never set on a real deployment. Reset is **dev-only** until a delivery channel exists (tracked in #99): there is no admin route, CLI or reset page to hand a link over with, so the token is only visible in this dev log |
 | `VLM_ENV_FILE` | *(empty)* | Env file to load instead of the repository `.env` (what `--env-file` sets); read by the app, Alembic and the worker |
 | `VLM_API_TOKEN` | *(empty)* | When set, all `/api/v1` routes require `Authorization: Bearer <token>`. **Known limitation:** browsers cannot send this header for `<video>` playback, so stream/clip requests will 401 — do not enable it for demos that need video until PB-41 (signed media URLs) lands |
 | `VLM_AUTH_REQUIRED` | `false` | Session auth for the `/api/v1/auth`, `/api/v1/datasets` and `/api/v1/searches` routes, **and** for any dataset-owned row reached through the legacy video/job/candidate routes (anonymous → 401). Project-owned rows (`dataset_id is None`) stay open either way. Set `true` to reject anonymous calls |

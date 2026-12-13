@@ -612,3 +612,117 @@ def test_candidate_scoped_mutation_rolls_back_after_row_id_reuse(auth_client, me
     kept = auth_client.get(f"/api/v1/candidates/{other_id}", headers=headers).json()
     assert kept["review_version"] == other.json()["review_version"]
     assert kept["annotation"] == other.json()["annotation"]
+
+
+@pytest.mark.parametrize(
+    ("overlap", "create_only", "loser", "status"),
+    [
+        (False, True, "dataset_admin", 412),
+        (True, True, "dataset_admin", 412),
+        (True, False, "dataset_admin", 409),
+        (True, True, "second_annotator", 403),
+    ],
+    ids=["delayed", "overlapping", "headerless-race", "two-annotators"],
+)
+def test_create_only_preserves_first_decision(auth_client, monkeypatch, overlap, create_only, loser, status):
+    from app.api import candidates as candidates_api
+
+    admin, dataset, people, candidates = _dataset_review(auth_client)
+    if loser == "second_annotator":
+        people[loser] = _second_annotator(auth_client, admin, dataset["id"])
+    candidate_id = candidates[0]
+    path = f"/api/v1/candidates/{candidate_id}"
+    first = {**_headers(people, "annotator"), "If-None-Match": "*"}
+    second = {**_headers(people, loser), "If-None-Match": "*"}
+    if not create_only:
+        del second["If-None-Match"]
+    for headers in (first, second):
+        assert auth_client.get(path, headers=headers).json()["annotation"] is None
+
+    selected, resume = Event(), Event()
+    original = candidates_api._enforce_review_ownership
+
+    def pause_after_read(session, principal, candidate, annotation):
+        original(session, principal, candidate, annotation)
+        if overlap and annotation is None and principal.user.id == people[loser]["user_id"]:
+            selected.set()
+            assert resume.wait(10)
+
+    monkeypatch.setattr(candidates_api, "_enforce_review_ownership", pause_after_read)
+    with ThreadPoolExecutor(1) as pool:
+        if overlap:
+            pending = pool.submit(_put, auth_client, candidate_id, second, note="late")
+        try:
+            if overlap:
+                assert selected.wait(10)
+            saved = _put(auth_client, candidate_id, first, note="winner")
+            assert saved.status_code == 200, saved.text
+        finally:
+            resume.set()
+        refused = pending.result() if overlap else _put(auth_client, candidate_id, second, note="late")
+
+    assert refused.status_code == status, refused.text
+    winner = saved.json()["annotation"]
+    assert winner["reviewer_user_id"] == people["annotator"]["user_id"]
+    if status == 403:
+        assert refused.json()["code"] == "REVIEW_FORBIDDEN"
+        assert refused.json()["details"] == {"owner": winner["reviewer"]}
+    else:
+        assert refused.json()["code"] == ("REVIEW_STALE_WRITE" if create_only else "REVIEW_CONFLICT")
+        assert refused.json()["details"]["current"] == winner
+    kept = auth_client.get(path, headers=first)
+    assert kept.json()["annotation"] == winner
+    assert kept.json()["review_version"] == saved.json()["review_version"]
+    assert kept.headers["etag"] == saved.headers["etag"]
+    assert "X-Review-Precondition" not in saved.headers
+
+
+def test_create_only_respects_dataset_authorization(auth_client):
+    _, _, people, candidates = _dataset_review(auth_client)
+    saved = _put(auth_client, candidates[0], _headers(people, "dataset_admin"))
+    assert saved.status_code == 200
+    for role, status in [("annotator", 403), ("outsider", 404)]:
+        refused = _put(auth_client, candidates[0], {
+            **_headers(people, role), "If-None-Match": "*",
+        })
+        assert refused.status_code == status
+        assert "current" not in (refused.json()["details"] or {})
+
+
+def test_create_only_legacy_and_invalid_headers(client):
+    candidate_id = _project_candidate(client)
+    path = f"/api/v1/candidates/{candidate_id}"
+    for headers in [
+        [("If-None-Match", 'W/"1"')],
+        [("If-None-Match", "")],
+        [("If-None-Match", "*, *")],
+        [("If-None-Match", "*"), ("If-None-Match", "*")],
+        [("If-None-Match", "*"), ("If-Match", '"1"')],
+    ]:
+        refused = client.put(path + "/annotation", json=VERDICT, headers=headers)
+        assert refused.status_code == 400
+        assert refused.json()["code"] == "INVALID_REVIEW_PRECONDITION"
+    assert client.get(path).json()["review_version"] == 0
+    headers = {"If-None-Match": "*"}
+    first = _put(client, candidate_id, headers, reviewer="Legacy")
+    assert first.status_code == 200
+    assert first.json()["annotation"]["reviewer"] == "Legacy"
+    assert _put(client, candidate_id, headers).status_code == 412
+    edited = _put(client, candidate_id, {}, note="unconditional")
+    assert edited.status_code == 200
+    assert edited.headers["X-Review-Precondition"] == "optional"
+    assert client.delete(path + "/annotation", headers={"If-Match": edited.headers["etag"]}).status_code == 204
+    recreated = _put(client, candidate_id, headers)
+    assert recreated.status_code == 200
+    assert recreated.json()["review_version"] == 4
+
+
+def test_create_only_cors_preflight(client):
+    response = client.options("/api/v1/candidates/1/annotation", headers={
+        "Origin": "http://localhost:5173",
+        "Access-Control-Request-Method": "PUT",
+        "Access-Control-Request-Headers": "authorization,content-type,if-none-match",
+    })
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
+    assert "if-none-match" in response.headers["access-control-allow-headers"].lower()
