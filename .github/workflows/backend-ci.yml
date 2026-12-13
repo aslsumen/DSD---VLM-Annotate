@@ -13,7 +13,6 @@ permissions:
 jobs:
   backend:
     name: Backend checks
-    if: github.event.action != 'edited' || github.event.changes.base
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -39,7 +38,9 @@ jobs:
         run: |
           mkdir -p "${{ runner.temp }}/vlm-ci"
           alembic upgrade head
-          test -n "$(alembic current)" || { echo "::error::alembic current is empty - migrations did not apply"; exit 1; }
+          current=$(alembic current --check-heads)
+          test -n "$current" || { echo "::error::alembic current is empty - migrations did not apply"; exit 1; }
+          alembic check
       - name: Ruff
         run: ruff check app tests
       - name: Pytest
