@@ -9,7 +9,7 @@ RTX 3070 Laptop 8 GB, driver 546.30, WSL2 Ubuntu (kernel 5.15), 15 GB RAM + 4 GB
 | torch / torchvision | 2.8.0+cu128 / 0.23.0+cu128 (cu128 runs on driver 546.30) |
 | transformers | 5.14.1 (pinned by the model) |
 | accelerate | 1.15.0 |
-| av | 18.1.0 |
+| av | 18.1.1 |
 | flash-linear-attention, fla-core | 0.4.2 |
 | flash-attn | 2.8.3.post2 (prebuilt wheel `cu12torch2.8cxx11abiTRUE-cp312`) |
 | causal-conv1d | 1.7.0 (prebuilt wheel, same tags) |
