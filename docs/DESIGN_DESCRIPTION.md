@@ -72,7 +72,7 @@ and export), so a separate engine service is not built.
 | Object storage | **Local filesystem** behind a `StorageBackend` protocol |
 | Detection engine | `mock` adapter is the default (deterministic, labelled); `videojev` adapter runs the VideoJev-4B engine in the worker (opt-in, GPU). Backend tests (fake engine) and engine tests pass; real-model smoke on the 8 GB laptop is pending (2026-11-16). Gemini verify is off in the adapter |
 | Auth | **Optional single bearer token**; no users, roles, invitations, sessions *(as of 2026-11-12 — since 2026-11-19 the backend has users, global roles, invitations and sessions; see `docs/API_CONTRACTS.md`)* |
-| Review integrity | **Ownership and overrides enforced** since 2026-12-09 (§6.1); `If-Match` optional; the review UI does not send it yet and still applies a video-wide lock |
+| Review integrity | **Ownership and overrides enforced** since 2026-12-09 (§6.1); `If-Match` is sent by the review UI, which recovers `412` stale writes and permits per-candidate editing |
 | Export | **ZIP + manifest + CSV + `openlabel.json`** (OpenLABEL 1.0.0); a dataset-scoped export API exists since 2026-12-08 (`POST/GET /api/v1/datasets/{id}/exports`, covering every search of a dataset) — a per-search export does not |
 | Tests | 234 backend (233 run, 1 skipped without `GEMINI_API_KEY`) as of 2026-12-08; frontend unit suite = 9 vitest spec files (`npm test` in `frontend/`, quote the number it prints); real-ffmpeg smoke (26/26) |
 
@@ -217,7 +217,6 @@ implementing. Sketch:
       ],
       "review": {
         "status": "accepted",
-        "reviewer_email": "annotator@example.com",
         "reviewed_at": "2026-11-19T15:12:00Z",
         "original_intervals": [{"start_s": 41.2, "end_s": 47.9}]
       },
@@ -228,9 +227,8 @@ implementing. Sketch:
 }
 ```
 
-Open points for the customer: reject-as-negative block, whether clips must be included, whether to include the proposed
-`reviewer_email` field (Q2), and whether `type` strings must match a controlled vocabulary.
-Exports omit reviewer display names.
+Open points for the customer: reject-as-negative block, whether clips must be included, and whether `type`
+strings must match a controlled vocabulary. Exports omit reviewer identity (display name and email).
 
 ## 10. API (target)
 

@@ -22,7 +22,7 @@ against the same rules. It describes the implementation and the agreed requireme
 | Operation | Endpoint | What the server does today |
 |---|---|---|
 | Read one candidate | `GET /api/v1/candidates/{id}` | Membership check on the owning dataset (`enforce_candidate_access`, `app/access.py`) |
-| List candidates of a search | `GET /api/v1/searches/{id}/candidates` | Search scoping; filters `review_state=reviewed\|unreviewed` and `verdict`; `limit` ≤ 1000, no `offset` |
+| List candidates of a search | `GET /api/v1/searches/{id}/candidates` | Search scoping; filters `review_state=reviewed\|unreviewed` and `verdict`; now `limit` + `offset` |
 | Create/update a decision | `PUT /api/v1/candidates/{id}/annotation` | **Membership only** (`app/api/candidates.py:93`). Any member may overwrite any decision in the dataset. The row stores the `reviewer` string **sent by the client**, `"anonymous"` by default (`candidates.py:119`) |
 | Clear a decision | `DELETE /api/v1/candidates/{id}/annotation` | Same check; deletes the row (`candidates.py:133-135`) |
 | Review state | `CandidateOut.review_state` | Derived: the row exists → `reviewed`, otherwise `unreviewed` (`models.py:334`) |
