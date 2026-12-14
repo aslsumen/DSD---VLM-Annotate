@@ -100,7 +100,7 @@ class Settings(BaseSettings):
         default=None,
         validation_alias=AliasChoices("GEMINI_API_KEY", "VLM_GEMINI_API_KEY"),
     )
-    gemini_model: str = "gemini-3.6-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     gemini_refine_timeout_seconds: float = 120.0
     # Frame-sampling strategy for the Gemini grounding adapter (free-tier friendly).
     gemini_timeout_seconds: float = 120.0

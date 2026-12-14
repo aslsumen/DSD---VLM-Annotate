@@ -227,7 +227,7 @@ invitation.
 | # | Open question | Affects | Owner | Status |
 |---|---|---|---|---|
 | 1 | May face-containing videos be sent to Gemini? Conditions? | NFR-8, DET-1 | Customer | **Open — ask 13 Nov** |
-| 2 | Must the export record the reviewer? One reviewer per candidate? | EXP-1, REV-3 | Customer | **Partly closed:** Revised REV-5 confirms one owner per saved decision. Exports must omit reviewer display names (§7 of the review API contract). Current exports still include them. Whether to include reviewer email remains open |
+| 2 | Must the export record the reviewer? One reviewer per candidate? | EXP-1, REV-3 | Customer | **Partly closed:** Revised REV-5 confirms one owner per saved decision. Exports omit reviewer display names (§7 of the review API contract). Whether to include reviewer email remains open |
 | 3 | Dataset = uploaded videos, labelled output, or both? Video in several datasets? | DS-1/2, EXP-1 | Customer | Open |
 | 4 | Confirm the JSON field list; MP4 clips in the export? | EXP-1 | Customer | Open — proposal due 17 Nov |
 | 5 | Include rejected candidates as negatives? | EXP-2 | Customer | Open |

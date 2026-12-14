@@ -86,7 +86,7 @@ class GeminiAdapter:
     def __init__(
         self,
         api_key: str | None,
-        model: str = "gemini-3.6-flash",
+        model: str = "gemini-3.5-flash-lite",
         *,
         timeout_seconds: float = 120.0,
         frame_fps: float = 1.0,

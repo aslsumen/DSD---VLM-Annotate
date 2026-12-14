@@ -193,7 +193,7 @@ Environment variables (prefix `VLM_`) or a `.env` file at the repository root. T
 | `VLM_FFMPEG_BINARY` | *(auto)* | Override the ffmpeg executable |
 | `VLM_AUTO_CREATE_SCHEMA` | `true` | Dev convenience; use Alembic in production |
 | `GEMINI_API_KEY` | *(empty)* | Optional. Enables prompt refinement (`POST /api/v1/prompts/refine`) and the `gemini` grounding adapter. Never commit it |
-| `VLM_GEMINI_MODEL` | `gemini-3.6-flash` | Gemini Flash model used for the adapter and prompt refinement |
+| `VLM_GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini Flash model used for the adapter and prompt refinement |
 | `VLM_GEMINI_REFINE_TIMEOUT_SECONDS` | `120` | Timeout for one refinement request (free tier can be slow) |
 | `VLM_GEMINI_TIMEOUT_SECONDS` | `120` | Timeout for one Gemini grounding request |
 | `VLM_GEMINI_FRAME_FPS` | `1.0` | Frames sampled per second for grounding (small JPEGs) |

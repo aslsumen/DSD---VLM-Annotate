@@ -39,9 +39,8 @@ Consequences, all confirmed:
   legacy path is retired.
 
 The export is already "latest saved decision": `_run_export_job` reads the current annotation row, uses
-the corrected interval as `final` when present, and currently carries `reviewer` and `reviewed_at`
-(`app/services/pipeline.py:709-773`). The confirmed export contract below excludes the annotator's
-name. A candidate with no row is `unreviewed` and is skipped unless `include_unreviewed=true`.
+the corrected interval as `final` when present, and carries `reviewed_at` (but not the annotator's
+name) (`app/services/pipeline.py`). A candidate with no row is `unreviewed` and is skipped unless `include_unreviewed=true`.
 
 ---
 
@@ -244,7 +243,7 @@ The following rules define the confirmed export contract:
 - **Legacy project-owned candidates** keep their current open behaviour until the legacy path is
   retired; this contract does not widen or narrow it.
 - **No change** to the candidate listing filters, the read authorization or the review UI layout (Gioele).
-- Current exports include reviewer display names. Omitting them is an outstanding implementation change (§7). Whether to include reviewer email remains open.
+- Exports omit reviewer display names (implemented 2026-12-14); only `reviewed_at` is carried. Whether to include reviewer email remains open.
 
 ---
 

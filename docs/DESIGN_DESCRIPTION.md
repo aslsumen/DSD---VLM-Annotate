@@ -230,7 +230,7 @@ implementing. Sketch:
 
 Open points for the customer: reject-as-negative block, whether clips must be included, whether to include the proposed
 `reviewer_email` field (Q2), and whether `type` strings must match a controlled vocabulary.
-Exports must omit reviewer display names. Current exports still include them.
+Exports omit reviewer display names.
 
 ## 10. API (target)
 

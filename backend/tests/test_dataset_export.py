@@ -84,17 +84,20 @@ def test_dataset_export_carries_search_prompt_and_corrected_bounds(client, worke
     assert item["candidate_id"] == first["id"] and item["action"] is None
     assert item["search"] == {"id": search["id"], "title": "Waves", "prompt": PROMPT}
     assert (item["final"]["start_seconds"], item["final"]["end_seconds"]) == corrected
+    assert "reviewer" not in item and "reviewed_at" in item
 
     (row,) = rows
     assert list(row)[-1] == "prompt" and row["prompt"] == PROMPT
     assert row["action_name"] == "Waves"
     assert (float(row["start_seconds"]), float(row["end_seconds"])) == corrected
+    assert "reviewer" not in row and "reviewed_at" in row
 
     assert root["metadata"]["project"] == "Export DS"
     action = root["actions"][str(first["id"])]
     assert action["type"] == "Waves"
     text = {e["name"]: e["val"] for e in action["action_data"]["text"]}
     assert text["prompt"] == PROMPT
+    assert "reviewer" not in text and "reviewed_at" in text
     assert "dataset #" in readme
 
     # include_unreviewed pulls in the rest of the dataset's candidates.

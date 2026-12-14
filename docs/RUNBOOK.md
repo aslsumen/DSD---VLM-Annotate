@@ -11,7 +11,7 @@ the evidence.
 ```bash
 [ -n "${ZSH_VERSION:-}" ] && setopt interactivecomments
 REPO="https://github.com/aslsumen/DSD---VLM-Annotate.git"
-RC_SHA="51282653e8ab5126848641ebf35157b538c9bf7a"                        # ← SET: release-candidate commit (full 40-char SHA)
+RC_SHA="$(git ls-remote "$REPO" refs/heads/main | cut -f1)"  # ← current release-candidate SHA on origin/main
 DST="$HOME/clean-install-test"   # ← YOUR clone path
 EV_BRANCH="docs/p0-clean-install-validation"   # ← branch that receives the evidence (Phase 9)
 PY="$DST/.venv/bin/python"; EV="$DST/evidence"; BASE="http://127.0.0.1:8000/api/v1"
@@ -21,7 +21,7 @@ fail() { printf '\n*** FAIL: %s ***\n\n' "$*" >&2; return 1; }   # never `exit`:
 
 ```powershell
 $Repo  = "https://github.com/aslsumen/DSD---VLM-Annotate.git"
-$RcSha = "51282653e8ab5126848641ebf35157b538c9bf7a"                          # ← SET: release-candidate commit
+$RcSha = (((git ls-remote $Repo refs/heads/main) -split "\s+")[0])  # ← current release-candidate SHA
 $Dst   = "$HOME\clean-install-test"  # ← YOUR clone path
 $EvBranch = "docs/p0-clean-install-validation"   # ← branch that receives the evidence (Phase 9)
 $Py = "$Dst\.venv\Scripts\python.exe"; $Ev = Join-Path $Dst "evidence"
@@ -83,15 +83,17 @@ $HeadSha | Out-Utf8 "$Ev\sha.txt"
 **Expect** `sha.txt` = one 40-char line equal to `RC_SHA`; a detached `HEAD` is correct.
 **Errors** `destination path already exists` → skip `git clone`/`cd`, run the rest from the clone root. SHA guard fires → `$RcSha` was empty; a bare `git checkout` exits `0` and leaves the default branch.
 
-Pre-flight — all four must match (`11` migrations and the `f3c8b1a6d4e2` filename are this `RC_SHA`'s
-values). Nothing here needs the venv: it does not exist until Phase 1, which is where the
-authoritative head check (`alembic current`, must end in `(head)`) runs.
+> **Historical evidence:** the committed `release-validation/*-51282653/` files record an earlier RC run. They are kept as historical evidence, not as the expected result of the current RC; compare `sha.txt` before diffing operators.
+
+Pre-flight — all four must match. The migration count is not pinned: it grows with the RC. Nothing
+here needs the venv: it does not exist until Phase 1, which is where the authoritative head check
+(`alembic current`, must end in `(head)`) runs.
 
 | bash                                                            | PowerShell                                                       | Expect             |
 | --------------------------------------------------------------- | ---------------------------------------------------------------- | ------------------ |
 | `test -f .env.example && echo ok`                               | `Test-Path .env.example`                                         | `ok` — **blocker** |
-| `ls backend/alembic/versions/*.py \| wc -l`                     | `(Get-ChildItem backend\alembic\versions\*.py).Count`            | `11`               |
-| `test -f backend/alembic/versions/f3c8b1a6d4e2_*.py && echo ok` | `Test-Path backend\alembic\versions\f3c8b1a6d4e2_*.py`           | `ok`               |
+| `ls backend/alembic/versions/*.py \| wc -l`                     | `(Get-ChildItem backend\alembic\versions\*.py).Count`            | non-zero           |
+| `test -f backend/alembic.ini && echo ok`                        | `Test-Path backend\alembic.ini`                                   | `ok`               |
 | `test -f scripts/setup.sh -a -f scripts/vlm.sh && echo ok`      | `(Test-Path scripts\setup.ps1) -and (Test-Path scripts\vlm.ps1)` | `ok`               |
 
 **Never start the API before setup** — with `VLM_AUTO_CREATE_SCHEMA=true` it creates tables *without*
@@ -140,18 +142,18 @@ failed frontend build after successful migrations must not pass as a good instal
 
 ```bash
 cd "$DST/backend"
-"$PY" -m alembic downgrade -1 && "$PY" -m alembic current || fail "downgrade failed"   # expect e7c1a4d9b2f6
-"$PY" -m alembic upgrade head  && "$PY" -m alembic current || fail "upgrade failed"     # expect f3c8b1a6d4e2
+"$PY" -m alembic downgrade -1 && "$PY" -m alembic current || fail "downgrade failed"   # expect f3c8b1a6d4e2
+"$PY" -m alembic upgrade head  && "$PY" -m alembic current || fail "upgrade failed"     # expect f2a7b3c9d1e4
 ```
 
 ```powershell
 Set-Location "$Dst\backend"
 & $Py -m alembic downgrade -1; if ($LASTEXITCODE -ne 0) { throw "downgrade failed" }
-& $Py -m alembic current;      if ($LASTEXITCODE -ne 0) { throw "alembic current failed" }   # expect e7c1a4d9b2f6
-& $Py -m alembic upgrade head; if ($LASTEXITCODE -ne 0) { throw "upgrade failed" }
 & $Py -m alembic current;      if ($LASTEXITCODE -ne 0) { throw "alembic current failed" }   # expect f3c8b1a6d4e2
+& $Py -m alembic upgrade head; if ($LASTEXITCODE -ne 0) { throw "upgrade failed" }
+& $Py -m alembic current;      if ($LASTEXITCODE -ne 0) { throw "alembic current failed" }   # expect f2a7b3c9d1e4
 ```
-**Expect** all four exit `0`; `e7c1a4d9b2f6` then `f3c8b1a6d4e2` — the head is downgradable.
+**Expect** all four exit `0`; the current RC head is `f2a7b3c9d1e4`, and a one-step downgrade is `f3c8b1a6d4e2` — the head is downgradable.
 **Errors** `Can't locate revision` → not on `RC_SHA`, redo Phase 0. `Target database is not up to date` → `upgrade head` first.
 
 ## 6. Phase 3 — Admin, start, health
@@ -442,7 +444,7 @@ if ($LASTEXITCODE -ne 0) { throw "ruff is not clean — read $Ev\ruff.txt" }
 **Errors** any failure → record it verbatim in `pytest.txt`; do not "accept" it and do not patch another owner's tests during validation. The 4 skips are expected — the live Gemini tests (`test_prompt_refinement.py:128`, `:142`) need `GEMINI_API_KEY`; skipping is fine, failing is not.
 
 Pass criterion is `0 failed`, **not** a fixed pass count — the suite grows. What must match between
-operators on the same `RC_SHA` is the count per outcome (`282 passed, 4 skipped`) and the set of
+operators on the same `RC_SHA` is the count per outcome (whatever the suite reports, with 0 failed) and the set of
 skipped tests — not the duration at the end of the summary line, which depends on the machine.
 
 ## 9. Finish — move the evidence into the repo

@@ -80,6 +80,7 @@ def test_export_zip_contains_valid_openlabel(client, worker, validators) -> None
     with _export_zip(client, worker, project["id"], include_unreviewed=True) as archive:
         manifest = json.loads(archive.read("manifest.json"))
         document = json.loads(archive.read("openlabel.json"))
+        labels = list(csv.DictReader(io.StringIO(archive.read("labels.csv").decode())))
         assert "openlabel.json" in archive.read("README.txt").decode()
 
     _assert_valid(validators, document)
@@ -105,7 +106,11 @@ def test_export_zip_contains_valid_openlabel(client, worker, validators) -> None
     assert _entries(plain, "boolean")["corrected"] is False
     assert _entries(plain, "num")["t_start_s"] == accepted["start_seconds"]
     assert _entries(plain, "text")["review_status"] == "true_positive"
-    assert _entries(plain, "text")["reviewer"] == "reviewer-a"
+    assert "reviewed_at" in _entries(plain, "text")
+    # PO decision: annotator names are never exported.
+    assert "reviewer" not in _entries(plain, "text")
+    assert all("reviewer" not in item for item in manifest["items"])
+    assert "reviewer" not in labels[0]
 
     edited = root["actions"][str(trimmed["id"])]
     num = _entries(edited, "num")
@@ -164,7 +169,7 @@ def test_document_without_action_fps_or_duration_is_valid(validators) -> None:
     assert "clip_file" not in _entries(entry, "text")
 
 
-def test_labels_csv_neutralizes_formula_injection(client, worker) -> None:
+def test_labels_csv_excludes_reviewer_and_neutralizes_formula_injection(client, worker) -> None:
     project = create_project(client, "CSV injection project")
     action = create_action(client, project["id"])
     video = upload_video(client, project["id"], "street.mp4")
@@ -174,12 +179,17 @@ def test_labels_csv_neutralizes_formula_injection(client, worker) -> None:
     candidate = candidates[0]
     client.put(
         f"/api/v1/candidates/{candidate['id']}/annotation",
-        json={"verdict": "true_positive", "reviewer": '=HYPERLINK("http://evil.example","x")'},
+        json={
+            "verdict": "true_positive",
+            "reviewer": '=HYPERLINK("http://evil.example","x")',
+            "note": '=HYPERLINK("http://evil.example","x")',
+        },
     )
     with _export_zip(client, worker, project["id"]) as archive:
         rows = list(csv.DictReader(io.StringIO(archive.read("labels.csv").decode())))
     row = next(r for r in rows if r["candidate_id"] == str(candidate["id"]))
-    assert row["reviewer"] == '\'=HYPERLINK("http://evil.example","x")'
+    assert "reviewer" not in row
+    assert row["note"] == '\'=HYPERLINK("http://evil.example","x")'
 
 
 def test_labels_csv_neutralizes_formula_after_leading_whitespace(client, worker) -> None:
