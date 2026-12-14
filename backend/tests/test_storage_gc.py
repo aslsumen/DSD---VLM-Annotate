@@ -10,8 +10,10 @@ repopulate after its row is gone).
 
 from __future__ import annotations
 
+import errno
 import os
 import time
+from pathlib import Path
 
 import pytest
 from app import db
@@ -406,6 +408,52 @@ def test_directory_removal_failure_is_retried(client, worker, monkeypatch):
         assert storage_gc.flush_pending_deletions(session, worker.storage) == 1
         assert storage_gc.flush_pending_deletions(session, worker.storage) == 0
     assert not path.exists()
+
+
+def test_operational_resolve_error_retains_the_deletion_intent(client, worker, monkeypatch):
+    """A transient resolution failure must not consume the intent row.
+
+    ``flush_pending_deletions`` deletes a row whose key raises ``StorageError``
+    ("this key can never be removed") and only bumps ``attempts`` on
+    ``OSError``.  If ``path_for`` wrapped an EIO from ``resolve`` in
+    ``StorageError``, the very first failed sweep would drop the row and leave
+    the file on disk with no record naming it again -- the crash window this
+    module exists to close.  The failure has to be invisible to the second sweep.
+    """
+    from app.services import storage_gc
+
+    key = "videos/1/retry.mp4"
+    path = worker.storage.root / key
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(make_video_bytes())
+    with db.SessionLocal() as session:
+        record_deletions(session, keys=[key], reason="video")
+        session.commit()
+
+    target = os.path.normcase(os.fspath(path))
+    real_resolve = Path.resolve
+
+    def flaky(self: Path, *args: object, **kwargs: object) -> Path:
+        # Only the queued key's resolution fails; nothing else in this sweep
+        # touches the filesystem through Path.resolve.
+        if os.path.normcase(os.fspath(self)) == target:
+            raise OSError(errno.EIO, "Input/output error")
+        return real_resolve(self, *args, **kwargs)
+
+    with monkeypatch.context() as broken_fs, db.SessionLocal() as session:
+        broken_fs.setattr(Path, "resolve", flaky)
+        assert storage_gc.flush_pending_deletions(session, worker.storage) == 0
+
+    assert path.is_file()
+    with db.SessionLocal() as session:
+        rows = list(session.scalars(select(PendingDeletion)))
+        assert [(row.storage_key, row.attempts) for row in rows] == [(key, 1)]
+        assert "Input/output error" in (rows[0].last_error or "")
+
+    with db.SessionLocal() as session:
+        assert storage_gc.flush_pending_deletions(session, worker.storage) == 1
+    assert not path.exists()
+    assert _pending_keys() == []
 
 
 def test_active_preview_survives_sweep_until_published(client, worker, monkeypatch):

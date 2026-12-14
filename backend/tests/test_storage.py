@@ -8,6 +8,7 @@ outcome.
 
 from __future__ import annotations
 
+import errno
 import io
 import os
 from pathlib import Path
@@ -181,6 +182,46 @@ def test_path_for_accepts_nested_key(storage: LocalStorage) -> None:
     path = storage.path_for("clips/1-2-3.mp4")
     assert path.is_relative_to(storage.root)
     assert path == storage.root / "clips" / "1-2-3.mp4"
+
+
+def test_path_for_propagates_operational_oserror(
+    storage: LocalStorage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A filesystem failure must surface as OSError, never as StorageError.
+
+    ``storage_gc.flush_pending_deletions`` reads ``StorageError`` as "this key
+    can never be removed" and deletes the intent row, but retries an ``OSError``.
+    Folding a resolution failure into ``StorageError`` would therefore let one
+    EIO on a busy mount strand the file forever, with the only record of it
+    already discarded.
+    """
+
+    def _eio(self: Path, *args: object, **kwargs: object) -> Path:
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(Path, "resolve", _eio)
+    with pytest.raises(OSError) as raised:
+        storage.path_for("clips/video.mp4")
+    assert not isinstance(raised.value, StorageError)
+    assert raised.value.errno == errno.EIO
+
+
+@pytest.mark.parametrize("code", [errno.ENAMETOOLONG, errno.EINVAL])
+def test_path_for_maps_malformed_path_errnos_to_storage_error(
+    storage: LocalStorage, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    """Only a key that cannot name a path at all is a caller error.
+
+    These two errnos say the path itself is unusable on this host; everything
+    else is the filesystem's fault and must stay retryable.
+    """
+
+    def _malformed(self: Path, *args: object, **kwargs: object) -> Path:
+        raise OSError(code, "malformed path")
+
+    monkeypatch.setattr(Path, "resolve", _malformed)
+    with pytest.raises(StorageError):
+        storage.path_for("clips/video.mp4")
 
 
 def test_path_for_is_stable_across_platforms(storage: LocalStorage) -> None:

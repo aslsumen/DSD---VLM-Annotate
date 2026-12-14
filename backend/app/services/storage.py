@@ -6,10 +6,16 @@ which validates the key lexically (rejecting empty keys, null bytes, backslashes
 colons, absolute prefixes and ``.``/``..`` segments), normalizes it against the
 storage root and finally resolves the candidate, checking it against the boundary
 captured at construction time.
+
+A key that is unsafe raises :class:`StorageError`; a filesystem that fails for an
+operational reason (I/O error, permissions, a busy or looping symlink) raises
+:class:`OSError` and is never masked as a key problem, so retryable failures stay
+distinguishable from permanently invalid keys.
 """
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import shutil
@@ -23,6 +29,17 @@ CHUNK_SIZE = 1024 * 1024
 
 class StorageError(Exception):
     pass
+
+
+# ``Path.resolve`` can fail for two unrelated reasons, and they must not be
+# conflated.  Only these two errnos mean the *key itself* cannot name a path on
+# this host (an over-long component, or a character the filesystem rejects).
+# Every other errno is an operational failure of the filesystem -- EIO, EACCES,
+# EBUSY from readlink, ELOOP on a pathological symlink chain -- and has to
+# propagate as OSError: storage_gc.py reads StorageError as "this key can never
+# be removed, drop its intent row permanently" but retries on OSError, so
+# converting an operational failure would silently leak the file.
+_MALFORMED_PATH_ERRNOS = frozenset({errno.ENAMETOOLONG, errno.EINVAL})
 
 
 class StorageBackend(Protocol):
@@ -129,7 +146,14 @@ class LocalStorage:
         root_boundary = self.root
         try:
             candidate = Path(normalized).resolve()
-        except OSError as exc:  # e.g. characters the host filesystem cannot represent
+        except OSError as exc:
+            # Only a malformed *path* is a ``StorageError``.  A transient or
+            # permission failure (EIO, EACCES, EBUSY from readlink) says nothing
+            # about the key, and callers depend on seeing it: storage_gc.py only
+            # retries a pending deletion on ``OSError`` and would instead drop the
+            # intent row permanently if this were converted.
+            if exc.errno not in _MALFORMED_PATH_ERRNOS:
+                raise
             raise StorageError("storage key is not a usable path") from exc
         try:
             candidate.relative_to(root_boundary)
