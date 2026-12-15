@@ -1,0 +1,14 @@
+........................................................................ [ 20%]
+.............................................................ssss....... [ 40%]
+........................................................................ [ 60%]
+........................................................................ [ 80%]
+ss.....sss...........................................................    [100%]
+=========================== short test summary info ===========================
+SKIPPED [1] backend\tests\test_prompt_refinement.py:128: live Gemini refinement needs GEMINI_API_KEY in .env or the environment
+SKIPPED [3] backend\tests\test_prompt_refinement.py:142: live Gemini refinement needs GEMINI_API_KEY in .env or the environment
+SKIPPED [1] backend\tests\test_storage.py:155: symlinks are not available on this host
+SKIPPED [1] backend\tests\test_storage.py:176: symlinks are not available on this host
+SKIPPED [1] backend\tests\test_storage.py:244: symlinks are not available on this host
+SKIPPED [1] backend\tests\test_storage.py:256: symlinks are not available on this host
+SKIPPED [1] backend\tests\test_storage.py:270: symlinks are not available on this host
+348 passed, 9 skipped in 120.51s (0:02:00)
