@@ -392,8 +392,8 @@ describe("protected workspace requests", () => {
     return { abort, send };
   };
 
-  // An upload first waits for any refresh under way (asynchronous, and longer without Web Locks as in
-  // Node 22), so the workspace closes only once the request is really sent.
+  // An upload first waits for any refresh under way (without Web Locks, through the storage lease),
+  // so the workspace closes only once the request is really sent.
   it("aborts an XMLHttpRequest upload when its workspace closes", async () => {
     const { abort, send } = pendingUpload();
     storeToken("current");
@@ -406,7 +406,7 @@ describe("protected workspace requests", () => {
   });
 
   it("cancels an upload whose workspace closes before it starts, without sending it", async () => {
-    vi.stubGlobal("navigator", {}); // no Web Locks: the upload is still waiting for the refresh lease
+    // No Web Locks (test setup): the upload is still waiting for the refresh lease.
     const { send } = pendingUpload();
     storeToken("current");
     setWorkspaceSession("current");

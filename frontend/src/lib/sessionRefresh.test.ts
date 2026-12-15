@@ -61,6 +61,12 @@ describe("rotation records", () => {
   });
 });
 
+describe("test environment", () => {
+  it("starts without Web Locks whatever the Node version (src/test/setup.ts)", () => {
+    expect(navigator.locks).toBeUndefined();
+  });
+});
+
 describe("refresh lock", () => {
   it("runs tasks one at a time when the browser offers locks", async () => {
     let tail = Promise.resolve();
