@@ -372,15 +372,16 @@ describe("protected workspace requests", () => {
     expect(authorization(0)).toBe("Bearer old");
   });
 
-  it("aborts an XMLHttpRequest upload when its workspace closes", async () => {
+  const pendingUpload = () => {
     const abort = vi.fn();
+    const send = vi.fn();
     class PendingUpload {
       upload = {};
       onabort?: () => void;
       onloadend?: () => void;
       open() {}
       setRequestHeader() {}
-      send() {}
+      send() { send(); }
       abort() {
         abort();
         this.onabort?.();
@@ -388,12 +389,31 @@ describe("protected workspace requests", () => {
       }
     }
     vi.stubGlobal("XMLHttpRequest", PendingUpload);
+    return { abort, send };
+  };
+
+  // An upload first waits for any refresh under way (asynchronous, and longer without Web Locks as in
+  // Node 22), so the workspace closes only once the request is really sent.
+  it("aborts an XMLHttpRequest upload when its workspace closes", async () => {
+    const { abort, send } = pendingUpload();
+    storeToken("current");
+    setWorkspaceSession("current");
+    const pending = api.uploadVideo(1, new File([], "test.mp4"));
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    setWorkspaceSession(null);
+    await expect(pending).rejects.toMatchObject({ code: "UPLOAD_ABORTED" });
+    expect(abort).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels an upload whose workspace closes before it starts, without sending it", async () => {
+    vi.stubGlobal("navigator", {}); // no Web Locks: the upload is still waiting for the refresh lease
+    const { send } = pendingUpload();
     storeToken("current");
     setWorkspaceSession("current");
     const pending = api.uploadVideo(1, new File([], "test.mp4"));
     setWorkspaceSession(null);
     await expect(pending).rejects.toMatchObject({ code: "UPLOAD_ABORTED" });
-    expect(abort).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
   });
 });
 

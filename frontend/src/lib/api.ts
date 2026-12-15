@@ -267,6 +267,17 @@ export function prepareUploads(prepare: () => Promise<void>): () => void {
   };
 }
 
+/**
+ * An upload abandoned because its workspace closed or its session ended is cancelled, whether
+ * it was still waiting to start (for a refresh, or to read its token) or already sending.
+ */
+function cancelledUpload(failure: unknown): never {
+  if ((failure as Error | null)?.name === "AbortError") {
+    throw new ApiError(0, "UPLOAD_ABORTED", "The upload was cancelled.");
+  }
+  throw failure;
+}
+
 function reportUnauthorized(status: number, token: string): void {
   // A refresh of this token is already running; its outcome decides for every waiting request.
   if (status === 401 && token && token === getStoredToken() && rotation?.from !== token) {
@@ -622,7 +633,7 @@ export const api = {
     onProgress?: (fraction: number) => void,
   ): Promise<Video> => {
     const upload = () => whileUploading(() => uploadWithProgress(datasetId, file, onProgress));
-    return uploadPreparation ? uploadPreparation().then(upload) : upload();
+    return (uploadPreparation ? uploadPreparation().then(upload) : upload()).catch(cancelledUpload);
   },
 
   getJob: (id: number, signal?: AbortSignal) => request<Job>(`/jobs/${id}`, { signal }),

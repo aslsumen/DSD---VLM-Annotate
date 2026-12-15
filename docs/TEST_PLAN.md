@@ -246,7 +246,7 @@ refreshes first; an upload waits for a refresh already under way; the local expi
 
 | Check | Observed result |
 |---|---|
-| npm test / npm run build | 274/274 Vitest (adds transient statuses, upload lead, upload after a refresh under way, upload lock held before a later refresh), TypeScript and production Vite build passed. |
+| npm test / npm run build | 275/275 Vitest on Node 26 and Node 22 (adds transient statuses, upload lead, upload after a refresh under way, upload lock held before a later refresh, upload cancelled before it starts), TypeScript and production Vite build passed. |
 | `node frontend/qa/integration.cjs` (standard) | Chromium: 50/50. WebKit: 50/50. |
 | `--session-refresh` (13 scenarios) | Chromium and WebKit 13/13. New: a refused refresh (404 in use, 403 on opening) signs out instead of offering **Try again**; an upload 30 min before expiry refreshes first and is sent with the new token, while one 2 h before expiry is not. |
 | `--password-reset` | Chromium and WebKit 3/3. |
