@@ -1,0 +1,14 @@
+# P0 smoke | 2026-12-15T19:29:59 | HEAD beaaeaa | Windows
+0 clone     -> HEAD = RC_SHA beaaeaa77170b64b8bc5931185cf572048fc1f58, preflight ok/12/ok/ok
+1 setup     -> PYTHON=.venv\Scripts\python.exe (Python 3.14.10), exit 0, alembic current f2a7b3c9d1e4 (head)
+2 migrate   -> downgrade -1 -> f3c8b1a6d4e2, upgrade head -> f2a7b3c9d1e4 (head)
+3 health    -> status=ok adapter=mock environment=development version=0.1.0
+4.1 login   -> role=administrator type=bearer
+4.2 dataset -> id=1
+4.3 upload  -> id=1 status=ready size=4247727
+4.4 search  -> id=1 status=queued
+4.5 worker  -> status=done done=1 candidates=5
+4.6 list    -> candidates=5 first_id=1 state=unreviewed
+4.7 review  -> state=reviewed verdict=true_positive version=1
+4.8 export  -> status=ready items=1 size=780701
+4.9 zip     -> manifest=True labels=True clips=1
