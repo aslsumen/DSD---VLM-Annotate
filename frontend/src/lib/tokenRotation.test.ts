@@ -45,7 +45,7 @@ afterEach(() => {
 describe("account endpoints for refresh and reset", () => {
   it("rotates with the presented bearer token and validates the new session", async () => {
     fetchMock.mockResolvedValueOnce(reply(200, session)).mockResolvedValueOnce(reply(200, { user }));
-    await expect(api.refresh("current")).resolves.toEqual(session);
+    await expect(api.refresh("current")).resolves.toEqual({ ...session, localExpiresAt: session.expires_at });
     expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/v1/auth/refresh");
     expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("POST");
     expect(authorization(0)).toBe("Bearer current");

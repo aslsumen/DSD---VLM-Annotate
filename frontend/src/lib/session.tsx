@@ -1,20 +1,22 @@
 import type { ReactNode } from "react";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 
-import type { LoginResponse, User, UserRole } from "../types";
+import type { User, UserRole } from "../types";
 import {
-  adoptTokenRotation, api, beginTokenRotation, getStoredExpiry, getStoredToken, sessionExpiry, setWorkspaceSession,
-  storeToken, TOKEN_STORAGE_KEY, toApiError, watchSessionUnauthorized, type ApiError,
+  adoptTokenRotation, api, beginTokenRotation, getStoredExpiry, getStoredToken, prepareUploads, setWorkspaceSession,
+  storeToken, TOKEN_STORAGE_KEY, toApiError, watchSessionUnauthorized, type ApiError, type SessionGrant,
 } from "./api";
 import { canManage } from "./search";
 import { resetWorkspaceRoute } from "./router";
 import { endSession, monitorSession, resolveSession, SESSION_ENDED, type SessionSnapshot } from "./sessionLifecycle";
-import { isRotationOf, recordRotation, refreshDue, uploadInProgress, withRefreshLock } from "./sessionRefresh";
+import {
+  isRotationOf, recordRotation, refreshBeforeUpload, refreshDue, refreshRetryable, uploadInProgress, withRefreshLock,
+} from "./sessionRefresh";
 import { ReviewDrafts } from "./reviewDrafts";
 
 /**
  * rotated: a new token is in use · ended: the server refused it (sign in again) ·
- * failed: tried, but no answer could be read (network, timeout, 5xx) · unavailable: not attempted.
+ * failed: tried, but the server may accept it later (network, timeout, 429, 5xx) · unavailable: not attempted.
  */
 export type RefreshOutcome = "rotated" | "ended" | "failed" | "unavailable";
 
@@ -164,12 +166,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             return null;
           }
           recordRotation(token, response.access_token);
-          storeToken(response.access_token, sessionExpiry(response));
+          storeToken(response.access_token, response.localExpiresAt);
           return response;
         }).catch(() => null);
         // Another tab changed the session meanwhile: its storage event takes over.
         if (signal.aborted || (getStoredToken() !== token && !renewed)) return;
-        if (!renewed && attempt.failure && attempt.failure.status !== 401) {
+        if (!renewed && attempt.failure && refreshRetryable(attempt.failure.status)) {
           // The server may still accept this session: keep it and offer a retry.
           show({ mode: "unavailable", error: attempt.failure });
           return;
@@ -226,7 +228,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [adopt, begin, clearToken, retrySession, show, syncDrafts]);
 
   const authenticate = useCallback(async (
-    request: (signal: AbortSignal) => Promise<LoginResponse>, pageSignal: AbortSignal,
+    request: (signal: AbortSignal) => Promise<SessionGrant>, pageSignal: AbortSignal,
   ) => {
     const token = getStoredToken();
     // A fresh sign-in takes precedence over a pending logout acknowledgement.
@@ -235,7 +237,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const response = await request(signal);
     signal.throwIfAborted();
     if (getStoredToken() !== token) throw new DOMException("Session changed", "AbortError");
-    storeToken(response.access_token, sessionExpiry(response));
+    storeToken(response.access_token, response.localExpiresAt);
     const next = begin();
     knownToken.current = response.access_token;
     show({ mode: "signed-in", user: response.user, token: response.access_token });
@@ -268,7 +270,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           const samePrincipal = response.user.id === user.id && response.user.role === user.role;
           // Other tabs adopt a recorded rotation; a changed account makes them reload it instead.
           if (samePrincipal) recordRotation(from, to);
-          storeToken(to, sessionExpiry(response));
+          storeToken(to, response.localExpiresAt);
           knownToken.current = to;
           if (samePrincipal) {
             // Same principal: keep the workspace, its requests and its page state.
@@ -286,10 +288,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       } catch (failure) {
         if (logoutLifetime.current?.signal.aborted) return "unavailable";
         const error = toApiError(failure);
-        if (error.status !== 401) {
+        if (refreshRetryable(error.status)) {
           refreshFailure.current = error;
           return "failed";
         }
+        // Refused (401, or another error a retry cannot fix, such as a backend without this route).
         // Without Web Locks another tab may have rotated this token a moment ago: follow it.
         return getStoredToken() !== from && follow() === "rotated" ? "rotated" : "ended";
       } finally {
@@ -374,6 +377,19 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       document.removeEventListener("visibilitychange", visible);
     };
   }, [signedIn, endExpired, refreshSession]);
+
+  // An upload's token is checked only once its whole body has arrived: a session that ends
+  // during a long upload would refuse the file. Start uploads near expiry with a fresh session.
+  // Starting an upload is activity. A refresh would still revoke another upload in flight, so it waits.
+  useEffect(() => prepareUploads(async () => {
+    const token = workspace.current?.token;
+    if (!token || !refreshBeforeUpload(Date.now(), getStoredExpiry())) return;
+    const outcome = await refreshSession({ proactive: true });
+    if (outcome !== "ended") return;
+    endExpired(token);
+    // Do not send the file at all: it would be refused only after its whole body.
+    throw new DOMException("The session ended before the upload.", "AbortError");
+  }), [endExpired, refreshSession]);
 
   const signIn = useCallback((email: string, password: string, signal: AbortSignal) =>
     authenticate((requestSignal) => api.login(email, password, requestSignal), signal), [authenticate]);

@@ -7,9 +7,10 @@
 - **The session renews itself** (NFR-13). A request refused because the session expired renews the session
   through the server's grace period and is sent again, without reopening the page or losing a draft. An active user
   (click, key or wheel within 15 minutes) is renewed shortly before the 12 h expiry; an idle tab is left to expire.
-  Tabs of the same browser share one renewal. A renewal waits for video uploads in progress, which the server
-  checks only once their file has arrived. If the server cannot be reached during a renewal, the session is kept and
-  **Authentication unavailable** offers **Try again** instead of signing out.
+  Tabs of the same browser share one renewal. The server checks a video upload's session only once its file has
+  arrived, so an upload starting within an hour of expiry renews the session first, and a planned renewal waits for
+  uploads in progress. If the server cannot be reached during a renewal (no answer, timeout, 429 or 5xx), the session
+  is kept and **Authentication unavailable** offers **Try again** instead of signing out; any other refusal signs out.
 - **Forgot password** asks for an email and gives the same answer whether or not it has an account (NFR-14).
   **`#/reset-password/<token>`** sets a new password from a reset link and signs the account out everywhere; a used or
   expired link says so and offers to request a new one. Links are not delivered yet (#99): see

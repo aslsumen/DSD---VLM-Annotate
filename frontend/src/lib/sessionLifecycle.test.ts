@@ -193,7 +193,7 @@ describe("public account endpoints", () => {
   it("validates successful login and rejects an unexpected session response", async () => {
     storeToken("previous");
     fetchMock.mockResolvedValueOnce(reply(200, session)).mockResolvedValueOnce(reply(200, { user }));
-    await expect(api.login(user.email, "synthetic-password")).resolves.toEqual(session);
+    await expect(api.login(user.email, "synthetic-password")).resolves.toEqual({ ...session, localExpiresAt: session.expires_at });
     expect(authorization(0)).toBeNull();
     await expect(api.login(user.email, "synthetic-password")).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
   });
@@ -201,7 +201,7 @@ describe("public account endpoints", () => {
   it("accepts the server-issued invitation session with no existing bearer header", async () => {
     storeToken("previous");
     fetchMock.mockResolvedValueOnce(reply(201, session));
-    await expect(api.acceptInvitation("invitation", "Test Person", "synthetic-password")).resolves.toEqual(session);
+    await expect(api.acceptInvitation("invitation", "Test Person", "synthetic-password")).resolves.toEqual({ ...session, localExpiresAt: session.expires_at });
     expect(authorization(0)).toBeNull();
     expect(JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string)).toEqual({
       token: "invitation", full_name: "Test Person", password: "synthetic-password",

@@ -240,6 +240,20 @@ storage, mock detector, auth required. Reset tokens are inserted in the QA datab
 | `node frontend/qa/session-recovery.mjs` | 4/4 on Chromium and WebKit. |
 | Mutation checks (Chromium, build-guarded) | Each listed fault made at least one scenario fail: no refresh lock, no storage-event adoption, no proactive refresh, refresh while idle, refresh during an upload, sign-out on an unanswered refresh (in use and on opening), no session check after a reset, reset page hidden when signed in, non-neutral request answer, used link not recognised, no client password checks. The storage lease and the post-401 rotation check only fail the suite when both are removed: each covers the race the browser test can produce; the lease alone is covered by unit tests. |
 
+**2026-12-15 update**, after merging `main` at `beaaeaa` (#97 review integrity, CI, export privacy) and the review
+fixes: only no answer, 408, 429 and 5xx keep the session on a failed refresh; an upload within an hour of expiry
+refreshes first; an upload waits for a refresh already under way; the local expiry is an explicit response field.
+
+| Check | Observed result |
+|---|---|
+| npm test / npm run build | 274/274 Vitest (adds transient statuses, upload lead, upload after a refresh under way, upload lock held before a later refresh), TypeScript and production Vite build passed. |
+| `node frontend/qa/integration.cjs` (standard) | Chromium: 50/50. WebKit: 50/50. |
+| `--session-refresh` (13 scenarios) | Chromium and WebKit 13/13. New: a refused refresh (404 in use, 403 on opening) signs out instead of offering **Try again**; an upload 30 min before expiry refreshes first and is sent with the new token, while one 2 h before expiry is not. |
+| `--password-reset` | Chromium and WebKit 3/3. |
+| `--review-integrity` / `--review-races` / `--review-queues` (from #97) | Chromium 17/17, 15/15, 2/2; WebKit `--review-integrity` 17/17. |
+| `node frontend/qa/session-recovery.mjs` | 4/4 on Chromium and WebKit. |
+| Mutation checks (Chromium, build-guarded) | The old rule (every non-401 error kept the session) fails the 404/403 scenario; removing the refresh before an upload fails the upload scenario. In unit tests, the old upload lock (taken without waiting for a refresh) fails the ordering test. |
+
 Not exercised: a lost answer to a successful refresh (the user is signed out; needs a server reuse window, #99),
 two tabs refreshing in the same few milliseconds without Web Locks, and a client clock skew in a browser (unit
 tests only).

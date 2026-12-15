@@ -23,6 +23,8 @@ const ROTATION_HISTORY = 5;
 export const REFRESH_LEAD_MS = 15 * 60_000;
 /** ...and only if the user was active this recently, so idle sessions still expire. */
 export const ACTIVITY_WINDOW_MS = 15 * 60_000;
+/** An upload starting this close to expiry refreshes first: its token is checked only after the whole body. */
+export const UPLOAD_REFRESH_LEAD_MS = 60 * 60_000;
 
 /** Non-secret 64-bit FNV-1a fingerprint: identifies a token without storing it. */
 export function tokenFingerprint(token: string): string {
@@ -142,12 +144,31 @@ async function withStorageLease<T>(task: () => Promise<T>): Promise<T> {
 
 let localUploads = 0;
 
-/** Runs a video upload under the shared upload lock, so no tab refreshes the session proactively meanwhile. */
+/**
+ * Runs a video upload under the shared upload lock, so no tab refreshes the session proactively meanwhile.
+ * A refresh already under way finishes first, so the upload reads the token that refresh leaves behind.
+ */
 export function whileUploading<T>(task: () => Promise<T>): Promise<T> {
   localUploads += 1;
   const locks = webLocks();
-  const run = locks ? locks.request(UPLOAD_LOCK, { mode: "shared" }, task) as Promise<T> : task();
+  // Without Web Locks: wait for a refresh under way, best effort (another may start right after).
+  const run = locks ? uploadAfterRefresh(locks, task) : withRefreshLock(async () => undefined).then(task);
   return run.finally(() => { localUploads -= 1; });
+}
+
+/** Takes the upload lock while holding the refresh lock, then lets the refresh lock go. */
+function uploadAfterRefresh<T>(locks: LockManager, task: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    void locks.request(LOCK_NAME, () => new Promise<void>((handOver) => {
+      locks.request(UPLOAD_LOCK, { mode: "shared" }, () => {
+        handOver();
+        return task().then(resolve, reject);
+      }).catch((failure: unknown) => {
+        handOver();
+        reject(failure);
+      });
+    })).catch(reject);
+  });
 }
 
 /** Whether a video upload is in flight in this tab or, with Web Locks, in any tab of this browser. */
@@ -161,6 +182,19 @@ export async function uploadInProgress(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** Whether an upload starting now should refresh the session first. */
+export function refreshBeforeUpload(now: number, expiresAt: number | null): boolean {
+  return expiresAt !== null && now >= expiresAt - UPLOAD_REFRESH_LEAD_MS;
+}
+
+/**
+ * Whether a refresh that failed with this status may succeed later: no answer (0), a timeout,
+ * rate limiting or a server error. Any other refusal ends the session like a 401.
+ */
+export function refreshRetryable(status: number): boolean {
+  return status === 0 || status === 408 || status === 429 || status >= 500;
 }
 
 /** Whether an active user's session is close enough to expiry to refresh it now. */

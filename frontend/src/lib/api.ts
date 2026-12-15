@@ -254,6 +254,19 @@ export function watchSessionUnauthorized(listener: (token: string) => void): () 
   };
 }
 
+let uploadPreparation: (() => Promise<void>) | undefined;
+
+/**
+ * Runs `prepare` before each video upload. The server checks an upload's token only after
+ * its whole body, so the session uses this to start a long upload with a fresh token.
+ */
+export function prepareUploads(prepare: () => Promise<void>): () => void {
+  uploadPreparation = prepare;
+  return () => {
+    if (uploadPreparation === prepare) uploadPreparation = undefined;
+  };
+}
+
 function reportUnauthorized(status: number, token: string): void {
   // A refresh of this token is already running; its outcome decides for every waiting request.
   if (status === 401 && token && token === getStoredToken() && rotation?.from !== token) {
@@ -280,19 +293,17 @@ function isUser(value: unknown): value is User {
     && (value.role === "administrator" || value.role === "dataset_admin" || value.role === "annotator");
 }
 
-// Session expiries on this browser's clock: the server's `expires_at` shifted by the
-// difference between the response's `Date` header and the local time it arrived.
-const localExpiries = new WeakMap<LoginResponse, string>();
-
-/**
- * When the session in `response` expires, on the local clock, so a skewed clock
- * neither refreshes every minute nor too late. Falls back to the server value.
- */
-export function sessionExpiry(response: LoginResponse): string {
-  return localExpiries.get(response) ?? response.expires_at;
+/** A new session, as the server sent it, with its expiry on this browser's clock. */
+export interface SessionGrant extends LoginResponse {
+  /**
+   * The server's `expires_at` shifted by the difference between the response's `Date` header
+   * and the local time it arrived, so a skewed clock neither refreshes every minute nor too late.
+   * The server value when the `Date` header is unreadable.
+   */
+  localExpiresAt: string;
 }
 
-async function sessionRequest(path: string, options: RequestOptions): Promise<LoginResponse> {
+async function sessionRequest(path: string, options: RequestOptions): Promise<SessionGrant> {
   let serverDate = Number.NaN;
   let arrived = 0;
   const response = sessionResponse(await request<unknown>(path, {
@@ -302,11 +313,8 @@ async function sessionRequest(path: string, options: RequestOptions): Promise<Lo
       serverDate = Date.parse(raw.headers.get("Date") ?? "");
     },
   }));
-  if (Number.isFinite(serverDate)) {
-    const local = Date.parse(response.expires_at) - serverDate + arrived;
-    if (Number.isFinite(local)) localExpiries.set(response, new Date(local).toISOString());
-  }
-  return response;
+  const local = Date.parse(response.expires_at) - serverDate + arrived;
+  return { ...response, localExpiresAt: Number.isFinite(local) ? new Date(local).toISOString() : response.expires_at };
 }
 
 function sessionResponse(value: unknown): LoginResponse {
@@ -612,7 +620,10 @@ export const api = {
     datasetId: number,
     file: File,
     onProgress?: (fraction: number) => void,
-  ): Promise<Video> => whileUploading(() => uploadWithProgress(datasetId, file, onProgress)),
+  ): Promise<Video> => {
+    const upload = () => whileUploading(() => uploadWithProgress(datasetId, file, onProgress));
+    return uploadPreparation ? uploadPreparation().then(upload) : upload();
+  },
 
   getJob: (id: number, signal?: AbortSignal) => request<Job>(`/jobs/${id}`, { signal }),
 
@@ -639,7 +650,7 @@ export const api = {
     request<void>(`/candidates/${id}/annotation`, { method: "DELETE", headers: { "If-Match": etag } }),
 
   // Accounts (USR-1, USR-5, NFR-12)
-  login: async (email: string, password: string, signal?: AbortSignal): Promise<LoginResponse> =>
+  login: async (email: string, password: string, signal?: AbortSignal): Promise<SessionGrant> =>
     sessionRequest("/auth/login", {
       method: "POST", body: { email, password }, token: "", signal, expectedStatus: 200,
     }),
@@ -651,7 +662,7 @@ export const api = {
    * Rotates a session (NFR-13): the server revokes `token` and returns a fresh
    * session for the same user. Works shortly after expiry (server grace period).
    */
-  refresh: async (token: string, signal?: AbortSignal): Promise<LoginResponse> =>
+  refresh: async (token: string, signal?: AbortSignal): Promise<SessionGrant> =>
     sessionRequest("/auth/refresh", {
       method: "POST", token, signal, expectedStatus: 200,
     }),
@@ -676,7 +687,7 @@ export const api = {
     return user;
   },
 
-  acceptInvitation: async (token: string, fullName: string, password: string, signal?: AbortSignal): Promise<LoginResponse> =>
+  acceptInvitation: async (token: string, fullName: string, password: string, signal?: AbortSignal): Promise<SessionGrant> =>
     sessionRequest("/auth/accept-invitation", {
       method: "POST",
       body: { token, full_name: fullName, password },

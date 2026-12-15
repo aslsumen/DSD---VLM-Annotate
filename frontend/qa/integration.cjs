@@ -369,8 +369,26 @@ async function sessionRefresh(s, fixture) {
   });
   console.log('PASS unanswered refresh on opening keeps the session');
 
-  const nearExpiry = p => p.evaluate(() => localStorage.setItem('vlm-annotate.session-expires-at',
-    new Date(Date.now() + 10 * 60_000).toISOString()));
+  // Any other refusal cannot be fixed by a retry (here a backend without the route, or a proxy): sign out.
+  for (const [status, opening] of [[404, false], [403, true]]) {
+    await context(s, async (ctx,first) => {
+      const token = await login(s);
+      await review(s,first,fixture,token);
+      const p = opening ? (await first.close(), await ctx.newPage()) : first;
+      await p.route('**/auth/refresh', r => r.fulfill({status, json: {code: 'HTTP_' + status, message: 'Refused.'}}));
+      await expireWithinGrace(s, token);
+      if (opening) await p.goto(s.base + '/' + fixture.review);
+      else await Promise.race([reviewRows(p).nth(1).click().catch(() => undefined), signIn(p).waitFor()]);
+      await signIn(p).waitFor();
+      assert.equal(await unavailable(p).count(), 0);
+      assert.equal(await storedToken(p), null);
+    });
+  }
+  console.log('PASS refused refresh (404 in use, 403 on opening) signs out instead of offering a retry');
+
+  const expiresIn = (p, minutes) => p.evaluate(ms => localStorage.setItem('vlm-annotate.session-expires-at',
+    new Date(Date.now() + ms).toISOString()), minutes * 60_000);
+  const nearExpiry = p => expiresIn(p, 10);
 
   // An active user is refreshed shortly before expiry, without any refused request.
   await context(s, async (_,p) => {
@@ -449,6 +467,34 @@ async function sessionRefresh(s, fixture) {
     await rotatedFrom(s, p, token);
   });
   console.log('PASS proactive refresh waits for an upload in flight');
+
+  // A session ending during a long upload would refuse it after the whole file: an upload
+  // starting within the hour before expiry refreshes first (no other activity needed).
+  await context(s, async (_,p) => {
+    const token = await login(s);
+    await open(s,p,fixture.hash,token);
+    await head(p,'Videos').waitFor();
+    const upload = s.base + s.api('/datasets/' + fixture.id + '/videos');
+    const sent = [];
+    p.on('request', r => {
+      if (r.url().endsWith('/auth/refresh')) sent.push('refresh');
+      if (r.url() === upload && r.method() === 'POST') sent.push('upload ' + r.headers().authorization);
+    });
+    const uploadFile = async () => {
+      const done = p.waitForResponse(r => r.url() === upload && r.request().method() === 'POST');
+      await p.locator('input[type=file]').setInputFiles(fixture.mp4);
+      assert.equal((await done).status(), 201);
+    };
+    await expiresIn(p, 120);
+    await uploadFile();
+    assert.deepEqual(sent, ['upload Bearer ' + token], 'refreshed long before expiry');
+    sent.length = 0;
+    await expiresIn(p, 30);
+    await uploadFile();
+    const fresh = await rotatedFrom(s, p, token);
+    assert.deepEqual(sent, ['refresh', 'upload Bearer ' + fresh]);
+  });
+  console.log('PASS upload close to expiry refreshes the session first');
 }
 
 async function passwordReset(s) {
