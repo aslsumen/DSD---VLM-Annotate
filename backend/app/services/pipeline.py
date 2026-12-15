@@ -819,7 +819,6 @@ def _run_export_job(
                     "status": candidate.clip_status.value,
                 },
                 "note": annotation.note if annotation else "",
-                "reviewer": annotation.reviewer if annotation else None,
                 "reviewed_at": annotation.updated_at.isoformat() if annotation else None,
                 "provenance": {
                     "adapter": source_job.adapter_name,
@@ -910,7 +909,6 @@ def _labels_csv(items: list[dict[str, Any]]) -> str:
             "proposal_end_seconds",
             "score",
             "clip_file",
-            "reviewer",
             "reviewed_at",
             "note",
             "prompt",
@@ -931,7 +929,6 @@ def _labels_csv(items: list[dict[str, Any]]) -> str:
                 item["proposal"]["end_seconds"],
                 item["proposal"]["score"],
                 _csv_safe(item["clip"]["file"] or ""),
-                _csv_safe(item["reviewer"] or ""),
                 item["reviewed_at"] or "",
                 _csv_safe(item["note"] or ""),
                 _csv_safe(action.get("description") or search.get("prompt") or ""),
@@ -985,10 +982,10 @@ def _openlabel_document(
             {"name": "review_status", "val": item["verdict"]},
         ]
         if item["reviewed_at"]:  # only reviewed candidates carry an annotation
-            text += [
-                {"name": "reviewer", "val": item["reviewer"]},
-                {"name": "reviewed_at", "val": item["reviewed_at"]},
-            ]
+            # Annotator identity is deliberately absent from every export
+            # (PO decision, REVIEW_API_CONTRACT §7); only the audit timestamp is
+            # exported.
+            text.append({"name": "reviewed_at", "val": item["reviewed_at"]})
         if item["clip"]["file"]:
             text.append({"name": "clip_file", "val": item["clip"]["file"]})
         text += [

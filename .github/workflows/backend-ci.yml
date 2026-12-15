@@ -1,0 +1,53 @@
+name: Backend CI
+
+on:
+  pull_request:
+    branches: [main, ci/infrastructure]
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [main, ci/infrastructure]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Backend checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements.lock.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --disable-pip-version-check --progress-bar off -r requirements.lock.txt
+      - name: Alembic migrations on a clean database
+        env:
+          VLM_DATABASE_URL: sqlite:///${{ runner.temp }}/vlm-ci/migrations.db
+          VLM_DATA_DIR: ${{ runner.temp }}/vlm-ci/data
+        run: |
+          mkdir -p "${{ runner.temp }}/vlm-ci"
+          alembic upgrade head
+          current=$(alembic current --check-heads)
+          test -n "$current" || { echo "::error::alembic current is empty - migrations did not apply"; exit 1; }
+          alembic check
+      - name: Ruff
+        run: ruff check app tests
+      - name: Pytest
+        env:
+          TMPDIR: ${{ runner.temp }}/pytest-tmp
+          TEMP: ${{ runner.temp }}/pytest-tmp
+          TMP: ${{ runner.temp }}/pytest-tmp
+        run: |
+          mkdir -p "${{ runner.temp }}/pytest-tmp"
+          pytest -q

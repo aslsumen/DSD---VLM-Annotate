@@ -102,7 +102,7 @@ Status column: **I** implemented in the current repository · **P** partial · *
 | REV-2 | Adjust start/end timestamps | Must | CM | **I** (corrected boundaries) |
 | REV-3 | Accept or reject each candidate. The decision is **reversible**: it can be changed, or cleared to return the candidate to unreviewed (a cleared candidate is not a rejection) | Must | CP/CM/CM3 | **I** (as true/false positive; vocabulary alignment pending) |
 | REV-4 | Show reviewed/remaining counts | Should | T | **I** |
-| REV-5 | **Candidate-level ownership.** Different users may review different candidates of the same video. A saved decision belongs to the user who saved it; only that user, an Administrator, or a Dataset Administrator of that dataset may change or clear it. An override makes the overriding user the owner. Decisions with no recorded owner can be changed only by an Administrator or that Dataset Administrator. Concurrent edits must not silently overwrite each other | Must | CM3/T | **P** (backend enforces ownership and overrides; stale writes are rejected only when the client sends `If-Match`; the review UI does not send it yet and still locks the whole video to its first reviewer) |
+| REV-5 | **Candidate-level ownership.** Different users may review different candidates of the same video. A saved decision belongs to the user who saved it; only that user, an Administrator, or a Dataset Administrator of that dataset may change or clear it. An override makes the overriding user the owner. Decisions with no recorded owner can be changed only by an Administrator or that Dataset Administrator. Concurrent edits must not silently overwrite each other | Must | CM3/T | **I** (backend enforces candidate ownership and overrides; the review UI sends `If-Match`/`If-None-Match` and recovers `412` stale writes) |
 
 ### 3.5 Export and video metadata (EXP)
 
@@ -227,7 +227,7 @@ invitation.
 | # | Open question | Affects | Owner | Status |
 |---|---|---|---|---|
 | 1 | May face-containing videos be sent to Gemini? Conditions? | NFR-8, DET-1 | Customer | **Open — ask 13 Nov** |
-| 2 | Must the export record the reviewer? One reviewer per candidate? | EXP-1, REV-3 | Customer | **Partly closed:** Revised REV-5 confirms one owner per saved decision. Exports must omit reviewer display names (§7 of the review API contract). Current exports still include them. Whether to include reviewer email remains open |
+| 2 | Must the export record the reviewer? One reviewer per candidate? | EXP-1, REV-3 | Customer | **Partly closed:** Revised REV-5 confirms one owner per saved decision. Exports omit reviewer display names (§7 of the review API contract). Whether to include reviewer email remains open |
 | 3 | Dataset = uploaded videos, labelled output, or both? Video in several datasets? | DS-1/2, EXP-1 | Customer | Open |
 | 4 | Confirm the JSON field list; MP4 clips in the export? | EXP-1 | Customer | Open — proposal due 17 Nov |
 | 5 | Include rejected candidates as negatives? | EXP-2 | Customer | Open |

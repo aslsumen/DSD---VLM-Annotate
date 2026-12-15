@@ -314,8 +314,8 @@ role:
 `GET /api/v1/jobs` filters instead of refusing: dataset jobs the caller is not a member of are omitted, legacy
 project jobs are always returned. A search job whose video was deleted has neither `project_id` nor `video_id`;
 it is visible to administrators only and `404` to everyone else. Annotating needs membership, not a write role —
-it is the annotator's job. Note that lazily created annotations (`PUT /candidates/{id}/annotation`) still take
-`reviewer` from the payload; the session identity is not yet written there.
+it is the annotator's job. `PUT /candidates/{id}/annotation` now owns the decision with the authenticated
+`reviewer_user_id`; the payload `reviewer` is legacy and ignored for signed-in callers.
 
 **Exhaustive adapters.** An adapter that reports `exhaustive` (currently `videojev` and `gemini`) returns every event it
 finds: the `max_candidates_per_job` cap does not apply inside the adapter, candidates are ranked by score descending

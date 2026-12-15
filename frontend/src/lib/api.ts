@@ -132,6 +132,8 @@ interface RequestOptions {
   rotated?: boolean;
   /** Sees the raw response (headers) before its body is read. */
   onResponse?: (response: Response) => void;
+  /** Sees the headers of a successful response, after its body is read. */
+  onHeaders?: (headers: Headers) => void;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -448,6 +450,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     const result = await parseResponse<T>(response);
     checkAborted();
     if (options.token === undefined) assertWorkspaceToken(token);
+    options.onHeaders?.(response.headers);
     return result;
   } catch (failure) {
     checkAborted();
@@ -474,6 +477,14 @@ export function candidateThumbnailUrl(candidateId: number): string {
 // --------------------------------------------------------------------------- //
 // Endpoints
 // --------------------------------------------------------------------------- //
+
+async function reviewRequest(path: string, options: RequestOptions) {
+  let etag: string | null = null;
+  const candidate = await request<Candidate>(path, {
+    ...options, onHeaders: headers => { etag = headers.get("ETag"); },
+  });
+  return { candidate, etag: etag as string | null };
+}
 
 export const api = {
   // System
@@ -616,14 +627,16 @@ export const api = {
   deleteExport: (id: number) => request<void>(`/exports/${id}`, { method: "DELETE" }),
 
   // Annotations
-  upsertAnnotation: (candidateId: number, input: AnnotationInput): Promise<Candidate> =>
-    request<Candidate>(`/candidates/${candidateId}/annotation`, {
-      method: "PUT",
-      body: input,
+  getReview: (id: number, signal?: AbortSignal) =>
+    reviewRequest(`/candidates/${id}`, { signal }),
+
+  upsertAnnotation: (id: number, input: AnnotationInput, etag: string | null) =>
+    reviewRequest(`/candidates/${id}/annotation`, {
+      method: "PUT", body: input, headers: etag === null ? { "If-None-Match": "*" } : { "If-Match": etag },
     }),
 
-  deleteAnnotation: (candidateId: number): Promise<void> =>
-    request<void>(`/candidates/${candidateId}/annotation`, { method: "DELETE" }),
+  deleteAnnotation: (id: number, etag: string): Promise<void> =>
+    request<void>(`/candidates/${id}/annotation`, { method: "DELETE", headers: { "If-Match": etag } }),
 
   // Accounts (USR-1, USR-5, NFR-12)
   login: async (email: string, password: string, signal?: AbortSignal): Promise<LoginResponse> =>

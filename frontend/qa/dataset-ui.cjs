@@ -113,6 +113,20 @@ exports.runDatasetUi = async function runDatasetUi({
     await dialog(p).waitFor({state: 'detached'});
     assert.equal(await focused(p), 'outside: Remove New Comer');
     assert.ok((await members()).includes(newcomer));
+    for (const dismissal of ['backdrop', 'Cancel', 'Escape']) {
+      const opener = removeButton(p, 'New Comer');
+      if (dismissal === 'backdrop') {
+        await opener.focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.dialog-backdrop').click({position: {x: 2, y: 2}});
+      } else {
+        await opener.click();
+        if (dismissal === 'Cancel') await dialog(p).getByRole('button', {name: 'Cancel'}).click();
+        else await p.keyboard.press('Escape');
+      }
+      await dialog(p).waitFor({state: 'detached'});
+      assert.equal(await focused(p), 'outside: Remove New Comer');
+    }
     // A typed address enables Add member, so the lock checked below comes from the running removal.
     const submit = p.locator('.members form button[type=submit]');
     await field(p).fill(spare);

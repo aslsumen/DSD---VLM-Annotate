@@ -56,7 +56,6 @@ vlm-annotate-project-<id>-<YYYYMMDD-HHMMSS>.zip   (dataset exports: vlm-annotate
       "final": {"start_seconds": 5.608, "end_seconds": 8.608},
       "clip": {"file": "clips/candidate_00001.mp4", "status": "ready"},
       "note": "synthetic check",
-      "reviewer": "smoke-script",
       "reviewed_at": "2026-11-05T17:07:33+00:00",
       "provenance": {
         "adapter": "mock",
@@ -99,8 +98,8 @@ and `openlabel.json` always preserve the original, unmodified values.
 One row per exported item, UTF-8, comma-separated:
 
 ```csv
-candidate_id,verdict,video_id,video_filename,action_name,start_seconds,end_seconds,proposal_start_seconds,proposal_end_seconds,score,clip_file,reviewer,reviewed_at,note,prompt
-1,true_positive,1,synthetic_2min.mp4,person waves,5.608,8.608,5.108,9.231,0.95,clips/candidate_00001.mp4,smoke-script,2026-11-05T17:07:33+00:00,synthetic check,a person waves at the camera with their right hand
+candidate_id,verdict,video_id,video_filename,action_name,start_seconds,end_seconds,proposal_start_seconds,proposal_end_seconds,score,clip_file,reviewed_at,note,prompt
+1,true_positive,1,synthetic_2min.mp4,person waves,5.608,8.608,5.108,9.231,0.95,clips/candidate_00001.mp4,2026-11-05T17:07:33+00:00,synthetic check,a person waves at the camera with their right hand
 ```
 
 `start_seconds`/`end_seconds` are the **final** interval. Nuance (proposal vs correction) is preserved in the
@@ -152,7 +151,7 @@ Conventions (normative):
 | `action_data.text` | `stream` | Key in `streams` |
 | `action_data.text` | `prompt` | Action description sent to the detector |
 | `action_data.text` | `review_status` | `true_positive`, `false_positive` or `unreviewed` |
-| `action_data.text` | `reviewer`, `reviewed_at` | Only when the candidate has an annotation |
+| `action_data.text` | `reviewed_at` | Only when the candidate has an annotation; annotator identity is deliberately excluded |
 | `action_data.text` | `clip_file` | Only when `clip.file` is set |
 | `action_data.text` | `model`, `model_version` | Detector adapter name and version |
 | `action_data.boolean` | `corrected` | A human correction exists |

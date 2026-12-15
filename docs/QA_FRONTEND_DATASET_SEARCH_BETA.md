@@ -1,3 +1,16 @@
+# Frontend review integrity — 10 December 2026
+
+Judith confirmed reversible decisions, candidate-level ownership, scoped overrides, latest-only export, handling of unowned decisions and full-name display. The finality and video-wide ownership expectations in earlier dated reports describe earlier builds. [PO confirmation](https://github.com/aslsumen/DSD---VLM-Annotate/pull/91#issuecomment-7571246477)
+
+| Requirement | Beta behavior |
+|---|---|
+| REV-3 | Authorized reviewers can change the verdict, interval or note and clear a decision. Reviewed mutations carry the version from the selected candidate. |
+| Revised REV-5 | An annotator can review another candidate on the same video. An authorized override transfers ownership. The original owner’s rejected draft remains available for inspection. |
+| Conflict recovery | The UI keeps the draft on 403, 409 and 412. Inspecting the new version, reapplying local fields and submitting a mutation are separate user actions. |
+| First save | After observing absence the UI sends `If-None-Match: *`. The winner receives 200 and an ETag. A competing authorized editor receives 412. A competing annotator receives 403 with the owner. Both losers preserve their drafts. |
+
+The browser checks use disposable authenticated datasets and API readback. [Commands and observed results, including the historical headerless reproduction and the #94 follow-up](evidence/frontend-review-integrity-20261210.txt)
+
 # OBS-001 frontend dependency remediation — 9 December 2026
 
 After merging `origin/main` at `f882588` into the OBS-001 branch, Vitest and `@vitest/mocker` moved from 3.2.7 to 4.1.12. The installed tree no longer contains `tinypool` (previously 1.1.1). This addresses the affected versions in Dependabot alerts #1–#5 locally. GitHub alert closure is pending a Dependabot scan of the updated default branch.
@@ -76,7 +89,7 @@ The same checks exercise the timeline legend in both themes, upload guidance
 (QA-001), Users and Forgot Password guidance, and cancellation with partial
 results. The search detail can distinguish canceled jobs from worker failures.
 History has only a combined count. For the demo, use preassigned accounts and
-one reviewer per video. Membership management, server review finality (#68),
+one reviewer per video (historical expectation, superseded by candidate-level REV-5). Membership management, server review finality (#68),
 native dataset export (#69), and candidate thumbnails (QA-002) remain open on
 the frontend side; the backend half of membership revocation, dataset export and
 thumbnails landed on 2026-12-08.
@@ -148,7 +161,7 @@ The extended acceptance runs can exit nonzero for the two known failures. The se
 | NFR-7, REV-3 | Hidden candidate and empty filter, buttons and shortcut | Browser + API readback | New | Three browsers | Zero decisions while no row matches | PASS zero PUTs, zero persisted decisions | [Regression](../frontend/qa/beta.cjs), [selection](../frontend/src/pages/ReviewPage.tsx) | Original Safari post-click clock observation remains unconfirmed |
 | DS-3, USR-3 | Old bookmark with colliding IDs | Router unit + browser | New | Three browsers | Open dataset selection. Native links keep working | PASS | [Router tests](../frontend/src/lib/router.test.ts), [collision fixture](../frontend/qa/beta.cjs) | Old bookmarks require reselection |
 | REV-2 | Invalid intervals | Browser + unit | Existing + new | Three browsers | Prevent invalid write and immediately show error | PASS invalid PUT prevention. FAIL immediate feedback and disabled decisions | [Interval cases](../frontend/qa/integration.cjs), [before-submit test](../frontend/qa/beta.cjs) | Non-blocking UX defect |
-| REV-3/5 | Concurrent final decisions and one reviewer per video | API race + source | New | Two authenticated actors, SQLite | Exactly one writer, conflict for other | FAIL both returned 200. Later verdict persisted | [Race](../frontend/qa/beta.cjs), [upsert](../backend/app/api/candidates.py) | External #68. Client infers owner within current search |
+| REV-3/5 | Concurrent final decisions and one reviewer per video (historical, before revised REV-5) | API race + source | New | Two authenticated actors, SQLite | Exactly one writer, conflict for other | FAIL both returned 200. Later verdict persisted | [Race](../frontend/qa/beta.cjs), [upsert](../backend/app/api/candidates.py) | External #68. Client infers owner within current search |
 | EXP-1, US-4 | Native dataset export and safe unavailable state | Browser + contract | Migrated | Three browsers | Manager sees availability truthfully, annotator denied, native reviewed JSON deliverable | PASS notice/role guard. BLOCKED native export | [Export](../frontend/src/pages/ExportPage.tsx), [integration](../frontend/qa/integration.cjs) | External #69 |
 | EXP-1/2, ENG-7 | Legacy project ZIP, schemas, final bounds, clip identity | Browser fixture + ZIP inspection | Existing + extended | Three browsers, mock worker, real FFmpeg | Valid JSON and reviewed timestamps, adjusted clip matches final bounds | PASS metadata. FAIL clip recut | [ZIP verifier](../frontend/qa/verify-openlabel.py), [export tests](../backend/tests/test_export_openlabel.py) | Preview 0–3.941 s vs final 0.137–1.843 s. Archive bytes match proposal preview |
 | NFR-1 | Desktop release compatibility | Browser | Extended harness | See compatibility table | Chrome, Firefox and Edge acceptance | BLOCKED full sign-off | [Machine output](evidence/frontend-dataset-search-beta-20261203.txt) | Essential desktop workflows passed in retail Chrome, Edge and Firefox. Native Safari was exercised manually. Safari WebDriver timed out. Firefox has narrower timing and export coverage |

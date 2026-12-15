@@ -65,10 +65,6 @@
               "val": "true_positive"
             },
             {
-              "name": "reviewer",
-              "val": "reviewer-a"
-            },
-            {
               "name": "reviewed_at",
               "val": "2026-11-28T18:56:11.488688+00:00"
             },
@@ -147,10 +143,6 @@
             {
               "name": "review_status",
               "val": "true_positive"
-            },
-            {
-              "name": "reviewer",
-              "val": "reviewer-b"
             },
             {
               "name": "reviewed_at",
