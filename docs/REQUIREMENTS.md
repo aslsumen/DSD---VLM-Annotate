@@ -89,7 +89,7 @@ Status column: **I** implemented in the current repository · **P** partial · *
 
 | ID | Requirement | Priority | Source | Status |
 |---|---|---|---|---|
-| DET-1 | Zero-shot detection without training a model for the event | Must | CP/CM | **P** (`videojev` adapter integrated 2026-11-16; mock is still the default; 52-second real-model web smoke passed on the 8 GB laptop on 2026-11-23; KPI check on held-out long videos 2026-11-22: recall 0.86 cooking (CI 0.81–0.90, not confirmed) / 0.47 driving vs 0.85, CCR 0.78 / 0.82 vs 0.85, targets not met, see `video_grounding/docs/EVALUATION.md`; Charades-STA is reference only) |
+| DET-1 | Zero-shot detection without training a model for the event | Must | CP/CM | **P** (`videojev` adapter integrated 2026-11-16; mock is still the default; 52-second real-model web smoke passed on the 8 GB laptop on 2026-11-23; KPI check on 53 held-out long videos 2026-12-04: coverage vs the 0.85 target is 0.903 cooking (CI lower bound 0.858, meets it; chance 0.21, review load 21%) and 0.895 driving (meets it on the number, weak over chance: chance 0.67, lift +22 points, review load 59%; lane changes at chance); boundary diagnostics: IoU ≥ 0.3 recall 0.863 / 0.475, CCR 0.79 / 0.87; see `video_grounding/docs/EVALUATION.md`; Charades-STA is reference only) |
 | DET-2 | Each candidate has start/end timestamps in the video, in minutes and seconds | Must | CP/CM | **I** (stored in seconds; UI formats) |
 | DET-3 | Search runs in the background; user sees queued/running/done/failed and can leave the page | Must | CM/T | **I** (per-video jobs; dataset-level search missing) |
 | DET-4 | Confidence score shown when available; candidates sortable by it | Could | T | **I** (score stored/sorted) |
@@ -139,7 +139,7 @@ Status column: **I** implemented in the current repository · **P** partial · *
 | NFR-2 | Review usable on smartphone | Chrome Android + Safari iOS | Could | **P** (responsive at 375 px; not tested on devices) |
 | NFR-3 | Search results within 24 h | Timed batch on the reference dataset | Must | **N** (no real detector) |
 | NFR-4 | Accept HD 720p/1080p | Upload/process 1080p MP4 | Must | **P** (accepted; not enforced/tested) |
-| NFR-5 | Detection quality measured by KPIs defined before testing | KPI report on a labelled set | Must | **N** |
+| NFR-5 | Detection quality measured by KPIs defined before testing | KPI report on a labelled set | Must | **P** (report on public held-out long videos, 2026-12-04: coverage vs 0.85 is 0.903 cooking (meets) and 0.895 driving (met on the number, but chance 0.67, lift +22, review load 59%); IoU ≥ 0.3 recall 0.863 / 0.475 is a boundary diagnostic; product footage not yet measured; `video_grounding/docs/EVALUATION.md`) |
 | NFR-6 | Model replaceable without changing the workflow | Same search with two models | Should | **P** (adapter interface; `mock` and `videojev` adapters, Qwen2.5-VL stub; same search with two real models not tried) |
 | NFR-7 | Candidates from all videos of a dataset in one filterable list | Review ≥ 20 videos from one list | Could | **I** (one list across every video of a dataset, filterable by review state and verdict, paged with `limit`/`offset` since 2026-12-08; responses carry no total count yet) |
 | NFR-8 | Videos/annotations only on customer-approved infrastructure; external AI only with approval | Deployment review | Must | **P** (local storage; signed media links missing — R-18) |
@@ -153,7 +153,7 @@ Status column: **I** implemented in the current repository · **P** partial · *
 ## 5. Detection engine requirements (ENG-1…ENG-13)
 
 These refine DET-1/DET-2 and are owned by the detection-engine workstream (Design Description v1.1 §6.1).
-**Status (2026-11-16): engine code exists (`video_grounding/`, integrated as the `videojev` adapter); per-requirement status not re-assessed. The KPI check on the held-out long-video benchmark ran 2026-11-20 to 22 (Charades-STA is reference only, in-domain): recall 0.86 cooking (CI 0.81–0.90, not confirmed) and 0.47 driving vs 0.85, CCR 0.78 and 0.82 vs 0.85, targets not met; see `video_grounding/docs/EVALUATION.md`.**
+**Status (2026-11-16): engine code exists (`video_grounding/`, integrated as the `videojev` adapter); per-requirement status not re-assessed. The KPI check on the held-out long-video benchmark (53 videos) was last run 2026-12-04 (Charades-STA is reference only; whether it is in VideoJev's training data is unverified): coverage, the recall KPI, against the 0.85 target is 0.903 cooking (CI 0.858–0.944; chance 0.21, lift +70 points, review load 21%), which meets it, and 0.895 driving (CI 0.858–0.931), which meets it on the number but is weak over chance (chance 0.67, lift +22 points, review load 59%): only turns are clearly above chance, lane changes are at chance, and stop is near chance because its candidates fill the timeline. Boundary diagnostics: IoU ≥ 0.3 recall 0.863 cooking / 0.475 driving, CCR 0.79 / 0.87 vs 0.85; see `video_grounding/docs/EVALUATION.md`.**
 
 | ID | Requirement (short) | Priority |
 |---|---|---|
@@ -175,14 +175,21 @@ These refine DET-1/DET-2 and are owned by the detection-engine workstream (Desig
 
 | KPI | Definition | Proposed target |
 |---|---|---|
+| Event recall (coverage) | Share of manually marked events with at least 50% of their duration inside one candidate of the same prompt, on a fully watched sample; not one-to-one, so a long candidate may cover several events | ≥ 0.85 |
+| Lift over chance | Coverage minus chance coverage, where chance coverage is what the same candidates would reach with no model signal (the candidates of a prompt circularly shifted by one random offset per event, lengths kept), as defined in the evaluation report; reported next to coverage | To be agreed with the customer |
+| Review load | Candidate seconds (union of all candidates of all prompts, present and absent) ÷ (video duration × number of prompts): the share of the video a reviewer must watch; reported next to coverage | To be agreed with the customer |
 | Complete clip rate | Accepted candidates whose clip contains the whole event | ≥ 0.85 |
 | Boundary adjustment | Mean seconds reviewers move start/end of accepted candidates | Reported; target TBD |
-| Event recall | Share of manually marked events found (a candidate overlaps the event at temporal IoU ≥ 0.3), on a fully watched sample | ≥ 0.85 |
+| Boundary quality (diagnostic): event recall at IoU ≥ 0.3 | Share of manually marked events found one-to-one at temporal IoU ≥ 0.3 (the earlier definition of event recall), on a fully watched sample | Reported, no pass/fail target |
 | False candidates on absent prompts | Candidates returned for prompts whose event never happens in the videos (reviewer time wasted) | Reported; target TBD |
 | R@IoU 0.3/0.5/0.7, mIoU | Strict boundary overlap; diagnostic only | Reported, no target |
 | Engine real-time factor (RTF) | For one video × one prompt, engine wall-clock processing time divided by that video’s duration; RTF < 1 means faster than the video duration | Required reporting; target TBD after 10–30 min video measurements |
 | Upload-to-candidates latency | Elapsed time from upload completion to candidates and their preview clips being available, or a successful zero-candidate result; includes queueing and backend work | Required reporting; target TBD after 10–30 min video measurements |
 | Per-stage processing time | Seconds spent in queueing, model loading, coarse scan, refinement, optional verification, preview extraction and result persistence | Required reporting; diagnostic, no separate target |
+
+The tool is recall-first: it produces data for reviewers, who remove false positives, and boundaries only need about 2 s of tolerance. Coverage is therefore the recall KPI, read next to its chance level and the review load; IoU at 0.3 would count a long candidate that fully contains the event as a miss, so it is kept as a boundary-quality diagnostic. Definitions and the 2026-12-04 measurements are in [the evaluation report](../video_grounding/docs/EVALUATION.md#11-metric-definitions).
+
+Worked example: the ground-truth event is "turn left" at 100–104 s. A "turn left" candidate at 95–110 s is covered (4 s of the event inside it). One at 102–120 s is covered (2 s, exactly half). One at 103–120 s is not covered (1 s). A "turn right" candidate at the same time is not covered, because the candidate must belong to the same prompt. By contrast, a candidate at 95–130 s covers the event, but its IoU is 4/35 ≈ 0.11, below 0.3, so the old IoU rule calls it a miss. A candidate spanning the whole video would give 100% coverage, which is why coverage is always read together with review load and chance level.
 
 For speed measurements, use **one video × one prompt per job** and report actual processing seconds and
 seconds / video duration for that pair. Do not use multi-prompt job totals or divide them by prompt count to

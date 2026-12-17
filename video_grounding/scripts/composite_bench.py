@@ -1,6 +1,7 @@
 """YouCook2 and BDD-X composite benchmarks: the main accuracy check.
 
-VideoJev was trained on Charades-STA, so charades_sta.py is only a reference; these two sets are held out.
+Charades-STA may be in VideoJev's training data (unverified), so charades_sta.py is only a reference;
+these two sets are held out.
 Each benchmark joins several long source videos into one composite (854x480, 30 fps) and every prompt
 searches the whole composite, so a prompt can match several times and other videos act as distractors.
 Some prompts never happen in the composite ("absent" prompts); every event they get is a false positive.
@@ -13,7 +14,6 @@ bddx downloads from the BDD100K video zip and needs remotezip (uv run --with rem
 from __future__ import annotations
 
 import json
-import statistics
 import subprocess
 import sys
 from pathlib import Path
