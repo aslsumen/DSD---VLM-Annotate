@@ -38,6 +38,8 @@ The product is recall-first: reviewers filter false positives and boundaries onl
 | In-clip rate (`in_clip_all`) | GT events lying inside one same-prompt candidate's exported clip padded by 2 s, ÷ all GT events. Unlike CCR it is not conditional on an IoU hit. |
 | Review load | Σ over all prompts (present and absent) of the union length of that prompt's candidates (overlaps merged, clipped to the video) ÷ (video duration × number of prompts), aggregated as Σ candidate seconds ÷ Σ (duration × prompts) over videos. It measures candidate timeline occupancy per prompt: the fraction of the video a reviewer must watch if every prompt is reviewed in full. Actual human annotation time also depends on clip padding, replay and review decisions. |
 
+Worked example: the ground-truth event is "turn left" at 100–104 s. A "turn left" candidate at 95–110 s is covered (4 s of the event inside it). One at 102–120 s is covered (2 s, exactly half). One at 103–120 s is not covered (1 s). A "turn right" candidate at the same time is not covered, because the candidate must belong to the same prompt. By contrast, a candidate at 95–130 s covers the event, but its IoU is 4/35 ≈ 0.11, below 0.3, so the old IoU rule calls it a miss. A candidate spanning the whole video would give 100% coverage, which is why coverage is always read together with review load and chance level.
+
 IoU ≥ 0.3 recall, CCR, mean boundary adjustment and the candidate counts are kept as diagnostics. `score --only IDS_FILE` restricts scoring to the listed video ids (one per line), for example to report a tuning subset and a subset excluded from the tuning diagnosis separately.
 
 ### 1.2 2026-12-04 Baseline (current)

@@ -189,6 +189,8 @@ These refine DET-1/DET-2 and are owned by the detection-engine workstream (Desig
 
 The tool is recall-first: it produces data for reviewers, who remove false positives, and boundaries only need about 2 s of tolerance. Coverage is therefore the recall KPI, read next to its chance level and the review load; IoU at 0.3 would count a long candidate that fully contains the event as a miss, so it is kept as a boundary-quality diagnostic. Definitions and the 2026-12-04 measurements are in [the evaluation report](../video_grounding/docs/EVALUATION.md#11-metric-definitions).
 
+Worked example: the ground-truth event is "turn left" at 100–104 s. A "turn left" candidate at 95–110 s is covered (4 s of the event inside it). One at 102–120 s is covered (2 s, exactly half). One at 103–120 s is not covered (1 s). A "turn right" candidate at the same time is not covered, because the candidate must belong to the same prompt. By contrast, a candidate at 95–130 s covers the event, but its IoU is 4/35 ≈ 0.11, below 0.3, so the old IoU rule calls it a miss. A candidate spanning the whole video would give 100% coverage, which is why coverage is always read together with review load and chance level.
+
 For speed measurements, use **one video × one prompt per job** and report actual processing seconds and
 seconds / video duration for that pair. Do not use multi-prompt job totals or divide them by prompt count to
 infer product speed. Record the exact prompt, hardware (GPU/VRAM and CPU/RAM), code/model revision, video
