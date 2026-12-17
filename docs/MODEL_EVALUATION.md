@@ -1,15 +1,19 @@
 # Model and Test-Data Evaluation
 
-**Status:** model-selection context and current experiment summary · **Updated:** 2026-11-22
+**Status:** model-selection context and current experiment summary · **Updated:** 2026-12-04
 
 The experiment report is [Detection engine evaluation](../video_grounding/docs/EVALUATION.md). It contains the
 new KPI results on 53 long videos, the comparison with Gemini Decision under the same engine workflow, and
 paired ablations, with definitions, conclusions and saved score files. This document keeps the model-selection,
 hardware and dataset context; the experiment report is the source of measured results.
 
-VideoJev found 258/300 cooking events and 112/238 driving events. Cooking recall reaches the 85% target as a
-point estimate; driving recall and both complete clip rates remain below it. These are public-dataset results,
-not customer-footage validation. `mock` remains the default product adapter.
+On the 2026-12-04 run of 53 held-out long videos, coverage, the recall KPI (target 85%), is 90.3% for cooking
+(CI lower bound 85.8%, chance 20.8%, review load 21.0%) and 89.5% for driving (CI lower bound 85.8%). Cooking
+meets the target with a large margin over chance. Driving meets it on the number, but its chance level is 67.3%
+(lift +22 points) and its review load 59.1%, so it is met on coverage and weak over chance: only turns are clearly
+above chance, and lane changes are at chance. The older one-to-one IoU ≥ 0.3 recall (86.3% cooking, 47.5% driving)
+is kept as a boundary diagnostic. These are public-dataset results, not customer-footage validation. `mock`
+remains the default product adapter.
 
 > **As-built detail for the implemented prototype:** [docs/as-built/IMPLEMENTED_BASELINE_2026-11-05.md](as-built/IMPLEMENTED_BASELINE_2026-11-05.md).
 
@@ -76,21 +80,29 @@ use public/team footage for API experiments and keep the self-hosted path for cu
 ### 5.1 Current experiment evidence
 
 [ADR-0007](decisions/ADR-0007-videojev-zero-shot-grounding-adapter.md) connects the VideoJev engine to the job
-queue. The current quality check is the 2026-11-20 to 22 long-video run, with one job per video and Gemini
-verification disabled. All 53 videos completed. Intervals below are 95% bootstrap confidence intervals over
-videos; they describe sampling uncertainty rather than an additional acceptance rule.
+queue. The current quality check is the 2026-12-04 long-video run (47 videos on Colab L4, 6 ROAD videos on the
+RTX 3070 laptop), with one job per video and Gemini verification disabled. All 53 videos completed. Intervals
+below are 95% bootstrap confidence intervals over videos; they describe sampling uncertainty rather than an
+additional acceptance rule. It reproduces the 2026-11-22 IoU recall (cooking 86.0% to 86.3%, driving 47.1% to
+47.5%).
 
 | KPI | YouCook2 cooking, 33 videos | ROAD driving, 20 videos |
 |---|---|---|
-| Recall, target ≥ 85% | 86.0% [81.1%, 90.3%], 258/300 | 47.1% [39.5%, 56.1%], 112/238 |
-| Complete clip rate, target ≥ 85% | 77.5% [70.3%, 84.7%] | 82.1% [72.5%, 91.5%] |
-| Mean boundary adjustment | 4.2 seconds | 7.9 seconds |
-| Candidates per present / absent prompt | 5.85 / 3.47 | 9.20 / 8.39 |
+| Coverage (recall KPI), target ≥ 85% | 90.3% [85.8%, 94.4%] | 89.5% [85.8%, 93.1%] |
+| Chance coverage / lift (no target yet) | 20.8% / +69.6 pts | 67.3% / +22.2 pts |
+| Review load (share of video × prompts to watch; no target yet) | 21.0% | 59.1% |
+| Complete clip rate, target ≥ 85% | 79.2% [72.0%, 85.9%] | 86.7% [78.7%, 94.5%] |
+| Boundary diagnostic: event recall at IoU ≥ 0.3 (no pass/fail target) | 86.3% [80.9%, 91.0%], 259/300 | 47.5% [39.7%, 56.7%], 113/238 |
+| Mean boundary adjustment | 3.9 seconds | 6.8 seconds |
+| Candidates per present / absent prompt | 5.72 / 3.56 | 9.36 / 8.30 |
 
-An oracle reviewer accepts one-to-one matches at temporal IoU ≥ 0.3. Complete clip rate uses those matches as
-its denominator and allows up to 2 seconds missing at either clip end. It does not account for missed events.
-Cooking recall is uncertain around the target; driving misses lateral moves, most stops and most overtakes.
-Both domains still impose substantial candidate-review work.
+Coverage counts an event as found when at least 50% of it lies inside one candidate of the same prompt; it is not
+one-to-one, which suits a recall-first tool whose reviewers remove false positives. An oracle reviewer accepts
+one-to-one matches at temporal IoU ≥ 0.3; complete clip rate uses those matches as its denominator and allows up
+to 2 seconds missing at either clip end, and neither accounts for missed events. In driving only left and right
+turns are clearly above chance; stops and both lane changes sit at or near chance (their candidates fill most of the video, so near-100%
+coverage says little) and overtake has only 12 events. Both domains still impose substantial candidate-review
+work, and an absent driving prompt still returns 8.3 candidates against 9.4 for a present one.
 
 The Gemini Decision detector comparison used the same engine workflow and fixed sampling/fusion parameters,
 with verification off for both backends. It covered three earlier composites, not the 53 long videos. On its
@@ -101,7 +113,8 @@ The ablations support the denser sampling and provisional `min_event_score=0.5` 
 4 fps refinement and simple fusion narrowing did not improve the tested results. Verification on the small
 cooking composites reduced candidates from 585 to 75 without losing matched GT events, but on BDD-X it lost
 9/34 matched events. Product verification therefore remains off. Charades-STA is used only for the relevant
-paired parameter experiments because it is in-domain for VideoJev.
+paired parameter experiments; the VideoJev paper lists TimeLens-100K and TimeLens2-93K as training data, so
+whether Charades-STA is in-domain for the model is unverified.
 
 Speed reporting uses **one video × one prompt per backend job**, with actual job processing seconds and
 job RTF = those seconds / video duration. A 2026-11-22 API/worker test on main base `a1b8279` plus cache changes
@@ -152,8 +165,8 @@ customer footage and is **not yet executed**.
 | Metrics | Event recall, R@IoU 0.3/0.5/0.7, complete-clip rate, boundary adjustment (seconds), proposals per minute, engine real-time factor (RTF), upload-to-candidates latency, per-stage processing time, peak VRAM |
 | Protocol | One prompt per video; windowed inference with fixed config; record model revision, prompt template, hardware, video duration/resolution, verification setting and model-loaded state; measure cold and warm runs separately |
 | Speed protocol | Time one video × one prompt per job; report actual seconds and seconds / video duration for each pair. Separate model cold starts, model-warm/cache-empty searches and cache reuse; never infer product speed by averaging multi-prompt jobs. Measure representative 10–30 min pairs. For upload-to-candidates latency, include queueing, inference, persistence and preview extraction; exclude upload transfer and report manual delays. Report failures, sample count and median/p90 only for repeated runs. Thresholds TBD; report quality under the same configuration (REQUIREMENTS.md §6) |
-| Reporting | `video_grounding/docs/EVALUATION.md`, with definitions, configuration, conclusions and linked score snapshots under `video_grounding/benchmarks/results/2026-11-22/` |
-| Reference | Held-out long videos (YouCook2, ROAD) for accuracy, Charades-STA as in-domain reference only; TimeLens-Bench for KPI comparison; MEVA/DMD for customer-domain demos |
+| Reporting | `video_grounding/docs/EVALUATION.md`, with definitions, configuration, conclusions and linked score snapshots under `video_grounding/benchmarks/results/` (`2026-12-04/` for the current baseline, `2026-11-22/` for the previous measure) |
+| Reference | Held-out long videos (YouCook2, ROAD) for accuracy, Charades-STA as reference only (possibly in-domain, unverified); TimeLens-Bench for KPI comparison; MEVA/DMD for customer-domain demos |
 
 ## 9. Risks
 
@@ -161,7 +174,7 @@ customer footage and is **not yet executed**.
 |---|---|---|
 | No written approval for cloud API on face videos | Blocks the Gemini verify stage only (off in the adapter); detection is self-hosted | Keep verify off; self-hosted VideoJev for customer data |
 | Gemini Decision time-cell scoring loses recall under the tested fixed engine configuration | Missed candidates | Keep VideoJev as the detector; the experimental Gemini backend comparison and its limits are in §5.1; human review mandatory |
-| VideoJev-4B misses KPI targets on product footage | Rework | Charades-STA (in-domain reference) misses SPEC targets (EVALUATION.md); held-out long videos also miss or do not confirm them (recall 0.86 cooking, 0.47 driving, 2026-11-22); product-footage run pending; human review mandatory |
+| VideoJev-4B misses KPI targets on product footage | Rework | Charades-STA (reference only) misses SPEC targets (EVALUATION.md); held-out long videos (2026-12-04) meet the 0.85 coverage target (cooking 0.903, driving 0.895) but driving is weak over chance (0.67) and complete clip rate for cooking is 0.79; product-footage run pending; human review mandatory |
 | Test-dataset licences non-commercial | Cannot publish results | Clarify with customer; use MEVA for demos |
 | Key expiry/leak | Operational and security incident | Secure channel, env vars, rotation, never commit |
 | KPI targets unconfirmed | Cannot declare success | Confirm on 13 Nov |

@@ -11,8 +11,8 @@ Target 80–85 % of declared capacity once the table is filled.
 > **Status note 2026-11-16 (detector work):** the plan above is unchanged. The real detector is VideoJev-4B
 > through the `videojev` adapter ([ADR-0007](decisions/ADR-0007-videojev-zero-shot-grounding-adapter.md)), not
 > Gemini; Gemini exists only as an optional engine verify stage, off in the adapter. S3-11 is superseded,
-> S3-12 is done (Charades-STA only), S3-13 is partly done (engine `eval` CLI). Charades-STA is reference only (VideoJev
-> was trained on it); the SPEC target check moved to the held-out long-video benchmark (S3-17, done 2026-11-22: recall 0.86 cooking /
+> S3-12 is done (Charades-STA only), S3-13 is partly done (engine `eval` CLI). Charades-STA is reference only (it may
+> be in VideoJev's training data, unverified); the SPEC target check moved to the held-out long-video benchmark (S3-17, done 2026-11-22: recall 0.86 cooking /
 > 0.47 driving vs 0.85, targets not met or not confirmed; `video_grounding/docs/EVALUATION.md`). A 52-second public clip passed the real VideoJev web smoke on the RTX 3070 laptop on 2026-11-23.
 
 ## 1. Committed scope (Must)

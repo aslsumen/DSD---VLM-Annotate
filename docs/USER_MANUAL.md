@@ -141,7 +141,7 @@ include unreviewed items.
 | Limitation | Effect | Planned |
 |---|---|---|
 | Mock candidate generation (default adapter) | Intervals are plausible but arbitrary | Use the `videojev` adapter on a GPU worker; the real-model web smoke passed on a public clip. Product footage still needs validation |
-| Real detector quality | Held-out long videos (2026-11-22): recall 0.86 cooking and 0.47 driving vs the 0.85 target; on driving, turns are found but lane moves, overtakes and most stops are missed; a prompt for something not in the video still returns about 3.5 candidates per cooking video and 8.4 per driving video | Human review of every candidate; validation on product footage |
+| Real detector quality | Held-out long videos (2026-12-04): coverage 0.903 cooking and 0.895 driving vs the 0.85 target, but the driving chance level is 0.67; on driving, turns are found but lane changes sit at chance level and stops are hard to judge because candidates fill most of the timeline; a prompt for something not in the video still returns about 3.6 candidates per cooking video and 8.3 per driving video | Human review of every candidate; validation on product footage |
 | Single worker | One long job delays others | Parallel workers with PostgreSQL (later) |
 | No multi-user accounts **in the UI** | One shared optional token | Accounts, global roles, invitations and sessions exist in the API (2026-11-19/25); the sign-in screens are Sprint 3 work |
 | No bulk review | One label at a time | Deferred (OPT-05) |

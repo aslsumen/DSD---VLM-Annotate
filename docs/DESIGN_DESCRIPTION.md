@@ -173,14 +173,14 @@ Full API contract: [REVIEW_API_CONTRACT.md](REVIEW_API_CONTRACT.md).
 
 ### 8.1 Why the engine is built this way
 
-Charades-STA numbers below are reference only: VideoJev was trained on it (`video_grounding/docs/EVALUATION.md`).
+Charades-STA numbers below are reference only: it may be in VideoJev's training data (the paper lists TimeLens-100K and TimeLens2-93K; unverified), so they may be in-domain (`video_grounding/docs/EVALUATION.md`).
 
 | Decision point | Choice | Why (evidence) |
 |---|---|---|
 | Detector | A temporal-grounding model (VideoJev-4B), not a captioning VLM | It returns a per-frame score curve, so boundaries come from scores rather than from text the model writes; it runs on the 8 GB dev GPU with CPU offload (ADR-0007). |
 | Long videos | Overlapping 30 s windows, 20 s stride | One model call sees at most 32 frames. Overlap means an event cut by one window edge is seen whole by its neighbour; fusion down-weights window edges. |
 | Two passes | Cheap coarse scan (1 fps / 32), then refine only around candidates (2 fps / 64) | The coarse pass decides *where*, refine decides *the boundaries*, so dense sampling is paid only near events. Doubling coarse sampling (0.5 → 1 fps) raised recall 0.598 → 0.672 and halved queries with no event (21.3% → 10.9%). Refining at 4 fps / 120 frames did not help (R1@0.5 0.440 vs 0.486) and cost 1.6× the refine time, so 2 fps stays. |
-| Turning a curve into events | 0.5 s grid, hysteresis 0.25 / 0.15, then `min_event_score` | Hysteresis keeps a noisy curve from splitting one action into fragments. Narrower fusion (higher segment threshold, trimming to 50% of peak) made every length bin worse: wide events come from the model scoring a long stretch high, not from fusion. `min_event_score` 0.9 → 0.5 gave recall +8.1 points and cut queries with no event 12.3% → 1.1% for −3.1 points precision; checked on the held-out long videos (3.5 candidates per absent cooking prompt, 8.4 per absent driving prompt): kept, but on driving it does not separate present from absent prompts. |
+| Turning a curve into events | 0.5 s grid, hysteresis 0.25 / 0.15, then `min_event_score` | Hysteresis keeps a noisy curve from splitting one action into fragments. Narrower fusion (higher segment threshold, trimming to 50% of peak) made every length bin worse: wide events come from the model scoring a long stretch high, not from fusion. `min_event_score` 0.9 → 0.5 gave recall +8.1 points and cut queries with no event 12.3% → 1.1% for −3.1 points precision; checked on the held-out long videos (3.6 candidates per absent cooking prompt, 8.3 per absent driving prompt, against 9.4 per present driving prompt): kept, but on driving it does not separate present from absent prompts. |
 | Verify stage | Optional yes/no check *after* refine that can only remove events | It asks about the final clip, so it judges what the reviewer would see, costs one call per event, and can never move a boundary. Added because of false events on other test sets: on one YouCook2 composite the model proposed 134 false events next to 13 true ones, and absent prompts (actions not in the video) still produced events. Qwen3-VL-4B (offline) fixed the absent prompts but did not help on driving footage. `gemini-decision-1` removed 197/220 false cooking events with 0/26 true ones lost, and all 88 absent-prompt events. |
 | Verify default | Off; always off in the product adapter | On driving footage it cost recall (BDD-X: 8/36 true events lost; Nexar crashes: 1/8 kept). On Charades, where every query happens, it removed 35% of false events for −14 points recall. The human reviewer already removes false events, and keeping it off means no footage leaves the machine. |
 | Failure handling | SQLite journal per window, stable `event_id`, OOM ladder | Hours-long jobs resume after a crash (a real run killed with `kill -9` at unit 189 resumed from there); an OOM lowers the frame count instead of failing the job. |
@@ -267,7 +267,7 @@ is documented in `docs/API_CONTRACTS.md`; it will be migrated, not maintained in
 
 | Decision | Options | Depends on |
 |---|---|---|
-| Detection model | VideoJev-4B chosen as first real detector (ADR-0007); Gemini verify optional/off; Qwen-VL stub | Held-out long videos 2026-11-22: recall 0.86 cooking / 0.47 driving vs 0.85, targets not met or not confirmed (EVALUATION.md); Charades-STA is reference only; product-footage validation |
+| Detection model | VideoJev-4B chosen as first real detector (ADR-0007); Gemini verify optional/off; Qwen-VL stub | Held-out long videos 2026-12-04: coverage vs the 0.85 target 0.903 cooking (meets it; chance 0.21) / 0.895 driving (met on the number, weak over chance 0.67, lift +22; lane changes at chance); IoU ≥ 0.3 recall 0.863 / 0.475 as boundary diagnostic (EVALUATION.md); Charades-STA is reference only; product-footage validation |
 | Compute | Gemini API / 12 GB laptop / 24 GB GPU / AWS | Customer + supervisors |
 | Hosting | Customer / university / cloud | Supervisors |
 | JSON schema | Team proposal §9 / customer example | Customer (by 2026-11-17) |

@@ -233,7 +233,7 @@ Read more: [Architecture](docs/ARCHITECTURE.md) · [Design Description](docs/DES
 
 Sprint 3 is in progress (2026-11-16 → 2026-11-29; Alpha gate 29 Nov). `main` contains the tested vertical slice
 (mock adapter is the default), the opt-in `videojev` adapter and the `video_grounding` engine (Linux/WSL2 only).
-Held-out long-video recall was 0.86 for cooking and 0.47 for driving. Charades-STA serves as an in-domain reference.
+On held-out long videos (2026-12-04), coverage against the 0.85 target was 0.903 for cooking (meets it) and 0.895 for driving (meets it on the number, but its chance level is 0.67 and lane changes are at chance); IoU ≥ 0.3 recall, a boundary diagnostic, was 0.863 and 0.475. Charades-STA is a reference only (possibly in-domain for the model, unverified).
 See [MODEL_EVALUATION.md](docs/MODEL_EVALUATION.md).
 
 Accounts, global roles, invitations, sessions, datasets, memberships (including revocation), searches (fan-out,

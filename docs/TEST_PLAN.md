@@ -167,7 +167,7 @@ video playback (`<video>` cannot send the bearer header — R-18).
 | No 10–30 min customer video run through the web flow | NFR-02 claims unproven | S2-17 by 2026-11-13 |
 | Browser E2E is not committed as a repeatable test | Regressions can slip | Add Playwright in Sprint 4 (PB-42) |
 | Retry/cancel/zip-download not browser-tested | Lower confidence in edge paths | Manual pass before 2026-11-15 gate |
-| Real-model validation on product footage | The 52-second public-clip web smoke passed on the RTX 3070 laptop on 2026-11-23. Held-out long-video recall was 0.86 for cooking and 0.47 for driving, with complete-clip rates of 0.78 and 0.82. See the [release notes](RELEASE_NOTES.md) and [evaluation report](../video_grounding/docs/EVALUATION.md) | Sprint 3 Alpha gate, measured evidence |
+| Real-model validation on product footage | The 52-second public-clip web smoke passed on the RTX 3070 laptop on 2026-11-23. Held-out long-video coverage (2026-12-04) was 0.903 for cooking and 0.895 for driving against a 0.85 target, with chance levels of 0.21 and 0.67 and complete-clip rates of 0.79 and 0.87; IoU ≥ 0.3 recall, a boundary diagnostic, was 0.863 and 0.475. See the [release notes](RELEASE_NOTES.md) and [evaluation report](../video_grounding/docs/EVALUATION.md) | Sprint 3 Alpha gate, measured evidence |
 | No load/concurrency test | Single-worker assumption undocumented | Documented; revisit with Postgres |
 | Postgres untested | Portability claim | Add CI job when deployment needs it |
 | Token mode breaks media playback (R-18) | Cannot deploy protected | Signed media URLs (PB-41) before any protected deployment |

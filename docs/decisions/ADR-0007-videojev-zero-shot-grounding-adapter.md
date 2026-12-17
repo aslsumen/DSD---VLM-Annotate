@@ -15,8 +15,8 @@ Evidence (Charades-STA test subset, 300 videos / 822 queries, VideoJev-4B, befor
 refine took about 0.66× the video duration on an RTX 3070 Laptop 8 GB in that historical multi-query run; this is not a single-prompt product timing (current measurements: `video_grounding/docs/PERFORMANCE.md`). At the earlier default 0.9: recall 0.690,
 R1@0.5 0.460. Below the SPEC targets either way (`video_grounding/docs/EVALUATION.md`).
 
-*Note 2026-11-16 (later): this evidence is reference only. VideoJev was trained on Charades-STA, so these scores are
-in-domain and do not support accuracy claims. It supports the integration and timing, not the accuracy. Main accuracy
+*Note 2026-11-16 (later): this evidence is reference only. Charades-STA may be in VideoJev's training data (the paper lists
+TimeLens-100K and TimeLens2-93K; unverified), so these scores may be in-domain and do not support accuracy claims. It supports the integration and timing, not the accuracy. Main accuracy
 benchmarks are now held-out sets (first small composites, `video_grounding/scripts/composite_bench.py`; since 2026-11-20 long videos, `video_grounding/scripts/heldout_bench.py`);
 `min_event_score` 0.5 is provisional until re-checked there. The integration decision itself stands.*
 
