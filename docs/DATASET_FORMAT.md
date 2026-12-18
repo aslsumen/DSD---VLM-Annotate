@@ -18,7 +18,7 @@ vlm-annotate-project-<id>-<YYYYMMDD-HHMMSS>.zip   (dataset exports: vlm-annotate
 - All times are **seconds**, floating point, relative to the **start of the source video**.
 - Intervals are **half-open** `[start, end)`.
 - Effective label interval: **`corrected` if present, else `proposal`** (`final` in the manifest).
-- `preview` is only the padded window used for the clip, never the label.
+- `preview` is the padded window of the review-time preview clip (audit info only); it is not exported and is never the label. The exported clip is cut at `final`.
 - `verdict` is `true_positive`, `false_positive`, or — only when the export explicitly included
   unreviewed items — `unreviewed`.
 
@@ -26,7 +26,7 @@ vlm-annotate-project-<id>-<YYYYMMDD-HHMMSS>.zip   (dataset exports: vlm-annotate
 
 ```json
 {
-  "schema_version": "1.0",
+  "schema_version": "1.1",
   "exported_at": "2026-11-05T17:07:33+00:00",
   "project": {"id": 1, "name": "Smoke project"},
   "units": "seconds, source-video-relative, half-open [start, end)",
@@ -54,7 +54,7 @@ vlm-annotate-project-<id>-<YYYYMMDD-HHMMSS>.zip   (dataset exports: vlm-annotate
       "preview": {"start_seconds": 4.108, "end_seconds": 10.231},
       "corrected": {"start_seconds": 5.608, "end_seconds": 8.608},
       "final": {"start_seconds": 5.608, "end_seconds": 8.608},
-      "clip": {"file": "clips/candidate_00001.mp4", "status": "ready"},
+      "clip": {"file": "clips/candidate_00001.mp4", "status": "ready", "start_seconds": 5.608, "end_seconds": 8.608},
       "note": "synthetic check",
       "reviewed_at": "2026-11-05T17:07:33+00:00",
       "provenance": {
@@ -71,10 +71,10 @@ vlm-annotate-project-<id>-<YYYYMMDD-HHMMSS>.zip   (dataset exports: vlm-annotate
 | Field | Meaning |
 |---|---|
 | `proposal` | Raw model output (after bound clamping), original source-relative seconds |
-| `preview` | Window actually cut to `clip.file` |
+| `preview` | Window of the review-time preview clip (proposal ± padding, capped); **not** exported, kept for audit |
 | `corrected` | Human correction or `null` |
 | `final` | Interval a consumer should train/evaluate on |
-| `clip.status` | `ready` / `failed` / `pending`; `file` is `null` if no clip was copied |
+| `clip` | `{file, status, start_seconds, end_seconds}`: the exported clip, cut at `final` (`start_seconds`/`end_seconds` equal `final`; the duration is their difference). `status` is `ready` or `failed`; `file` is `null` when the cut failed |
 | `provenance.mock` | **`true` means the intervals are not model predictions** |
 | `job.adapter_name` / `job.adapter_version` | `videojev` / `videojev-4b-<engine version>` for real-model items. The manifest does not record the engine config, model revision, `min_event_score` or sampling; keep those with the deployment (`VLM_VIDEOJEV_CONFIG`). Candidates from `videojev` are `proposal` intervals with `score` = the engine's peak score; they are still unreviewed model output, not ground truth |
 | `provenance.proposal_clamped` | The model returned out-of-range boundaries that were clamped |
@@ -109,9 +109,9 @@ manifest, so CSV consumers can choose the simple view without losing the audit t
 
 - Container: MP4, H.264 video (scaled to max width 1280, even height) + AAC audio when the source has audio,
   `+faststart` for streaming.
-- Encoded from the **preview** window, not from the final label, so a reviewer can see context.
+- Cut from the source video at the **final** interval `[final.start, final.end)` (the human correction if present, else the proposal), with no padding and no duration cap, so the clip matches the label exactly. A long interval gives a long clip and a larger ZIP (the export fails if the ZIP exceeds `VLM_MAX_EXPORT_BYTES`); one cut that exceeds the extractor timeout is reported as failed like any other cut failure. The review-time preview clip is not exported.
 - Filename: `clips/candidate_<zero-padded id>.mp4`.
-- A failed clip is omitted; `clip.status` explains why.
+- A clip that could not be cut (media error, timeout, missing source file, empty interval) is omitted and reported as `clip.status = "failed"` with `file = null`; the rest of the export is unaffected.
 
 ## 5. `openlabel.json`
 
@@ -127,8 +127,8 @@ Conventions (normative):
 - Times are seconds from the start of the source video; intervals are half-open `[start, end)`.
 - One OpenLABEL action per exported candidate; the action key is the `candidate_id`. Candidates that share an
   `action_id` belong to the same VLM Annotate action (prompt).
-- `t_start_s` / `t_end_s` are the **final** interval; `original_t_*` are the model proposal. The clip preview
-  window is not exported.
+- `t_start_s` / `t_end_s` are the **final** interval; `original_t_*` are the model proposal. The review-time
+  preview window is not exported; `clip_file` (when present) is cut at the final interval.
 - All IDs are VLM Annotate database IDs.
 - The official schema allows only `name`, `type`, `action_data`, `action_data_pointers`, `frame_intervals`,
   `ontology_uid` and `resource_uid` on an action; every VLM Annotate field is therefore an `action_data` entry
@@ -175,7 +175,7 @@ the dataset so the rules cannot be lost.
 
 ## 7. Validation checklist for consumers
 
-1. `schema_version` is `1.0`.
+1. `schema_version` is `1.1`.
 2. For every item: `0 ≤ final.start < final.end ≤ video.duration_seconds`.
 3. `final` equals `corrected` when `corrected` is non-null, otherwise `proposal`.
 4. Every non-null `clip.file` exists in the archive and decodes.
@@ -184,6 +184,6 @@ the dataset so the rules cannot be lost.
 
 ## 8. Versioning
 
-Adding fields is backward-compatible; changing units, precedence or the `verdict` domain requires a new
-`schema_version`. Planned additions: per-item frame timestamps, model confidence calibration, and an optional
+Adding fields is backward-compatible; changing units, precedence, clip semantics or the `verdict` domain requires a new
+`schema_version` (`1.1`: `clip` is cut at `final` and carries its own window; `1.0` clips were the review preview). Planned additions: per-item frame timestamps, model confidence calibration, and an optional
 COCO/ActivityNet adapter (Q-04).
