@@ -188,3 +188,7 @@ customer footage and is **not yet executed**.
 - Qwen2.5-VL-3B-Instruct licence field `qwen-research` — <https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct>
 - Hardware: local `nvidia-smi` / CIM query, 2026-11-05; supervisor emails 2026-11-04/05/09
 - Customer email CE-2 (Gemini access) — transcribed in `docs/customer/CUSTOMER_DECISIONS.md`
+
+## Phase 5A benchmark harness
+
+`scripts/benchmark_kpis.py` scores held-out YouCook2/ROAD runs and the 10/20/30-minute composites with explicit Event Recall, coverage, temporal IoU, complete-clip-rate, false-positive/review-load and runtime KPIs, writing JSON+CSV under ignored `eval_results/`. It supports `--model videojev|gemini`, `--dataset cooking|driving|long|demo`, `--prompt-mode raw|refined`, `--algorithm-mode baseline|improved` and `--max-videos`; `--run` executes real inference (Session 2 only). The `improved` preset uses the §3.1 dense-sampling/0.5-threshold configuration; `baseline` restores the pre-ablation triplet. Definitions and caveats are in [video_grounding/docs/EVALUATION.md](../video_grounding/docs/EVALUATION.md#4-phase-5a-benchmark-harness-and-algorithm-modes).

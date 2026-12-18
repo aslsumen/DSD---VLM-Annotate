@@ -275,3 +275,68 @@ The test splits for long videos are defined in [heldout_youcook2.json](../benchm
 - Charades-STA: `python scripts/charades_sta.py score DATA_DIR RUNS`
 
 The Gemini detection adapter script is located at `/root/vg/bench/gem_engine.py` on the test host; its checksum is recorded in the snapshot. It has not yet been merged into the repository as a production backend. The overarching operational conclusion is to retain VideoJev as the primary detector, maintain recall-oriented provisional settings, keep human review mandatory, and focus iterative development on driving false negatives, proposal boundary completeness, and reviewer burden reduction.
+
+## 4 Phase 5A benchmark harness and algorithm modes
+
+`scripts/benchmark_kpis.py` (repository root; also reachable as `video_grounding/scripts/benchmark_kpis.py`)
+scores held-out evaluation runs without loading a model and can optionally execute real inference
+with `--run` (Session 2 only; Session 1 ran synthetic unit tests and no GPU inference).
+
+```bash
+# Score existing predictions (default predictions root: eval_results/predictions/)
+video_grounding/.venv/bin/python scripts/benchmark_kpis.py \
+  --model videojev --dataset cooking --prompt-mode raw --algorithm-mode improved
+
+# Run + score the first N units (videojev uses the engine CLI; gemini uses the backend adapter)
+video_grounding/.venv/bin/python scripts/benchmark_kpis.py \
+  --model videojev --dataset long --prompt-mode raw --algorithm-mode improved --run
+python scripts/benchmark_kpis.py --model gemini --dataset long --max-videos 1 --run
+```
+
+Datasets: `cooking` (33 YouCook2 videos / 300 events), `driving` (20 ROAD videos / 238 events),
+`long` (three 10/20/30-minute composites built from YouCook2 sources / 101 events, exact GT offsets),
+and `demo` (one 40 s real action clip). `--max-videos N` slices units deterministically. `--model,
+--dataset, --prompt-mode raw|refined, --algorithm-mode baseline|improved` are recorded in every JSON/CSV summary.
+`--prompt-mode refined` uses `--refined-prompts raw_to_refined.json`; when no mapping is supplied it
+falls back to whitespace-normalised identity prompts and records `config.prompt_refinement.mode`
+accordingly. Each unit result lives at
+`eval_results/predictions/<model>/<dataset>/<prompt_mode>/<algorithm_mode>/<unit_id>/events.json`;
+the scorer reads engine `events.json` plus `manifest.json` timings and `metrics.json`.
+
+**Metric transparency.** The main KPI tables in this document use coverage as the recall KPI, while
+Phase 5A's request makes one-to-one Event Recall primary. The harness therefore reports both with explicit
+names and definitions in every summary (`metric_definitions`): `event_recall_iou03` (IoU >= 0.3,
+one-to-one greedy), `event_recall_iou05`, `event_recall_overlap0` (IoU > 0), `coverage` (>= 50% of
+a GT span inside one same-query candidate, not one-to-one), `temporal_miou` (sum of matched IoUs / GT),
+`temporal_iou_matched_mean`, `temporal_iou_at_iou03_mean`, `complete_clip_rate` (heldout_bench definition:
+clip covers GT within 2 s at either end, among IoU >= 0.3 matches, target >= 85%),
+`complete_clip_rate_85pct` (clip covers >= 85% of GT), `complete_clip_rate_strict`, precision at
+IoU >= 0.3 and overlap > 0, false positives, absent-prompt candidates, `review_load`,
+`candidate_minutes_per_video_hour`, `candidate_minutes_per_prompt_hour`, boundary adjustment, and
+runtime (`cold_load_seconds`, `time_to_first_clip_seconds`, `total_processing_seconds`, `speed_ratio`,
+`real_time_factor`, `peak_vram_mb`, `oom_downgrades`, `failed_window_attempts`, `errors`). Runtime
+timings come from `model_load_s`, `first_clip_s` and `total_s` in the engine manifest plus `metrics.json`.
+
+**Algorithm modes (`--algorithm-mode`).** The engine CLI `scan`/`probe` accepts `baseline|improved`
+(default `improved`); the preset is applied after YAML loading, so config hashes and resume stay
+consistent. Evidence is §3.1 above:
+
+| Preset | Coarse | Refine | min_event_score |
+|---|---|---|---|
+| `baseline` (pre-ablation) | 0.5 fps / 16 frames | 1 fps / 32 frames | 0.9 |
+| `improved` (default, adopted) | 1 fps / 32 frames | 2 fps / 64 frames | 0.5 |
+
+Measured on Charades-STA (whether in-domain is unverified): dense sampling + lower threshold
+59.8% -> 67.2% recall (zero-candidate queries 21.3% -> 10.9%), with complete-clip rate 84.6% -> 76.9%
+and +44% compute; `min_event_score` 0.9 -> 0.5: 69.0% -> 77.1% recall and zero-candidate queries
+12.3% -> 1.1%. Rejected ablations are not enabled by `improved`: 4 fps refinement (no gain),
+single-threshold fusion (recall 77.1% -> 65.9%), peak-relative trimming (77.1% -> 69.1%), and
+destructive Gemini post-verification (loses driving events). The reliable held-out effect of these
+presets still has to be confirmed by Session 2 on the 33+20 long videos; `baseline` preserves the old
+configuration, and both modes remain selectable per run. The Gemini adapter is not the engine fusion
+pipeline, so `--algorithm-mode` is recorded as a label only for `--model gemini`.
+
+Results are written to `eval_results/benchmark_kpis/kpi_<model>_<dataset>_<prompt_mode>_<algorithm_mode>[_nN].json`
+plus a one-row aggregate CSV and a per-video CSV. Missing/incomplete prediction units are listed under
+`errors`; check `summary.errors` and the CSV before using a run. No real GPU/Gemini benchmark has been
+run in Session 1.

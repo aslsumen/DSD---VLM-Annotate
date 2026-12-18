@@ -10,15 +10,20 @@ from .models import Query, Window
 from .settings import Settings, load_settings
 
 
-def _settings(path: str | None) -> Settings:
-    return load_settings(path) if path else Settings()
+def _settings(path: str | None, algorithm_mode: str | None = None) -> Settings:
+    settings = load_settings(path) if path else Settings()
+    if algorithm_mode:
+        from .settings import apply_algorithm_mode
+
+        settings = apply_algorithm_mode(settings, algorithm_mode)  # type: ignore[arg-type]
+    return settings
 
 
 def _probe(a) -> dict:
     from . import cutter, probe
     from .adapters.base import make_backend
 
-    st = _settings(a.config)
+    st = _settings(a.config, getattr(a, "algorithm_mode", None))
     info = probe.probe_video(a.video)
     backend = make_backend(st)
     dur = min(10.0, info.duration_sec)
@@ -44,7 +49,7 @@ def _scan(a) -> dict:
         queries = [Query(q["query_id"], q["text"]) for q in json.loads(Path(a.prompt_file).read_text())]
     else:
         queries = [Query("q1", a.prompt)]
-    return run_scan(a.video, queries, _settings(a.config), a.out)
+    return run_scan(a.video, queries, _settings(a.config, a.algorithm_mode), a.out)
 
 
 def _resume(a) -> dict:
@@ -70,10 +75,13 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("probe", help="probe a video, load the backend, ground one short window")
     p.add_argument("--video", required=True), p.add_argument("--config")
+    p.add_argument("--algorithm-mode", choices=["baseline", "improved"], default="improved")
     p.add_argument("--prompt", default="a person moving")
     p.set_defaults(fn=_probe)
     p = sub.add_parser("scan", help="scan a video for events matching the prompt(s)")
     p.add_argument("--video", required=True), p.add_argument("--config"), p.add_argument("--out", required=True)
+    p.add_argument("--algorithm-mode", choices=["baseline", "improved"], default="improved",
+                   help="evidence-backed sampling/threshold preset; default improved, baseline preserves the pre-ablation configuration")
     g = p.add_mutually_exclusive_group(required=True)
     g.add_argument("--prompt"), g.add_argument("--prompt-file", help="JSON list of {query_id, text}")
     p.set_defaults(fn=_scan)

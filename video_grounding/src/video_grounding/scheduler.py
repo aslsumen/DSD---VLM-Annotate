@@ -47,6 +47,7 @@ class _Job:
     progress: Callable[[float], None] | None = None
     last_progress: float = 0.0
     on_stage: StageCallback | None = None
+    started_mono: float = field(default_factory=time.perf_counter)
 
 
 @dataclass
@@ -334,6 +335,8 @@ def _export(job: _Job, settings: Settings | None = None) -> dict:
                     path.parent.mkdir(exist_ok=True)
                     cutter.export_event_clip(job.video, e.clip_start_sec, e.clip_end_sec, str(path), job.info,
                                              crf=st.export.crf, preset=st.export.preset)
+                    if "first_clip_s" not in job.timings:
+                        job.timings["first_clip_s"] = round(time.perf_counter() - job.started_mono, 3)
                 e.clip_path = rel
                 P.add_artifact(job.conn, path, "clip", rel)
         all_events += evs
@@ -352,6 +355,7 @@ def _export(job: _Job, settings: Settings | None = None) -> dict:
     for name, kind in (("events.json", "events"), ("window_predictions.jsonl", "predictions")):
         P.add_artifact(job.conn, job.out / name, kind, name)
     job.timings["export_s"] = round(time.perf_counter() - t0, 3)
+    job.timings["total_s"] = round(time.perf_counter() - job.started_mono, 3)
     _write_json(job.out / "manifest.json", {
         "job_id": job.job_id, "video": job.video, "video_fingerprint": job.info.fingerprint,
         "model_id": doc["model_id"], "model_revision": job.revision, "config_hash": config_hash(st),
@@ -364,12 +368,15 @@ def _export(job: _Job, settings: Settings | None = None) -> dict:
 
 def _continue(job: _Job, keep_loaded: bool = False) -> dict:
     P.reset_running(job.conn, job.job_id)
+    job.started_mono = time.perf_counter()
     try:
         if job.settings.verify.enabled and job.verifier is None:  # fail on a missing key before hours of scanning
             from .verifier import GeminiVerifier
 
             job.verifier = GeminiVerifier(job.settings.verify)
+        t_load = time.perf_counter()
         job.backend.load()
+        job.timings["model_load_s"] = round(time.perf_counter() - t_load, 3)
         _emit(job.on_stage, StageEvent("preparing", "end"))
         for name, fn in (("scan_s", _scan), ("refine_s", _refine), ("verify_s", _verify)):
             t0 = time.perf_counter()

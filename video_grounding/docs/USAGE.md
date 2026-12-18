@@ -81,6 +81,8 @@ Gemini receives the event clip including pre/post-roll, not the coarse windows. 
 
 ### 2. Scan
 
+Both `probe` and `scan` accept `--algorithm-mode baseline|improved` (default `improved`). The mode applies the evidence-backed preset from `docs/EVALUATION.md` §3.1 after loading the YAML (`baseline`: coarse 0.5 fps/16, refine 1 fps/32, min_event_score 0.9; `improved`: 1 fps/32, 2 fps/64, 0.5). Pass `baseline` to preserve the pre-ablation baseline; use a new `--out` directory when comparing modes because the stored config hash changes.
+
 Single prompt:
 
 ```bash
