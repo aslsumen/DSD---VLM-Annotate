@@ -26,7 +26,10 @@ import {
   ReviewChip,
 } from "../components/ui";
 import { loadSearch } from "../lib/operations";
-import { api, fetchMedia, getStoredToken, candidateClipUrl, toApiError, videoStreamUrl, withAnnotation, type ApiError } from "../lib/api";
+import {
+  api, ApiError, candidateClipUrl, ensureMediaSession, getStoredToken, probeMedia, toApiError,
+  videoStreamUrl, withAnnotation,
+} from "../lib/api";
 import { formatClock, formatScore, formatTimestamp, percent } from "../lib/format";
 import { useApiData, useStoredBoolean, useStoredString } from "../lib/hooks";
 import {
@@ -183,48 +186,65 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
 
   const mediaPath = selected ? (view === "full" ? videoStreamUrl(selected.video_id) : candidateClipUrl(selected.id)) : null;
   const protectedMedia = Boolean(getStoredToken());
-  const [media, setMedia] = useState<{ path: string; url: string } | null>(null);
+  // Token the media cookie was minted for; protected media only gets a src once it matches.
+  const [cookieToken, setCookieToken] = useState("");
   const [mediaError, setMediaError] = useState<ApiError | null>(null);
-  const [mediaAttempt, retryMedia] = useReducer((attempt: number) => attempt + 1, 0);
-  // ponytail: whole-file blob because <video> cannot send the Bearer header; signed short-lived media URLs would allow streaming/range seeks
-  // Object URLs of the two most recent media paths, so going back and forth between two videos does not re-download.
-  const mediaCache = useRef(new Map<string, string>());
-  useEffect(() => {
-    const cache = mediaCache.current;
-    return () => {
-      cache.forEach((url) => URL.revokeObjectURL(url));
-      cache.clear();
-    };
-  }, []);
+  const [mediaAttempt, bumpMediaAttempt] = useReducer((attempt: number) => attempt + 1, 0);
+  // The one automatic recovery per media path, and the playback position to restore after it.
+  const autoRetried = useRef<string | null>(null);
+  const resumeAt = useRef<number | null>(null);
+  const diagnosis = useRef<AbortController | null>(null);
+
   useEffect(() => {
     setMediaError(null);
-    setMedia(null);
     if (!mediaPath || !protectedMedia) return;
-    const cache = mediaCache.current;
-    const cached = cache.get(mediaPath);
-    if (cached) {
-      cache.delete(mediaPath); // re-insert: Map order doubles as recency
-      cache.set(mediaPath, cached);
-      setMedia({ path: mediaPath, url: cached });
-      return;
-    }
-    const controller = new AbortController();
-    fetchMedia(mediaPath, controller.signal).then(blob => {
-      if (controller.signal.aborted) return;
-      const url = URL.createObjectURL(blob);
-      cache.set(mediaPath, url);
-      for (const [path, old] of cache) {
-        if (cache.size <= 2) break;
-        cache.delete(path);
-        URL.revokeObjectURL(old);
-      }
-      setMedia({ path: mediaPath, url });
+    let stale = false;
+    ensureMediaSession().then(() => {
+      if (!stale) setCookieToken(getStoredToken());
     }).catch(error => {
-      if (!controller.signal.aborted) setMediaError(toApiError(error));
+      if (!stale) setMediaError(toApiError(error));
     });
-    return () => controller.abort();
+    return () => { stale = true; };
   }, [mediaPath, protectedMedia, mediaAttempt]);
-  const mediaSrc = protectedMedia ? (media?.path === mediaPath ? media?.url : undefined) : mediaPath ?? undefined;
+  useEffect(() => () => diagnosis.current?.abort(), [mediaPath]);
+
+  const mediaSrc = mediaPath && !mediaError && (!protectedMedia || cookieToken === getStoredToken())
+    ? mediaPath : undefined;
+
+  // A <video> hides HTTP errors: ask the server why, once, then recover or explain.
+  function diagnoseMedia() {
+    if (!mediaPath || !mediaSrc) return;
+    const path = mediaPath;
+    diagnosis.current?.abort();
+    const controller = new AbortController();
+    diagnosis.current = controller;
+    const position = videoRef.current?.currentTime ?? 0;
+    void (async () => {
+      try {
+        const problem = await probeMedia(path, controller.signal);
+        if (controller.signal.aborted) return;
+        if (problem) {
+          setMediaError(problem);
+        } else if (autoRetried.current === path) {
+          setMediaError(new ApiError(0, "MEDIA_UNPLAYABLE", "This video can't be played in the browser (format or codec)."));
+        } else {
+          // The server serves it with the bearer header, so the cookie was the problem.
+          autoRetried.current = path;
+          await ensureMediaSession(true);
+          if (controller.signal.aborted) return;
+          resumeAt.current = position;
+          bumpMediaAttempt();
+        }
+      } catch (failure) {
+        if (!controller.signal.aborted) setMediaError(toApiError(failure));
+      }
+    })();
+  }
+
+  function retryMedia() {
+    autoRetried.current = null;
+    bumpMediaAttempt();
+  }
 
   const lockedByOther = Boolean(selected && !canReview(selected, session.user));
   const decided = Boolean(selected?.annotation);
@@ -286,15 +306,16 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   useEffect(() => {
     const element = videoRef.current;
     if (!element || !selected || view !== "full") return undefined;
-    const target = Math.max(0, finalBounds(selected).start);
     const seek = () => {
-      element.currentTime = target;
+      // After a cookie recovery, continue where playback stopped instead of the candidate start.
+      element.currentTime = resumeAt.current ?? Math.max(0, finalBounds(selected).start);
+      resumeAt.current = null;
     };
     if (element.readyState >= 1) seek();
     else element.addEventListener("loadedmetadata", seek, { once: true });
     return () => element.removeEventListener("loadedmetadata", seek);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected?.id, selected?.video_id, view, mediaSrc]);
+  }, [selected?.id, selected?.video_id, view, mediaSrc, mediaAttempt]);
 
   const select = useCallback((candidate: Candidate | undefined) => {
     if (candidate) setSelectedId(candidate.id);
@@ -728,14 +749,15 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                   </div>
                 </div>
                 {mediaError && <ErrorNotice error={mediaError} title="Could not load media" onRetry={retryMedia} />}
-                {protectedMedia && !mediaSrc && !mediaError && <Loading label="Loading video…" />}
+                {mediaPath && !mediaSrc && !mediaError && <Loading label="Loading video…" />}
                 <video
-                  key={view === "full" ? `v-${selected.video_id}` : `c-${selected.id}`}
+                  key={`${view === "full" ? `v-${selected.video_id}` : `c-${selected.id}`}-${mediaAttempt}`}
                   ref={videoRef}
                   className="player__video"
                   src={mediaSrc}
                   controls
                   preload="metadata"
+                  onError={diagnoseMedia}
                   loop={view === "clip"}
                   onLoadedMetadata={(event) => {
                     setCurrentTime(event.currentTarget.currentTime);

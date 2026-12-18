@@ -21,7 +21,7 @@ addition to** the legacy project/action one, so §9 is a superset rather than "a
 - **Authorization:** every route checks the global role and dataset scope. Annotators can only read assigned
   datasets and review their candidates; Dataset Administrators additionally manage their own datasets, upload,
   define prompts, launch searches, invite users within their scope and export; Administrators can do everything.
-- **Media:** never public. The API issues short-lived signed URLs for playback/download.
+- **Media:** never public. Implemented for session auth: `POST /auth/media-session` (Bearer) sets the HttpOnly `vlm_media` cookie, accepted only by `GET /videos/{id}/stream` and `GET /candidates/{id}/clip` (Range supported); logout clears it. Export archives and thumbnails are fetched with the Bearer header. Short-lived signed URLs remain a design option for CDN/object-storage delivery.
 
 ## 2. Authentication and accounts
 
@@ -54,8 +54,8 @@ addition to** the legacy project/action one, so §9 is a superset rather than "a
 | DELETE | `/api/datasets/{id}` | — | 204 (cascade videos/searches/candidates/memberships) |
 | POST | `/api/datasets/{id}/videos` | multipart `file` (MP4, 720p/1080p, ≤5 min MVP / ≤30 min Should) | 201 `Video(status=ready)` after probe |
 | GET | `/api/datasets/{id}/videos` | `?page=` | 200 paginated |
-| GET | `/api/videos/{id}/playback-url` | — | 200 `{url, expires_at}` signed, short-lived |
-| GET | `/api/videos/{id}/stream` | `Range` | 200/206 (only if signed URL mode not used) |
+| GET | `/api/videos/{id}/playback-url` | — | Not implemented (design option: signed, short-lived URL) |
+| GET | `/api/v1/videos/{id}/stream` | `Range` | 200/206; Bearer header or the `vlm_media` cookie |
 
 ## 4. Searches and candidates
 
@@ -143,7 +143,7 @@ remains open): when enabled, the **auth, dataset and search** routes reject anon
 `401 UNAUTHENTICATED`.
 The existing project/video/job routes still accept `VLM_API_TOKEN` for anonymous legacy work, but since 2026-11-25
 they also resolve a session principal and enforce the dataset boundary (see "Dataset authorization on the shared
-routes" below); fully migrating them to sessions and signed media URLs is the remaining step (R-18). Session refresh (rotation, 24 h Beta grace) and password reset
+routes" below); media playback uses the session cookie described under "Media" above; the legacy `VLM_API_TOKEN` mode still cannot play media (R-18). Session refresh (rotation, 24 h Beta grace) and password reset
 (single-use tokens; dev-only: logged when VLM_AUTH_DEV_LOG_RESET_TOKENS is enabled until a delivery channel exists, tracked in #99) are implemented under `/api/v1` since 2026-12-11. Paging is `limit`/`offset` on the search list and
 both candidate listings; no other collection is paged. Dataset
 assignment uses `dataset_memberships`. Dataset videos are uploaded through `POST /api/v1/datasets/{id}/videos`;
