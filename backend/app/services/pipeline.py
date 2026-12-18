@@ -491,12 +491,22 @@ def _recorder(job: ProcessingJob) -> StageRecorder | None:
     return inspect(job).info.get(_STAGE_RECORDER)
 
 
+def _is_busy(exc: OperationalError) -> bool:
+    """A busy or locked database (SQLite "database is locked", "database table is locked", "busy"); any
+    other OperationalError is a real failure and must not be swallowed."""
+    text = str(exc).lower()
+    return "locked" in text or "busy" in text
+
+
 def _set_progress(
     session: Session, job: ProcessingJob, value: float, *, stage_write_optional: bool = False
 ) -> None:
     """Fence, then write the float progress and (when its ~1 s throttle allows) the stage detail in ONE
-    commit. `stage_write_optional` is only for callers with nothing else pending in the session: a locked
-    database then costs the stage detail, not the job."""
+    commit. `stage_write_optional` is only for callers with nothing else pending in the session. It covers
+    exactly one case: the commit itself fails because the database is busy or locked; then only the stage
+    detail is lost (retried at the next write) and the float progress is committed on its own. A lock that
+    surfaces in `_fence` (the usual place on SQLite, as the fence is the first write) and any other error
+    propagate as before, as does JobInterrupted."""
     recorder = _recorder(job)
     payload = recorder.take_payload() if recorder is not None else None
     _fence(session, job)
@@ -506,8 +516,8 @@ def _set_progress(
         job.stages_json = payload
     try:
         session.commit()
-    except OperationalError:
-        if payload is None or not stage_write_optional or recorder is None:
+    except OperationalError as exc:
+        if payload is None or not stage_write_optional or recorder is None or not _is_busy(exc):
             raise
         logger.warning("job %s: stage detail not written (database busy)", job.id, exc_info=True)
         session.rollback()
@@ -520,8 +530,9 @@ def _set_progress(
 
 def _flush_stages(session: Session, job: ProcessingJob) -> None:
     """Write the stage detail now (a stage transition). Fence errors (JobInterrupted) propagate so a cancel
-    during a stage event stops the job; only a busy database is tolerated: the detail is retried at the
-    next commit. Only for the engine phase, where nothing else is pending in the session."""
+    during a stage event stops the job; only a busy or locked database is tolerated (the detail is retried at
+    the next commit), any other OperationalError propagates. Only for the engine phase, where nothing else is
+    pending in the session."""
     recorder = _recorder(job)
     payload = recorder.take_payload() if recorder is not None else None
     if payload is None:
@@ -530,7 +541,9 @@ def _flush_stages(session: Session, job: ProcessingJob) -> None:
         _fence(session, job)
         job.stages_json = payload
         session.commit()
-    except OperationalError:
+    except OperationalError as exc:
+        if not _is_busy(exc):
+            raise
         logger.warning("job %s: stage detail not written (database busy)", job.id, exc_info=True)
         session.rollback()
         if recorder is not None:

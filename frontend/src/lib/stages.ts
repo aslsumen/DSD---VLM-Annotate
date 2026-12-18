@@ -34,7 +34,6 @@ const LABELS: Record<string, string> = {
   analyzing: "Analyzing",
   scanning: "Scanning",
   refining: "Refining",
-  verifying: "Verifying",
   finalizing: "Finalizing",
   clips: "Clips",
 };
@@ -133,8 +132,6 @@ function runningRow(key: string, live: JobStageLive, serverNow: string | null | 
     }
     row.split = splitText(live);
     row.note = windowCounts(live);
-  } else if (key === "verifying") {
-    row.text = live.total > 0 ? `events ${live.done} / ${live.total}` : null;
   } else if (key === "clips") {
     row.text = live.total > 0 ? `${live.done} / ${live.total}` : null;
     row.done = live.total > 0 ? live.done : null;

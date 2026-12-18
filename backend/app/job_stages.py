@@ -50,6 +50,7 @@ _SUMMARY_COUNTERS = (
     "cache_hits",
     "oom_retries",
 )
+ENGINE_STAGES = ("preparing", "scanning", "refining", "finalizing")
 WRITE_INTERVAL_SECONDS = 1.0
 
 
@@ -123,12 +124,12 @@ class StageRecorder:
             "seconds": round(max(0.0, (self._now() - started).total_seconds()), 1),
         }
         source = {**live, **(counters or {})}
-        if live["stage"] in ("scanning", "refining", "clips", "verifying") and not empty:
+        if live["stage"] in ("scanning", "refining", "clips") and not empty:
             for key in _SUMMARY_COUNTERS:
                 entry[key] = (
                     round(source[key], 2) if isinstance(source[key], float) else source[key]
                 )
-            if live["stage"] in ("scanning", "clips", "verifying"):
+            if live["stage"] in ("scanning", "clips"):
                 entry["total"] = source["total"]
             if live["stage"] == "refining":
                 entry["passes"] = source["pass"]
@@ -145,6 +146,8 @@ class StageRecorder:
     def on_engine(self, ev: Any) -> bool:
         """Apply one engine StageEvent. True when it is a transition the caller must write at once."""
         stage, phase = ev.stage, ev.phase
+        if stage not in ENGINE_STAGES or stage not in self.plan:
+            return False  # e.g. the CLI-only verify stage: the product never shows or records it
         if stage == "finalizing":
             # The backend closes finalizing itself: the engine export is only half of it.
             if phase == "start":

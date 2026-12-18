@@ -9,6 +9,7 @@ from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from alembic import command
 from alembic.config import Config
 from app import db, job_stages
@@ -16,7 +17,8 @@ from app.adapters import AdapterError, ProposedInterval
 from app.job_stages import StageRecorder
 from app.models import JobStatus, ProcessingJob
 from app.services import pipeline
-from app.services.pipeline import _now, cancel_job, reap_stale_jobs, retry_job
+from app.services.pipeline import _now, cancel_job, claim_next_job, reap_stale_jobs, retry_job
+from sqlalchemy import inspect
 from sqlalchemy.exc import OperationalError
 from tests.conftest import create_project
 from tests.test_lease import _candidates, _claim_and_age, _patch, _queued_job, _row
@@ -330,6 +332,120 @@ def test_busy_database_only_costs_the_stage_detail(client, worker, monkeypatch):
     assert (
         json.loads(row.stages_json)["summary"]["scanning"]["processed"] == 4
     )  # caught up at the next write
+
+
+def test_engine_stages_outside_the_plan_are_ignored():
+    """The CLI-only verify stage (and anything unknown) never reaches the recorded stages."""
+    rec = StageRecorder(attempt=1, staged=True)
+    rec.on_engine(ev("scanning", "start", total=2))
+    before = rec.snapshot()
+    for phase in ("start", "tick", "end"):
+        assert rec.on_engine(ev("verifying", phase, total=3, done=1)) is False
+    assert rec.on_engine(ev("mystery", "start")) is False
+    assert rec.snapshot() == before and rec.live["stage"] == "scanning"
+    generic = StageRecorder(
+        attempt=1, staged=False
+    )  # engine stages mean nothing to a generic adapter
+    assert generic.on_engine(ev("scanning", "start", total=2)) is False
+    assert generic.live["stage"] == "analyzing"
+
+
+def test_job_with_verify_events_records_no_verifying_stage(client, worker, monkeypatch):
+    job_id = _queued_job(client)
+    script = [*SCAN[:-2], ev("verifying", "start"), ev("verifying", "end"), *SCAN[-2:]]
+    _run(worker, monkeypatch, StagedAdapter(script))
+    assert "verifying" not in _stages(job_id)["summary"]
+    assert _row(job_id).status == JobStatus.succeeded
+
+
+def _running_job_with_recorder(client):
+    """A claimed job whose session holds a recorder with a stage write that is due now."""
+    job_id = _queued_job(client)
+    session = db.SessionLocal()
+    job = claim_next_job(session)
+    assert job.id == job_id
+    recorder = StageRecorder(attempt=job.attempts, staged=True, interval=0.0)
+    inspect(job).info[pipeline._STAGE_RECORDER] = recorder
+    recorder.on_engine(ev("scanning", "start", total=4))
+    recorder.take_payload()
+    recorder.on_engine(
+        ev("scanning", "tick", total=4, done=2, processed=2)
+    )  # dirty, interval 0: due
+    return job_id, session, job, recorder
+
+
+def _fail_first_commit(monkeypatch, session, message):
+    real_commit, calls = session.commit, []
+
+    def commit():
+        calls.append(1)
+        if len(calls) == 1:
+            raise OperationalError("UPDATE", {}, Exception(message))
+        real_commit()
+
+    monkeypatch.setattr(session, "commit", commit)
+    return calls
+
+
+def test_locked_commit_on_the_progress_path_costs_only_the_stage_detail(client, monkeypatch):
+    job_id, session, job, recorder = _running_job_with_recorder(client)
+    with session:
+        calls = _fail_first_commit(monkeypatch, session, "database is locked")
+        pipeline._set_progress(session, job, 0.3, stage_write_optional=True)
+        assert len(calls) == 2
+    row = _row(job_id)
+    assert row.progress == 0.3
+    assert row.stages_json is None  # the detail was not written
+    assert recorder.take_payload() is not None  # and it is retried at the next write
+
+
+def test_non_busy_operational_error_on_the_progress_path_propagates(client, monkeypatch):
+    job_id, session, job, _recorder = _running_job_with_recorder(client)
+    with session:
+        _fail_first_commit(monkeypatch, session, "disk I/O error")
+        with pytest.raises(OperationalError):
+            pipeline._set_progress(session, job, 0.3, stage_write_optional=True)
+    assert _row(job_id).progress == 0.0
+
+
+def test_non_busy_operational_error_in_a_stage_flush_propagates(client, monkeypatch):
+    _job_id, session, job, _recorder = _running_job_with_recorder(client)
+    with session:
+        _fail_first_commit(monkeypatch, session, "no such table: processing_jobs")
+        with pytest.raises(OperationalError):
+            pipeline._flush_stages(session, job)
+
+
+def test_cancel_during_the_clips_stage_stops_the_job(client, worker, extractor, monkeypatch):
+    job_id = _queued_job(client)
+    real_extract, calls = extractor.extract, []
+
+    def extract(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            with db.SessionLocal() as other:
+                cancel_job(other, other.get(ProcessingJob, job_id))
+        return real_extract(*args, **kwargs)
+
+    monkeypatch.setattr(extractor, "extract", extract)
+    _run(worker, monkeypatch, StagedAdapter(SCAN))
+    row = _row(job_id)
+    assert row.status == JobStatus.canceled
+    assert len(calls) == 1  # the next fenced write stopped the clip loop
+    stages = json.loads(row.stages_json)
+    assert stages["live"] is None
+    assert stages["summary"]["clips"]["status"] == "interrupted"
+
+
+def test_job_without_stages_returns_null_through_the_api(client):
+    job_id = _queued_job(client)
+    assert _row(job_id).stages_json is None
+    body = client.get(f"/api/v1/jobs/{job_id}").json()
+    assert body["stages"] is None and body["server_now"]
+    _patch(
+        job_id, status=JobStatus.running, stages_json="not json"
+    )  # unreadable is treated as absent
+    assert client.get(f"/api/v1/jobs/{job_id}").json()["stages"] is None
 
 
 def test_no_stages_for_export_jobs(client):
