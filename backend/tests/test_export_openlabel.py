@@ -147,7 +147,7 @@ def test_document_without_action_fps_or_duration_is_valid(validators) -> None:
         "proposal": {"start_seconds": 1.0, "end_seconds": 2.0, "score": 0.5},
         "corrected": None,
         "final": {"start_seconds": 1.0, "end_seconds": 2.0},
-        "clip": {"file": None, "status": "failed"},
+        "clip": {"file": None, "status": "failed", "start_seconds": 1.0, "end_seconds": 2.0},
         "reviewer": None,
         "reviewed_at": None,
         "provenance": {
