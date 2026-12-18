@@ -134,8 +134,18 @@ Legacy project links and pre-cutover dataset/search bookmarks open the dataset l
   player. The bounds editor identifies the original model interval and the annotation to save.
   An invalid interval shows an immediate error and disables both verdicts and their shortcuts.
 - A full-video strip shows every candidate of that video; a zoomed track with
-  draggable start/end handles, ±0.5 s steppers and numeric fields adjusts the
+  draggable start/end handles, steppers and numeric fields adjusts the
   bounds (REV-2). The model times stay stored (NFR-5).
+- **Frame mode.** A video with an exact frame index (constant-frame-rate MP4/MOV/M4V, see
+  `docs/ARCHITECTURE.md` §Frame-accurate review) shows `Frame n / total` under the player and
+  everything works in frames: the Start and End fields are frame numbers (End is the last
+  included frame), the steppers, handle arrows and drag move by one frame (Shift: ten, no 0.5 s
+  step), the length reads `122 frames · 4.07 s`, and **Set start / Set end** copy the frame on
+  screen. Frames are numbered from 0. An untouched candidate is not marked adjusted and sends no
+  corrected bounds; the Proposal preview has no frame numbers, so a frame key or Set start/end
+  first switches to the full video at the same moment. Other videos (WebM/MKV, variable frame
+  rate, a late first frame, or uploaded before the index existed until `python -m
+  app.reprobe_frames` runs) keep the seconds UI with ±0.5 s steppers.
 - **Accept / Reject** are equal-size buttons. Reviewers can change or clear their decisions. Unsaved edits are labeled until a verdict is saved.
 - A **Mock candidates** banner is shown when the search used the `mock` model.
 
@@ -147,8 +157,13 @@ Legacy project links and pre-cutover dataset/search bookmarks open the dataset l
 | `↓` / `↑` | Next / previous candidate |
 | `Space` | Play / pause |
 | `?` | Shortcuts |
+| `,` / `.` | Previous / next frame (`Shift`: 10 frames; frame mode only) |
+| `←` / `→` | Same, while the video itself has focus (frame mode only) |
+| `[` / `]` | Set start / end (last included frame) to the frame on screen (frame mode only) |
 
-Shortcuts are disabled while typing in a field.
+Shortcuts are disabled while typing in a field. The frame keys are matched by physical key
+position (`event.code`), so they work on layouts where `<` or `[` need Shift or AltGr; the
+`Set start` / `Set end` / frame-step buttons next to the player do the same.
 
 ## Scripts
 
