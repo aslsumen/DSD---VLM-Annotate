@@ -22,6 +22,7 @@ from ..deps import (
     storage_dep,
 )
 from ..errors import ApiError
+from ..frames import frame_span, snap_to_frames
 from ..models import Annotation, Candidate, UserRole, Verdict, Video, utcnow
 from ..schemas import AnnotationOut, AnnotationUpsert, CandidateOut
 from ..services.media import FrameExtractor, MediaError
@@ -247,6 +248,51 @@ def get_candidate(
     return candidate
 
 
+def _corrected_bounds(
+    payload: AnnotationUpsert, candidate: Candidate, video: Video
+) -> tuple[float | None, float | None]:
+    """Validate the reviewer's corrected interval and, for frame-accurate videos, snap it.
+
+    Frame mode (``frame_count`` set): both bounds snap to frame edges with the shared
+    rule in ``app/frames.py``, the last frame clamps to ``frame_count - 1`` and the
+    interval must hold at least one frame.  A correction that lands on the same frames
+    as the model proposal is no correction, so it is stored as none (the proposal's
+    seconds are not on frame edges; storing them snapped would mark an untouched
+    candidate as adjusted in every export).
+    """
+    if payload.corrected_start_seconds is None:
+        return None, None
+    assert payload.corrected_end_seconds is not None  # guaranteed by schema validator
+    fps, frame_count = video.fps, video.frame_count
+    try:
+        if not fps or frame_count is None:
+            return validate_interval(
+                payload.corrected_start_seconds,
+                payload.corrected_end_seconds,
+                video.duration_seconds,
+            )
+        # The last frame may end a few ms after the 10 ms-precision duration; an end
+        # less than half a frame past it still names frame_count and is clamped below.
+        limit = max(video.duration_seconds or 0.0, (frame_count + 0.5) / fps)
+        start, end = validate_interval(
+            payload.corrected_start_seconds, payload.corrected_end_seconds, limit
+        )
+    except ValueError as exc:
+        raise ApiError(422, "INVALID_CORRECTED_INTERVAL", str(exc)) from exc
+    snapped = snap_to_frames(start, end, fps, frame_count)
+    if snapped is None:
+        raise ApiError(
+            422,
+            "INVALID_CORRECTED_INTERVAL",
+            "the corrected interval must contain at least one whole frame",
+        )
+    if frame_span(*snapped, fps, frame_count) == frame_span(
+        candidate.start_seconds, candidate.end_seconds, fps, frame_count
+    ):
+        return None, None
+    return snapped
+
+
 @router.put("/candidates/{candidate_id}/annotation", response_model=CandidateOut)
 def upsert_annotation(
     candidate_id: int,
@@ -266,18 +312,7 @@ def upsert_annotation(
     if video is None:
         raise ApiError(409, "VIDEO_MISSING", "the candidate's video no longer exists")
 
-    if payload.corrected_start_seconds is not None:
-        assert payload.corrected_end_seconds is not None  # guaranteed by schema validator
-        try:
-            start, end = validate_interval(
-                payload.corrected_start_seconds,
-                payload.corrected_end_seconds,
-                video.duration_seconds,
-            )
-        except ValueError as exc:
-            raise ApiError(422, "INVALID_CORRECTED_INTERVAL", str(exc)) from exc
-    else:
-        start, end = None, None
+    start, end = _corrected_bounds(payload, candidate, video)
 
     identifier = candidate.id
     annotation = candidate.annotation

@@ -4,6 +4,8 @@ export interface ReviewDraft {
   base: string | null;
   action?: "true_positive" | "false_positive" | "clear";
   conflict?: string;
+  /** What startText / endText hold: seconds, or frame numbers (end = last included frame). */
+  unit?: "seconds" | "frames";
   startText: string;
   endText: string;
   note: string;

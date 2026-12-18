@@ -106,6 +106,7 @@ erDiagram
 | checksum_sha256 | text | not null |
 | duration_s | numeric | not null after probe |
 | resolution | text | e.g. `1920x1080` |
+| frame_count | integer | nullable; set only for frame-accurate videos (exact frame index, see ARCHITECTURE §5.2.1); `fps` is then exact |
 | status | enum | `uploaded`, `ready`, `failed` |
 | summary | text | nullable; EXP-3 (non-MVP) |
 | tags | text[] | default `{}`; EXP-3 |

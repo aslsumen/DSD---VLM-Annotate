@@ -105,6 +105,7 @@ class VideoOut(BaseModel):
     width: int | None
     height: int | None
     fps: float | None
+    frame_count: int | None
     status: VideoStatus
     error_message: str | None
     created_at: datetime

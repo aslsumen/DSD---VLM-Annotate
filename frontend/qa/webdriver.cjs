@@ -126,7 +126,7 @@ module.exports = async function smoke(server, fixture, email, password, expire, 
     await waitFor("document.querySelector('a.dataset-card')");
     assert.equal(await command('POST','/execute/sync',{script:"return document.querySelector('.review__detail') === null",args:[]}),true);
     await goto(fixture.review);
-    await waitFor("document.querySelector('video')?.readyState >= 2 && /\\/videos\\/\\d+\\/stream$/.test(document.querySelector('video').currentSrc) && Math.abs(document.querySelector('video').currentTime - Number(document.querySelector('#bound-start').value)) < 0.2");
+    await waitFor("document.querySelector('video')?.readyState >= 2 && /\\/videos\\/\\d+\\/stream$/.test(document.querySelector('video').currentSrc) && Math.abs(document.querySelector('video').currentTime - (/frame/i.test(document.querySelector('label[for=bound-start]').textContent) ? (Number(document.querySelector('#bound-start').value) + 0.5) / 25 : Number(document.querySelector('#bound-start').value))) < 0.2");
     console.log('PASS legacy bookmark, native review, protected playback and seek');
     async function clickText(label,selector='button') {
       const button = await script("return Array.from(document.querySelectorAll(arguments[0])).find(e=>e.textContent.trim().startsWith(arguments[1]))",[selector,label]);

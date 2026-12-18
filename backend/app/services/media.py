@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import shutil
 import subprocess
 import tempfile
@@ -18,6 +19,12 @@ from pathlib import Path
 from typing import Protocol
 
 from ..validation import round_seconds
+from .frame_index import FRAME_ACCURATE_EXTENSIONS, FrameIndex, analyse_frame_index, parse_framemd5
+
+logger = logging.getLogger(__name__)
+
+#: A demux-only pass reads container metadata, not pixels: seconds for an 800 MB file.
+FRAME_INDEX_TIMEOUT_SECONDS = 180
 
 
 class MediaError(Exception):
@@ -34,6 +41,8 @@ class VideoMetadata:
     height: int | None
     fps: float | None
     codec: str | None
+    #: Number of frames when the video is frame-accurate (``fps`` is then exact), else None.
+    frame_count: int | None = None
 
 
 class MediaProbe(Protocol):
@@ -91,14 +100,65 @@ class FFmpegMediaProbe:
         if not duration:
             raise MediaError("MEDIA_PROBE_FAILED", "video duration is missing or zero")
         size = meta.get("size") or (None, None)
-        fps = meta.get("fps")
+        fps = float(meta["fps"]) if meta.get("fps") else None
+        frame_count: int | None = None
+        index = self.frame_index(path)
+        if index is not None:
+            # imageio rounds fps to 2 decimals (23.976 -> 23.98), which drifts ~7 frames
+            # over 30 min; the container timestamps give the exact rate.
+            fps, frame_count = index.fps, index.frame_count
         return VideoMetadata(
             duration_seconds=round_seconds(float(duration)),
             width=int(size[0]) if size and size[0] else None,
             height=int(size[1]) if size and size[1] else None,
-            fps=float(fps) if fps else None,
+            fps=fps,
             codec=meta.get("codec"),
+            frame_count=frame_count,
         )
+
+    def frame_index(self, path: Path) -> FrameIndex | None:
+        """Frame count and exact fps if the video is frame-accurate, else ``None``.
+
+        Never raises: this pass only upgrades the review UI, so a timeout or an ffmpeg
+        error must not fail an upload.
+        """
+        if path.suffix.lower() not in FRAME_ACCURATE_EXTENSIONS:
+            return None
+        try:
+            ffmpeg = resolve_ffmpeg_binary(self._ffmpeg)
+            result = subprocess.run(
+                [
+                    ffmpeg,
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    # Raw container timestamps: without it ffmpeg re-bases the stream to
+                    # start at 0 and a video that starts late would look frame-accurate.
+                    "-copyts",
+                    "-i",
+                    str(path),
+                    "-map",
+                    "0:v:0",
+                    "-c",
+                    "copy",
+                    "-f",
+                    "framemd5",
+                    "-",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=FRAME_INDEX_TIMEOUT_SECONDS,
+                check=False,
+            )
+            if result.returncode != 0:
+                return None
+            parsed = parse_framemd5(result.stdout)
+            if parsed is None:
+                return None
+            return analyse_frame_index(path.suffix, *parsed)
+        except (MediaError, OSError, subprocess.SubprocessError, ValueError) as exc:
+            logger.warning("frame index unavailable for %s: %s", path.name, exc)
+            return None
 
 
 class FFmpegClipExtractor:

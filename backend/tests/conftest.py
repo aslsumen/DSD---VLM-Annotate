@@ -27,7 +27,16 @@ from app.worker import JobWorker  # noqa: E402
 
 
 class FakeProbe:
-    def __init__(self, duration: float = 600.0, width: int = 1920, height: int = 1080) -> None:
+    def __init__(
+        self,
+        duration: float = 600.0,
+        width: int = 1920,
+        height: int = 1080,
+        fps: float = 30.0,
+        frame_count: int | None = None,
+    ) -> None:
+        self.fps = fps
+        self.frame_count = frame_count
         self.duration = duration
         self.width = width
         self.height = height
@@ -40,8 +49,9 @@ class FakeProbe:
             duration_seconds=self.duration,
             width=self.width,
             height=self.height,
-            fps=30.0,
+            fps=self.fps,
             codec="h264",
+            frame_count=self.frame_count,
         )
 
 

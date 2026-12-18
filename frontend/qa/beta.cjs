@@ -203,7 +203,12 @@ async function scaleAndMedia({server:s, admin, open, ffmpeg, run, context, hold}
     const decoded = () => p.waitForFunction(() => {
       const video = document.querySelector('video');
       return video?.readyState >= 2 && /\/videos\/\d+\/stream$/.test(video.currentSrc) &&
-        Math.abs(video.currentTime - Number(document.querySelector('#bound-start')?.value)) < 0.15;
+        (() => {
+          // Frame mode shows the start as a frame number: the player rests on that frame's centre.
+          const value = Number(document.querySelector('#bound-start')?.value);
+          const frames = /frame/i.test(document.querySelector('label[for=bound-start]')?.textContent || '');
+          return Math.abs(video.currentTime - (frames ? (value + 0.5) / 24 : value)) < 0.15;
+        })();
     },undefined,{timeout:30_000});
     await row('camera-01.mp4').click();
     await decoded();

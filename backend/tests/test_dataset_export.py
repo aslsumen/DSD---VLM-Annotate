@@ -87,7 +87,7 @@ def test_dataset_export_carries_search_prompt_and_corrected_bounds(client, worke
     assert "reviewer" not in item and "reviewed_at" in item
 
     (row,) = rows
-    assert list(row)[-1] == "prompt" and row["prompt"] == PROMPT
+    assert list(row)[-3:] == ["prompt", "start_frame", "end_frame"] and row["prompt"] == PROMPT
     assert row["action_name"] == "Waves"
     assert (float(row["start_seconds"]), float(row["end_seconds"])) == corrected
     assert "reviewer" not in row and "reviewed_at" in row
@@ -265,8 +265,8 @@ def test_export_cuts_clips_at_final_interval(client, worker, extractor) -> None:
         names = set(archive.namelist())
         csv_rows = list(csv.DictReader(io.StringIO(archive.read("labels.csv").decode())))
         readme = archive.read("README.txt").decode()
-    assert manifest["schema_version"] == "1.1"
-    assert "schema_version=1.1" in readme
+    assert manifest["schema_version"] == "1.2"
+    assert "schema_version=1.2" in readme
     by_id = {item["candidate_id"]: item for item in manifest["items"]}
     assert len(by_id) == len(candidates)
 

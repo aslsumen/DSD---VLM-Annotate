@@ -179,6 +179,7 @@ async def ingest_video(
         width=metadata.width,
         height=metadata.height,
         fps=metadata.fps,
+        frame_count=metadata.frame_count,
         status=VideoStatus.ready,
     )
     session.add(video)

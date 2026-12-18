@@ -194,6 +194,16 @@ safe: it only costs speed.
 status, confidence). `PATCH /api/candidates/{id}` stores final timestamps, `accepted/rejected`, reviewer and
 time; raw proposal values are never overwritten.
 
+### 5.2.1 Frame-accurate review
+
+Reviewers set bounds on frames and what they see as frame *n* must be frame *n* of the exported clip.
+
+- **Frame index (probe time).** `FFmpegMediaProbe` also runs a demux-only pass (`ffmpeg -i SRC -map 0:v:0 -c copy -copyts -f framemd5 -`, no decoding, timeout 180 s) and `app/services/frame_index.py` checks the packet timestamps. A video is *frame-accurate* when it is MP4/MOV/M4V, every frame time sits within one tick of `i / rate` for a single rate (a nominal rate such as 24000/1001 or 25, else the measured one) and the first frame is at time 0 (less than 0.1 frame). Then `videos.fps` is the exact rate (the log-parsed value is rounded to two decimals, which drifts ~7 frames in 30 minutes at 23.976) and `videos.frame_count` is the number of frames; otherwise `frame_count` is `NULL` and the fps keeps the logged value. The pass never fails an upload. `python -m app.reprobe_frames [--all]` fills in videos probed before it existed (idempotent).
+- **One conversion rule**, identical in `backend/app/frames.py` and `frontend/src/lib/frames.ts` (a shared fixture test pins both): `frame_at(t) = floor(t·fps + 0.5)` and the edge of frame *n* is `n/fps`, stored with three decimals. Round-to-nearest, because the stored edge is up to 0.5 ms off `n/fps` and flooring maps a third of the frames wrong. An interval `[start, end)` holds frames `frame_at(start) … frame_at(end) − 1`; the UI shows the last one as the end.
+- **Annotation PUT** snaps a correction to frame edges, clamps the last frame to `frame_count − 1`, rejects an interval with no whole frame (422) and stores no correction when the snapped frames equal the proposal's frames (model proposals are on a 0.5 s grid, not on frame edges; an untouched candidate must not turn into `corrected`). Bounds saved before this existed are not migrated; they snap when saved again.
+- **Export cut** (`frames.frame_cut_window`): `-ss` 1–2 ms before frame *n*, end half a frame after the last frame. `-ss` exactly on a frame edge (rounded to ms) drops that frame, and ffmpeg re-times the output on a constant frame grid relative to `-ss`, so a start half a frame early makes the clip length depend on the frame number. A ground-truth test cuts every case from sources whose frames carry their own index (23.976, 25, 29.97, 30 fps) and checks the decoded clip frame by frame.
+- **Review UI.** Frame mode is on when `frame_count` is set; the page shows the frame from `requestVideoFrameCallback` (`mediaTime`) or `currentTime` and seeks to a frame's centre `(n+0.5)/fps`. Other videos keep the seconds UI unchanged. Limits: the preview clips are re-encoded from `proposal − 1 s`, so frame numbers exist only on the full video (the clip view switches to it); VFR and non-MP4 videos stay in seconds mode.
+
 ### 5.3 Export
 
 `POST /api/exports` → `202`; worker collects accepted (and optionally rejected) annotations, re-cuts each clip at

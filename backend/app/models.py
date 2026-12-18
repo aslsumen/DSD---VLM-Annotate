@@ -212,6 +212,9 @@ class Video(Base):
     width: Mapped[int | None] = mapped_column(Integer, nullable=True)
     height: Mapped[int | None] = mapped_column(Integer, nullable=True)
     fps: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # Set only for frame-accurate videos (constant frame rate, zero start, MP4/MOV);
+    # `fps` is then the exact rate and the review UI works in frame numbers.
+    frame_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     status: Mapped[VideoStatus] = mapped_column(
         _enum(VideoStatus, "video_status"), nullable=False, default=VideoStatus.uploaded
     )

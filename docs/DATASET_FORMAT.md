@@ -1,4 +1,4 @@
-# Dataset Format (export schema 1.0)
+# Dataset Format (export schema 1.2)
 
 An export is a ZIP produced by the worker. It is designed so a third party can use the dataset **without**
 the VLM Annotate database.
@@ -26,7 +26,7 @@ vlm-annotate-project-<id>-<YYYYMMDD-HHMMSS>.zip   (dataset exports: vlm-annotate
 
 ```json
 {
-  "schema_version": "1.1",
+  "schema_version": "1.2",
   "exported_at": "2026-11-05T17:07:33+00:00",
   "project": {"id": 1, "name": "Smoke project"},
   "units": "seconds, source-video-relative, half-open [start, end)",
@@ -42,6 +42,7 @@ vlm-annotate-project-<id>-<YYYYMMDD-HHMMSS>.zip   (dataset exports: vlm-annotate
         "original_filename": "synthetic_2min.mp4",
         "duration_seconds": 120.0,
         "fps": 30.0,
+        "frame_count": 3600,
         "checksum_sha256": "…64 hex chars…"
       },
       "action": {
@@ -52,9 +53,9 @@ vlm-annotate-project-<id>-<YYYYMMDD-HHMMSS>.zip   (dataset exports: vlm-annotate
       "job": {"id": 1, "adapter_name": "mock", "adapter_version": "1.0.0"},
       "proposal": {"start_seconds": 5.108, "end_seconds": 9.231, "score": 0.95},
       "preview": {"start_seconds": 4.108, "end_seconds": 10.231},
-      "corrected": {"start_seconds": 5.608, "end_seconds": 8.608},
-      "final": {"start_seconds": 5.608, "end_seconds": 8.608},
-      "clip": {"file": "clips/candidate_00001.mp4", "status": "ready", "start_seconds": 5.608, "end_seconds": 8.608},
+      "corrected": {"start_seconds": 5.6, "end_seconds": 8.6},
+      "final": {"start_seconds": 5.6, "end_seconds": 8.6, "start_frame": 168, "end_frame": 257},
+      "clip": {"file": "clips/candidate_00001.mp4", "status": "ready", "start_seconds": 5.6, "end_seconds": 8.6},
       "note": "synthetic check",
       "reviewed_at": "2026-11-05T17:07:33+00:00",
       "provenance": {
@@ -78,7 +79,11 @@ vlm-annotate-project-<id>-<YYYYMMDD-HHMMSS>.zip   (dataset exports: vlm-annotate
 | `provenance.mock` | **`true` means the intervals are not model predictions** |
 | `job.adapter_name` / `job.adapter_version` | `videojev` / `videojev-4b-<engine version>` for real-model items. The manifest does not record the engine config, model revision, `min_event_score` or sampling; keep those with the deployment (`VLM_VIDEOJEV_CONFIG`). Candidates from `videojev` are `proposal` intervals with `score` = the engine's peak score; they are still unreviewed model output, not ground truth |
 | `provenance.proposal_clamped` | The model returned out-of-range boundaries that were clamped |
-| `video.fps` | Frames per second probed at upload; `null` when unknown |
+| `video.fps` | Frames per second probed at upload; `null` when unknown. For frame-accurate videos it is the exact rate (`24000/1001` is `23.976023976…`, not `23.98`) |
+| `video.frame_count` | Number of frames when the video has a frame index (constant-frame-rate MP4/MOV/M4V whose first frame is at time 0), else `null` |
+| `final.start_frame` / `final.end_frame` | Only for frame-accurate videos, else `null`: first and **last included** frame (inclusive, counted from 0). `end_frame` is one less than `frame_at(end_seconds)`; seconds stay half-open |
+
+**Frame rule.** A boundary in seconds names the first frame at or after it: `frame_at(t) = floor(t × fps + 0.5)`; the edge of frame *n* is `n / fps` (stored with three decimals, which is why the rule rounds to the nearest frame instead of flooring). Frame-accurate items have both `final` boundaries on frame edges, `start_frame = frame_at(start_seconds)` and `end_frame = frame_at(end_seconds) − 1`. The exported clip holds exactly frames `start_frame … end_frame` of the source (the first clip frame is `start_frame`, the clip has `end_frame − start_frame + 1` frames). Items from videos without a frame index are cut in seconds as before and have `null` frame fields.
 | `video.checksum_sha256` | SHA-256 of the uploaded source file, for traceability |
 
 A **dataset export** (one per dataset, all of its searches) has `"dataset": {"id", "name"}` instead of
@@ -98,8 +103,8 @@ and `openlabel.json` always preserve the original, unmodified values.
 One row per exported item, UTF-8, comma-separated:
 
 ```csv
-candidate_id,verdict,video_id,video_filename,action_name,start_seconds,end_seconds,proposal_start_seconds,proposal_end_seconds,score,clip_file,reviewed_at,note,prompt
-1,true_positive,1,synthetic_2min.mp4,person waves,5.608,8.608,5.108,9.231,0.95,clips/candidate_00001.mp4,2026-11-05T17:07:33+00:00,synthetic check,a person waves at the camera with their right hand
+candidate_id,verdict,video_id,video_filename,action_name,start_seconds,end_seconds,proposal_start_seconds,proposal_end_seconds,score,clip_file,reviewed_at,note,prompt,start_frame,end_frame
+1,true_positive,1,synthetic_2min.mp4,person waves,5.6,8.6,5.108,9.231,0.95,clips/candidate_00001.mp4,2026-11-05T17:07:33+00:00,synthetic check,a person waves at the camera with their right hand,168,257
 ```
 
 `start_seconds`/`end_seconds` are the **final** interval. Nuance (proposal vs correction) is preserved in the
@@ -143,8 +148,10 @@ Conventions (normative):
 | `streams.video_<id>` | `type`, `uri` | `camera`; original file name of the upload |
 | `streams.video_<id>.stream_properties` | `video_id`, `checksum_sha256` | Always present |
 | `streams.video_<id>.stream_properties` | `duration_s`, `fps` | Omitted when unknown |
+| `streams.video_<id>.stream_properties` | `frame_count` | Only for frame-accurate videos |
 | `actions.<candidate_id>` | `name` | `<action name as lowercase [a-z0-9] slug, "_" separated>_<candidate_id>` (`action_<candidate_id>` when the slug is empty or there is no action) |
 | `actions.<candidate_id>` | `type` | Action name (the label); empty string without action |
+| `actions.<candidate_id>` | `frame_intervals` | Only for frame-accurate videos: `[{"frame_start", "frame_end"}]`, **closed** (both frames included) = `final.start_frame`, `final.end_frame` |
 | `action_data.num` | `action_id` | VLM Annotate action ID (omitted without action) |
 | `action_data.num` | `t_start_s`, `t_end_s` | Final interval |
 | `action_data.num` | `original_t_start_s`, `original_t_end_s`, `score` | Model proposal and its score |
@@ -175,7 +182,7 @@ the dataset so the rules cannot be lost.
 
 ## 7. Validation checklist for consumers
 
-1. `schema_version` is `1.1`.
+1. `schema_version` is `1.2`.
 2. For every item: `0 ≤ final.start < final.end ≤ video.duration_seconds`.
 3. `final` equals `corrected` when `corrected` is non-null, otherwise `proposal`.
 4. Every non-null `clip.file` exists in the archive and decodes.
@@ -185,5 +192,5 @@ the dataset so the rules cannot be lost.
 ## 8. Versioning
 
 Adding fields is backward-compatible; changing units, precedence, clip semantics or the `verdict` domain requires a new
-`schema_version` (`1.1`: `clip` is cut at `final` and carries its own window; `1.0` clips were the review preview). Planned additions: per-item frame timestamps, model confidence calibration, and an optional
+`schema_version` (`1.2`: frame fields `video.frame_count`, `final.start_frame`/`end_frame`, CSV `start_frame`/`end_frame`, OpenLABEL `frame_intervals`, and frame-exact clips for frame-accurate videos; `1.1`: `clip` is cut at `final` and carries its own window; `1.0` clips were the review preview). Planned additions: model confidence calibration, and an optional
 COCO/ActivityNet adapter (Q-04).

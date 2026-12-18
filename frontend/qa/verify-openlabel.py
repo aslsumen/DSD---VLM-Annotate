@@ -22,7 +22,15 @@ for filename in ("openlabel_json_schema-v1.0.0.json", "export-schema.json"):
     Draft7Validator(schema, format_checker=Draft7Validator.FORMAT_CHECKER).validate(document)
 action = document["openlabel"]["actions"][sys.argv[2]]
 numbers = {item["name"]: item["val"] for item in action["action_data"]["num"]}
-assert (numbers["t_start_s"], numbers["t_end_s"]) == (0.137, 1.843)
+# argv[3:5] = the expected final seconds; the optional argv[5:7] = expected first / last frame.
+expected = (float(sys.argv[3]), float(sys.argv[4]))
+assert (numbers["t_start_s"], numbers["t_end_s"]) == expected, (numbers, expected)
+if len(sys.argv) > 6:
+    assert action["frame_intervals"] == [{"frame_start": int(sys.argv[5]), "frame_end": int(sys.argv[6])}]
+    assert item["final"]["start_frame"] == int(sys.argv[5]) and item["final"]["end_frame"] == int(sys.argv[6])
+    assert csv_row["start_frame"] == sys.argv[5] and csv_row["end_frame"] == sys.argv[6]
+else:
+    assert "frame_intervals" not in action
 
 print(json.dumps({
     "archived_clip_sha256": clip_digest,
