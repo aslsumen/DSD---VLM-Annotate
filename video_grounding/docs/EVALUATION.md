@@ -67,6 +67,21 @@ Bracketed ranges are 95% bootstrap CIs over source videos (2,000 resamples, seed
 
 A prompt is *present* in a video when the video has at least one GT event for it, *absent* otherwise. Per-video inputs to every formula (GT, covered, chance, hits, candidate seconds, candidates, prompts, duration) are in `per_video` of `benchmarks/results/2026-12-04/heldout.json`.
 
+**Calculation basis of each metric.** What is counted, which items form the denominator, and when an item counts. All rows use every video of the set (YouCook2 33, ROAD 20, or one ROAD subset). The 95% intervals resample whole videos (2,000 draws, seed 0).
+
+| Metric | Counted item | Denominator: which items | Numerator: an item counts when | Prompts included |
+|---|---|---|---|---|
+| Coverage | one labelled GT event | all GT events of the set (YouCook2 300, ROAD 238), missed ones included | at least 50% of the event's duration lies inside one candidate of the same prompt in the same video | present only (absent prompts have no GT) |
+| Chance coverage | one labelled GT event | all GT events of the set | expected coverage of the event when all candidates of that prompt in that video are shifted together by a random offset (exact integral, no sampling) | present only |
+| Lift over chance | — | — | coverage − chance coverage, in points | present only |
+| Review load | seconds of video per prompt | Σ over videos of video seconds × number of prompts run on it | seconds inside that prompt's candidates, overlaps of the same prompt counted once | present and absent |
+| In-clip rate | one GT event | all GT events of the set | the event lies inside one same-prompt candidate's exported clip, with 2 s tolerance at each end | present only |
+| Event recall, IoU ≥ 0.3 (diagnostic) | one GT event | all GT events of the set | matched one-to-one (greedy, highest IoU first) to a same-prompt candidate with IoU ≥ 0.3 | present only |
+| Complete Clip Rate | one IoU hit | only the events matched at IoU ≥ 0.3 (YouCook2 259, ROAD 113), not all events | the matched candidate's exported clip contains the event, with ≤ 2 s missing at each end | present only |
+| Mean boundary adjustment | one boundary of an IoU hit | 2 × IoU hits (start and end of each) | seconds between the candidate boundary and the GT boundary | present only |
+| Candidates per present prompt | one (prompt, video) pair whose event occurs in the video | YouCook2 300 pairs, ROAD 83 | number of candidates that pair produced | present |
+| Candidates per absent prompt | one (prompt, video) pair whose event does not occur | YouCook2 99 pairs, ROAD 57 | number of candidates that pair produced | absent |
+
 Formulas are pooled over all videos of the set (Σ numerator ÷ Σ denominator, not a mean of per-video rates). The third column fills in this run's actual numbers so each value can be recomputed by hand.
 
 | Metric | Formula | YouCook2 (33 videos, 300 GT) | ROAD (20 videos, 238 GT) |
