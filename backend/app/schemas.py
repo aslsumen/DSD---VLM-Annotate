@@ -7,7 +7,7 @@ with a half-open interval ``[start_seconds, end_seconds)``.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -149,6 +149,10 @@ class JobOut(BaseModel):
     error_code: str | None
     error_message: str | None
     diagnostics: dict[str, Any] = Field(default_factory=dict)
+    #: Per-stage progress of candidate proposal jobs (see app/job_stages.py); null for other jobs/old rows.
+    stages: dict[str, Any] | None = None
+    #: Server clock at response time: clients compute stage elapsed from it, not from their own clock.
+    server_now: datetime = Field(default_factory=lambda: datetime.now(UTC))
     available_at: datetime
     created_at: datetime
     started_at: datetime | None

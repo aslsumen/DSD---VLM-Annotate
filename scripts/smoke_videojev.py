@@ -75,6 +75,8 @@ def main() -> int:
         p = seen[j["id"]]
         check(f"job {j['id']} succeeded", j["status"] == "succeeded", j.get("error_message") or "")
         check(f"job {j['id']} progress moved and is monotonic", len(p) >= 3 and p == sorted(p), p[:3] + p[-2:])
+        stage_summary = (j.get("stages") or {}).get("summary", {})
+        check(f"job {j['id']} recorded stage durations", {"queued", "scanning", "clips"} <= set(stage_summary), sorted(stage_summary))
         check(f"job {j['id']} clips ready", all(x["clip_status"] == "ready" for x in cands))
         check(f"job {j['id']} ranked by score", [x["score"] for x in cands] == sorted(
             (x["score"] for x in cands), reverse=True))

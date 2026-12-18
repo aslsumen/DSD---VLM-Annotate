@@ -2,13 +2,15 @@
  * Search status (DET-3, NFR-9; Design Description v1.2, 4.4 and 5.3):
  * queued → running → done, or failed / partial, with one row per video job.
  */
-import { useState } from "react";
+import { Fragment, useState } from "react";
 
+import { JobStages } from "../components/JobStages";
 import { ErrorNotice, Frame, Loading, Notice, PageHeader, ProgressBar, SearchChip } from "../components/ui";
 import { api, toApiError, type ApiError } from "../lib/api";
 import { formatDateTime, percent } from "../lib/format";
 import { useApiData, useStatusPolling } from "../lib/hooks";
 import { loadSearch } from "../lib/operations";
+import { stageHeadline } from "../lib/stages";
 import { countReview, hiddenCandidates, candidateCount, isActive, partialLoadMessage, summarizeSearch } from "../lib/search";
 import { useSession } from "../lib/session";
 import type { Job } from "../types";
@@ -26,6 +28,14 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
   const data = useApiData((signal) => loadSearch(datasetId, searchId, signal), [datasetId, searchId]);
   const [actionError, setActionError] = useState<ApiError | null>(null);
   const [changing, setChanging] = useState(false);
+  // Which video rows show their stage list; kept by search-video id so polling does not collapse them.
+  const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
+  const toggleStages = (id: number) =>
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
   const active = data.data ? isActive(data.data.search.status) : false;
   const reload = data.reload;
   useStatusPolling(data, active, 2500);
@@ -247,20 +257,44 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
             <tbody>
               {rows.map(({ row, job, outcome }) => {
                 const label = outcome === "done" ? "Done" : outcome === "incomplete" ? "Did not complete" : JOB_LABEL[outcome];
+                const open = expanded.has(row.id);
+                const detailId = `stages-${row.id}`;
+                const headline = job ? stageHeadline(job) : null;
                 return (
-                  <tr key={row.id}>
-                    <td className="truncate">{videoName.get(row.video_id) ?? `Video ${row.video_id}`}</td>
-                    <td>
-                      <span className={`chip chip--job-${outcome}`} title={job ? job.error_message ?? undefined : row.error_message ?? undefined}>{label}</span>
-                      {job?.error_code && <div className="muted small">{job.error_code}</div>}
-                    </td>
-                    <td className="tabular">
-                      {job ? percent(job.status === "succeeded" ? 1 : job.progress) : "—"}
-                      {job && job.attempts > 1 && <span className="muted small"> · attempt {job.attempts}</span>}
-                    </td>
-                    <td className="small">{job?.adapter_name ?? "—"}</td>
-                    <td className="muted small">{job ? formatDateTime(job.finished_at ?? job.started_at ?? job.created_at) : "—"}</td>
-                  </tr>
+                  <Fragment key={row.id}>
+                    <tr>
+                      <td className="truncate">{videoName.get(row.video_id) ?? `Video ${row.video_id}`}</td>
+                      <td>
+                        <span className={`chip chip--job-${outcome}`} title={job ? job.error_message ?? undefined : row.error_message ?? undefined}>{label}</span>
+                        {job?.error_code && <div className="muted small">{job.error_code}</div>}
+                      </td>
+                      <td className="tabular">
+                        {job ? percent(job.status === "succeeded" ? 1 : job.progress) : "—"}
+                        {job && job.attempts > 1 && <span className="muted small"> · attempt {job.attempts}</span>}
+                        {headline && <div className="muted small">{headline}</div>}
+                        {job ? (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm stage-toggle"
+                            aria-expanded={open}
+                            aria-controls={detailId}
+                            onClick={() => toggleStages(row.id)}
+                          >
+                            {open ? "Hide stages" : "Stages"}
+                          </button>
+                        ) : null}
+                      </td>
+                      <td className="small">{job?.adapter_name ?? "—"}</td>
+                      <td className="muted small">{job ? formatDateTime(job.finished_at ?? job.started_at ?? job.created_at) : "—"}</td>
+                    </tr>
+                    {job && open ? (
+                      <tr className="stage-detail-row">
+                        <td className="stage-detail-cell" colSpan={5}>
+                          <JobStages job={job} id={detailId} />
+                        </td>
+                      </tr>
+                    ) : null}
+                  </Fragment>
                 );
               })}
             </tbody>

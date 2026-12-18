@@ -54,6 +54,9 @@ class ProposalRequest:
     # retries of the same job (resumable engines) and a 0..1 progress callback.
     work_dir: Path | None = None
     progress: Callable[[float], None] | None = None
+    # Optional second channel for staged adapters: receives the engine's typed stage events (read by
+    # attribute, see video_grounding.stages.StageEvent). Like `progress` it may raise JobInterrupted.
+    on_stage: Callable[[Any], None] | None = None
     # Per-video directory for the adapter's reusable visual features. Deleting the video removes it.
     feature_cache_dir: Path | None = None
 

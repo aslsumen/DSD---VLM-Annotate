@@ -110,7 +110,7 @@ module.exports = async function smoke(server, fixture, email, password, expire, 
         return;
       }
       await byText('Run search');
-      await waitFor("document.querySelectorAll('tbody tr').length === 2 && document.body.innerText.includes('Cancel search')");
+      await waitFor("document.querySelectorAll('tbody tr:not(.stage-detail-row)').length === 2 && document.body.innerText.includes('Cancel search')");
       await server.worker('--once');
       await waitFor("document.body.innerText.includes('1 of 2 videos processed')");
       await server.worker();
