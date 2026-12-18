@@ -7,10 +7,10 @@ with a half-open interval ``[start_seconds, end_seconds)``.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .models import (
     ClipStatus,
@@ -105,6 +105,7 @@ class VideoOut(BaseModel):
     width: int | None
     height: int | None
     fps: float | None
+    frame_count: int | None
     status: VideoStatus
     error_message: str | None
     created_at: datetime
@@ -149,6 +150,10 @@ class JobOut(BaseModel):
     error_code: str | None
     error_message: str | None
     diagnostics: dict[str, Any] = Field(default_factory=dict)
+    #: Per-stage progress of candidate proposal jobs (see app/job_stages.py); null for other jobs/old rows.
+    stages: dict[str, Any] | None = None
+    #: Server clock at response time: clients compute stage elapsed from it, not from their own clock.
+    server_now: datetime = Field(default_factory=lambda: datetime.now(UTC))
     available_at: datetime
     created_at: datetime
     started_at: datetime | None
@@ -233,6 +238,23 @@ class AnnotationUpsert(BaseModel):
 class ExportCreate(BaseModel):
     include_unreviewed: bool = False
     format: ExportFormat = ExportFormat.zip
+
+    @field_validator("format", mode="before")
+    @classmethod
+    def _normalise_format(cls, value: object) -> object:
+        if isinstance(value, str):
+            key = value.strip().lower()
+            aliases = {
+                "activitynet.json": "activitynet",
+                "activitynet-json": "activitynet",
+                "thumos.csv": "thumos",
+                "thumos-csv": "thumos",
+                "openlabel.json": "openlabel",
+                "openlabel-json": "openlabel",
+                "bundle": "zip",
+            }
+            return aliases.get(key, key)
+        return value
 
 
 class ExportOut(BaseModel):
@@ -389,6 +411,19 @@ class PromptRefineRequest(BaseModel):
     prompt: str = Field(min_length=3, max_length=5000)
     instructions: str | None = Field(default=None, max_length=1000)
 
+    @model_validator(mode="after")
+    def _normalise_instructions(self) -> PromptRefineRequest:
+        """No custom instruction means the client wants the built-in rewrite.
+
+        The browser sends no field at all for the default one-click action;
+        whitespace-only values from a collapsed textarea must behave the same
+        way instead of overriding the default with an empty instruction.
+        """
+        if self.instructions is not None:
+            cleaned = self.instructions.strip()
+            self.instructions = cleaned or None
+        return self
+
 
 class PromptRefineOut(BaseModel):
     refined_prompt: str
@@ -451,10 +486,17 @@ class SearchOut(BaseModel):
     running_videos: int = 0
     done_videos: int = 0
     failed_videos: int = 0
+    #: Subset of failed_videos whose job was canceled (kept for API compatibility:
+    #: an all-canceled search still has status "failed" with "Job canceled").
+    canceled_videos: int = 0
     candidates_total: int = 0
     reviewed_total: int = 0
     # Mean per-video progress (done/failed = 1, queued = 0, running = job progress).
     progress: float = 0.0
+    #: Earliest claimed video job; lets clients show batch elapsed time.
+    started_at: datetime | None = None
+    #: Seconds from started_at to the last finish (terminal) or now (active / queued).
+    elapsed_seconds: float = 0.0
 
 
 class SearchDetailOut(SearchOut):
@@ -469,3 +511,25 @@ class PasswordResetRequest(BaseModel):
 class PasswordResetConfirm(BaseModel):
     token: str = Field(min_length=1)
     new_password: str = Field(min_length=1)
+
+
+class PasswordResetLinkCreate(BaseModel):
+    """Administrative single-use reset link target (exactly one selector)."""
+
+    user_id: int | None = Field(default=None, ge=1)
+    email: str | None = Field(default=None, min_length=3, max_length=320)
+
+    @model_validator(mode="after")
+    def _one_target(self) -> PasswordResetLinkCreate:
+        if (self.user_id is None) == (self.email is None):
+            raise ValueError("provide exactly one of user_id or email")
+        return self
+
+
+class PasswordResetLinkOut(BaseModel):
+    id: int
+    user_id: int
+    email: str
+    expires_at: datetime
+    #: Shown once to the administrator, like an invitation token.
+    token: str

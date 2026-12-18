@@ -34,6 +34,9 @@ describe("parseRoute", () => {
     const token = "abcdefghijklmnopqrstuvwxyz_0123456789-AB";
     expect(parseRoute(`#/invite/${token}`)).toEqual({ name: "invite", token });
     expect(parseRoute("#/invite/short").name).toBe("notFound");
+    expect(parseRoute(`#/reset-password/${token}`)).toEqual({ name: "resetPassword", token });
+    expect(parseRoute("#/reset-password/short").name).toBe("notFound");
+    expect(parseRoute(`#/reset-password/${token}/extra`).name).toBe("notFound");
   });
 
   it("routes datasets, searches and review", () => {
@@ -64,6 +67,8 @@ describe("parseRoute", () => {
     expect(parseRoute("#/export?dataset=4")).toEqual({ name: "export", datasetId: 4 });
     expect(parseRoute("#/export?dataset=x")).toEqual({ name: "export", datasetId: null });
     expect(parseRoute("#/users")).toEqual({ name: "users" });
+    expect(parseRoute("#/benchmarks")).toEqual({ name: "benchmarks" });
+    expect(parseRoute("#/benchmarks/extra").name).toBe("notFound");
   });
 
   it("rejects unknown or malformed paths", () => {

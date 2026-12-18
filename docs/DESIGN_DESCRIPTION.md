@@ -94,10 +94,10 @@ deployment packaging.
 | Search | id, dataset_id, prompt, model_config_id, status, created_by, timestamps, error | One prompt per search, all videos of the dataset |
 | ModelConfig | id, provider_type, model_name, frame_rate, resolution, parameters | `api` or `self_hosted`; makes KPIs reproducible |
 | Candidate | id, search_id, video_id, original_start_s, original_end_s, start_s, end_s, confidence, preview_key, review_version, needs_review, review_reasons | `review_version` increases on every save and clear (§6.1); flags from ENG-6 |
-| Annotation | id, candidate_id (unique), verdict, corrected_start_s, corrected_end_s, note, reviewer_user_id (nullable FK), reviewer, created_at, updated_at | At most one current decision per candidate; no row = unreviewed. Raw times stay on Candidate |
+| Annotation | id, candidate_id, verdict, corrected_start_s, corrected_end_s, note, reviewer_user_id (nullable FK), reviewer, created_at, updated_at, review_version | Independent decision per `(candidate_id, reviewer_user_id)` (`uq_annotation_candidate_reviewer`); no own row = unreviewed for that caller. `annotation_clocks` keeps the pair's monotonic version across clear/recreate. Raw times stay on Candidate |
 | Export | id, dataset_id, search_id (optional), status, storage_key, include_unreviewed, created_by, timestamps | Async (EXP-1) |
 
-Relations: Dataset 1–N Video/Search/Assignment; Search 1–N Candidate; Candidate N–1 Video; Candidate 1–0..1 Annotation; User 1–N Annotations; User 1–N Sessions,
+Relations: Dataset 1-N Video/Search/Assignment; Search 1-N Candidate; Candidate N-1 Video; Candidate 1-N Annotations (at most one per reviewer); User 1-N Annotations; User 1-N Sessions,
 Assignments, Searches. Deleting a dataset cascades its videos/searches/candidates/assignments; users are
 deactivated, not deleted.
 
@@ -113,29 +113,17 @@ deactivated, not deleted.
    expires the session (NFR-13); unsaved review edits survive re-authentication.
 5. **Deactivation:** Admin sets `status=deactivated`; sessions revoked; history kept.
 
-### 6.1 Review ownership and integrity (REV-3, REV-5)
+### 6.1 Independent review annotations and integrity (REV-3, REV-5; replaced ownership overrides 2026-12-18)
 
 Full API contract: [REVIEW_API_CONTRACT.md](REVIEW_API_CONTRACT.md).
 
-- **Identity:** `reviewer_user_id` decides ownership; `reviewer` is only the display name. With a session, both
-  come from the authenticated user, never from the request body.
+- **Identity:** every authenticated reviewer has an independent annotation row keyed by `(candidate_id, reviewer_user_id)`; `reviewer` is only the display name. With a session, both come from the authenticated user, never from the request body.
 - **Dataset access** (checked first, authentication enabled): an anonymous request gets `401`; a Dataset
   Administrator or Annotator who is not a member of the dataset gets `404`; an Administrator needs no membership.
-- **Authorization** (callers with dataset access; `403 REVIEW_FORBIDDEN` = has access but may not change this
-  decision):
-
-| Existing decision | Administrator | Dataset Administrator (member) | Annotator (member) |
-|---|---|---|---|
-| None, or own | Allow | Allow | Allow |
-| Another user's, or no recorded owner | Allow | Allow | `403 REVIEW_FORBIDDEN` |
-
-- **Override:** saving over another user's decision transfers ownership. Clearing removes the row, so the
-  candidate is unreviewed and any member may review it.
-- **Concurrency:** `ETag` is `Candidate.review_version`. A write with a stale `If-Match` gets
-  `412 REVIEW_STALE_WRITE`; competing first reviews get `409 REVIEW_CONFLICT`. Without `If-Match`, permitted
-  writers are still last-write-wins (`X-Review-Precondition: optional`) until the header becomes required.
-- **Exceptions:** legacy project-owned candidates and development mode with authentication off do not enforce
-  ownership.
+- **Isolation:** candidate reads/lists/filters project only the caller's own annotation; another reviewer's decision is never serialized to them. Clearing/changing affects only the caller's row. Administrators and Dataset Administrators review independently too (own row), with no silent override of someone else's decision.
+- **Concurrency:** `ETag`/`If-Match` and `review_version` are scoped to one `(candidate_id, reviewer_user_id)` pair and backed by `annotation_clocks`, monotonically updated on each save and clear (no ABA across clear/recreate). A stale same-user write gets `412 REVIEW_STALE_WRITE`; competing same-user first writes get `412` with create-only or `409 REVIEW_CONFLICT` headerless. Different reviewers never block each other's saves.
+- **Exports:** latest saved annotation per candidate by `reviewed_at` (`updated_at`), tie-break highest annotation id; `annotation_count` is included without reviewer identity/name.
+- **Development:** authentication off maps to legacy rows with `reviewer_user_id IS NULL`; project-owned legacy routes keep their historical open behaviour.
 
 ## 7. Search and detection flow
 
@@ -149,9 +137,10 @@ Full API contract: [REVIEW_API_CONTRACT.md](REVIEW_API_CONTRACT.md).
    delete the candidate's Annotation (§6.1).
 6. Export runs asynchronously and writes a ZIP (OpenLABEL JSON, CSV, manifest, clips) with every reviewed
    candidate, accepted or rejected; unreviewed ones only with `include_unreviewed=true`. It uses the decision
-   saved when the export job runs; later edits do not change an existing archive. Corrected bounds are written
-   to the metadata, but the MP4 is a copy of the original preview clip. **Target, not implemented:** re-cutting
-   clips to the corrected bounds.
+   saved when the export job runs; later edits do not change an existing archive. With independent reviewers,
+   the latest saved decision per candidate by `reviewed_at` supplies verdict, note and corrected bounds, and
+   `annotation_count` records how many reviewers annotated it without exposing reviewer identity. Clips are cut
+   at the final reviewed bounds (frame-accurate when the source has an exact frame index).
 
 ## 8. Detection engine (v1.1 §6.1, adapted)
 

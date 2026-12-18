@@ -21,6 +21,9 @@ from .models import BackendOOM, Query, VideoInfo, Window
 from .verifier import QUESTION_ID
 from .sampler import plan_windows
 from .settings import Settings, config_hash, dump_settings, load_settings
+from .stages import StageCallback, StageEvent
+
+_CACHE_SOURCES = ("memory", "disk")  # raw_response["feature_source"] values that mean "no re-encoding"
 
 
 class ResumeMismatch(ValueError):
@@ -43,6 +46,47 @@ class _Job:
     timings: dict = field(default_factory=dict)
     progress: Callable[[float], None] | None = None
     last_progress: float = 0.0
+    on_stage: StageCallback | None = None
+    started_mono: float = field(default_factory=time.perf_counter)
+
+
+@dataclass
+class _Stats:
+    """Counters of one stage in this run; see StageEvent for what each one means."""
+
+    total: int = 0
+    done: int = 0
+    processed: int = 0
+    skipped: int = 0
+    failed: int = 0
+    cut_s: float = 0.0
+    model_s: float = 0.0
+    cache_hits: int = 0
+    oom_retries: int = 0
+    pass_no: int = 0
+    query_index: int = 0
+    query_count: int = 0
+
+    def event(self, stage: str, phase: str, empty: bool = False) -> StageEvent:
+        return StageEvent(stage, phase, self.total, self.done, self.processed, self.skipped, self.failed,
+                          round(self.cut_s, 3), round(self.model_s, 3), self.cache_hits, self.oom_retries,
+                          self.pass_no, self.query_index, self.query_count, empty)
+
+
+@dataclass
+class _Outcome:
+    """What one (window, query) grounding call did."""
+
+    failed: bool = False
+    oom_retries: int = 0
+    cache_hit: bool = False
+
+
+def _emit(on_stage: StageCallback | None, event: StageEvent) -> None:
+    """Deliver a stage event on the calling thread. Never call this from inside a ``try/except Exception``:
+    the receiver may raise to cancel the job, and that must stop the job, not become a failed window."""
+    if on_stage:
+        on_stage(event)
 
 
 def _write_json(path: Path, obj) -> None:
@@ -70,14 +114,17 @@ def _key(job: _Job, q: Query, w: Window) -> str:
     return P.window_key(job.job_id, q.query_id, w.source_start_sec, w.source_end_sec, w.sampling_profile, job.revision)
 
 
-def _ground_one(job: _Job, q: Query, w: Window) -> None:
+def _ground_one(job: _Job, q: Query, w: Window) -> _Outcome:
+    """Ground one window for one query, with the OOM ladder and the retry loop. Emits no stage events: the
+    caller does, outside the ``except Exception`` below."""
     conn, st, key = job.conn, job.settings, _key(job, q, w)
+    out = _Outcome()
     row = P.get_window(conn, key)
     if row is None:
         P.add_window(conn, key, job.job_id, q.query_id, w, job.revision)
         row = P.get_window(conn, key)
     if row["state"] in P.DONE:
-        return
+        return out
     mf, attempts = min(w.max_frames, row["max_frames"]), row["attempts"]
     P.update_window(conn, key, clip_path=w.clip_path, clip_origin_sec=w.clip_origin_sec)
     while True:
@@ -88,21 +135,25 @@ def _ground_one(job: _Job, q: Query, w: Window) -> None:
             lower = next((v for v in st.retry.oom_ladder if v < mf), None)
             if lower is None:
                 P.update_window(conn, key, state="permanent_failed", error=f"OOM at {mf} frames, ladder exhausted: {e}")
-                return
+                out.failed = True
+                return out
             P.log_oom(conn, key, mf, lower)
+            out.oom_retries += 1
             mf = lower
         except Exception as e:  # noqa: BLE001  (BaseException = crash/interrupt: leave "running" for resume)
             attempts += 1
             err = f"{type(e).__name__}: {e}"
             if attempts >= st.retry.max_attempts:
                 P.update_window(conn, key, state="permanent_failed", attempts=attempts, error=err)
-                return
+                out.failed = True
+                return out
             P.update_window(conn, key, state="retryable_failed", attempts=attempts, error=err)
         else:
             if job.info.fps:  # backend can't know source fps; nearest-frame sampling error ≤ half a frame
                 res.raw_response.setdefault("timestamp_error_sec", 0.5 / job.info.fps)
             P.save_prediction(conn, key, res)
-            return
+            out.cache_hit = res.raw_response.get("feature_source") in _CACHE_SOURCES
+            return out
 
 
 def _report(job: _Job, fraction: float) -> None:
@@ -120,25 +171,46 @@ def _phase_ends(job: _Job) -> tuple[float, float]:
     return (0.4, 0.85) if job.settings.verify.enabled else (0.45, 1.0)
 
 
-def _ground_all(job: _Job, windows: list[Window], queries: list[Query], on_window=None) -> None:
+def _ground_all(job: _Job, windows: list[Window], queries: list[Query], on_window=None,
+                stage: str | None = None, stats: _Stats | None = None) -> None:
     """Windows outer, queries inner: one clip / one encoding per window serves every query.
 
-    on_window(done, total) runs after each window, including ones already done on resume."""
+    on_window(done, total) runs after each window, including ones already done on resume. With `stage` set,
+    a StageEvent tick precedes it, so the backend's stage write rides on the float-progress commit that
+    on_window triggers."""
+    stats = stats if stats is not None else _Stats()
+    stats.total, stats.done = len(windows), 0
+    if stage and windows:
+        _emit(job.on_stage, stats.event(stage, "tick"))  # batch start: lets the UI show the new pass at once
     for i, w in enumerate(windows, 1):
-        todo = [q for q in queries
-                if (P.get_window(job.conn, _key(job, q, w)) or {"state": ""})["state"] not in P.DONE]
+        rows = {q.query_id: P.get_window(job.conn, _key(job, q, w)) for q in queries}
+        todo = [q for q in queries if (rows[q.query_id] or {"state": ""})["state"] not in P.DONE]
+        failed = any((rows[q.query_id] or {}).get("state") == "permanent_failed" for q in queries)
         if todo and job.backend.needs_clip:
             from . import cutter
 
             name = f"{w.sampling_profile}_{round(w.source_start_sec * 1000)}_{round(w.source_end_sec * 1000)}.mp4"
             path = job.out / "windows" / name
             path.parent.mkdir(exist_ok=True)
+            t0 = time.perf_counter()
             origin = cutter.cut_window_clip(job.video, w.source_start_sec, w.source_end_sec, str(path), job.info)
+            stats.cut_s += time.perf_counter() - t0
             w = replace(w, clip_path=str(path), clip_origin_sec=origin)
         for q in todo:
-            _ground_one(job, q, w)
+            t0 = time.perf_counter()
+            res = _ground_one(job, q, w)
+            stats.model_s += time.perf_counter() - t0  # one span per call: OOM retries are inside it, not added on top
+            stats.oom_retries += res.oom_retries
+            stats.cache_hits += res.cache_hit
+            failed = failed or res.failed
         if todo and job.backend.needs_clip:  # drop our temp clip; resume re-cuts unfinished windows
             path.unlink(missing_ok=True)
+        stats.done = i
+        stats.processed += bool(todo)
+        stats.skipped += not todo
+        stats.failed += failed
+        if stage:
+            _emit(job.on_stage, stats.event(stage, "tick"))
         if on_window:
             on_window(i, len(windows))
 
@@ -156,33 +228,45 @@ def _hash(job: _Job, settings: Settings | None) -> str:
 def _scan(job: _Job) -> None:
     P.set_job_state(job.conn, job.job_id, "scanning")
     end = _phase_ends(job)[0]
-    _ground_all(job, _coarse_windows(job), job.queries, lambda done, total: _report(job, end * done / total))
+    windows, stats = _coarse_windows(job), _Stats()
+    stats.total = len(windows)
+    _emit(job.on_stage, stats.event("scanning", "start"))
+    _ground_all(job, windows, job.queries, lambda done, total: _report(job, end * done / total), "scanning", stats)
+    _emit(job.on_stage, stats.event("scanning", "end", empty=not windows))
 
 
 def _refine(job: _Job) -> None:
     P.set_job_state(job.conn, job.job_id, "refining")
     st = job.settings
+    stats = _Stats(query_count=len(job.queries))
+    _emit(job.on_stage, stats.event("refining", "start"))
     if not st.refine.enabled:
+        _emit(job.on_stage, stats.event("refining", "end", empty=True))
         return
     lo, hi = _phase_ends(job)
     for n, q in enumerate(job.queries):
+        stats.query_index = n
         a = lo + (hi - lo) * n / len(job.queries)  # this query's equal slice [a, b] of the refine phase
         b = lo + (hi - lo) * (n + 1) / len(job.queries)
         spans = refinement.plan_spans(_events(job, q, "coarse"), job.info.duration_sec,
                                       coarse=st.coarse, refine=st.refine)
         tiles = [t for sp in spans for t in refinement.tile(sp.start, sp.end, st.refine.window_seconds)]
         # the initial tile batch fills the first 80% of the slice, Stage-C passes creep through the rest, never past b
+        stats.pass_no = 1
         _ground_all(job, _refine_windows(job, tiles), [q],
-                    lambda done, total: _report(job, a + 0.8 * (b - a) * done / total))
+                    lambda done, total: _report(job, a + 0.8 * (b - a) * done / total), "refining", stats)
         for _ in range(64):  # Stage C; terminates because each pass grows a span toward max_span_seconds
             tiles, spans = refinement.extend_spans(spans, _events(job, q), job.info.duration_sec,
                                                    refine=st.refine, grid_seconds=st.fusion.grid_seconds)
             if not tiles:
                 break
             base = job.last_progress  # each pass covers half of what is left of the slice
+            stats.pass_no += 1
             _ground_all(job, _refine_windows(job, tiles), [q],
-                        lambda done, total, base=base: _report(job, base + 0.5 * (b - base) * done / total))
+                        lambda done, total, base=base: _report(job, base + 0.5 * (b - base) * done / total),
+                        "refining", stats)
         _report(job, b)
+    _emit(job.on_stage, stats.event("refining", "end", empty=stats.processed + stats.skipped == 0))
 
 
 def _verdict_key(e, model: str) -> str:
@@ -195,9 +279,19 @@ def _verify(job: _Job) -> None:
         return
     P.set_job_state(job.conn, job.job_id, "verifying")
     per_query = [(q, _events(job, q, None, job.settings)) for q in job.queries]
-    total, done, lo = sum(len(evs) for _, evs in per_query), 0, _phase_ends(job)[1]
+    total = sum(len(evs) for _, evs in per_query)
+    stats = _Stats(total=total)
+    _emit(job.on_stage, stats.event("verifying", "start"))
+    _verify_events(job, per_query, total, stats)
+    _emit(job.on_stage, stats.event("verifying", "end", empty=total == 0))
+
+
+def _verify_events(job: _Job, per_query: list, total: int, stats: _Stats) -> None:
+    done, lo = 0, _phase_ends(job)[1]
     for q, evs in per_query:
         for e in evs:
+            stats.done = stats.processed = done  # events verified so far
+            _emit(job.on_stage, stats.event("verifying", "tick"))
             _report(job, lo + (1 - lo) * done / total)
             done += 1
             key = _verdict_key(e, job.settings.verify.model)
@@ -241,6 +335,8 @@ def _export(job: _Job, settings: Settings | None = None) -> dict:
                     path.parent.mkdir(exist_ok=True)
                     cutter.export_event_clip(job.video, e.clip_start_sec, e.clip_end_sec, str(path), job.info,
                                              crf=st.export.crf, preset=st.export.preset)
+                    if "first_clip_s" not in job.timings:
+                        job.timings["first_clip_s"] = round(time.perf_counter() - job.started_mono, 3)
                 e.clip_path = rel
                 P.add_artifact(job.conn, path, "clip", rel)
         all_events += evs
@@ -259,6 +355,7 @@ def _export(job: _Job, settings: Settings | None = None) -> dict:
     for name, kind in (("events.json", "events"), ("window_predictions.jsonl", "predictions")):
         P.add_artifact(job.conn, job.out / name, kind, name)
     job.timings["export_s"] = round(time.perf_counter() - t0, 3)
+    job.timings["total_s"] = round(time.perf_counter() - job.started_mono, 3)
     _write_json(job.out / "manifest.json", {
         "job_id": job.job_id, "video": job.video, "video_fingerprint": job.info.fingerprint,
         "model_id": doc["model_id"], "model_revision": job.revision, "config_hash": config_hash(st),
@@ -271,17 +368,23 @@ def _export(job: _Job, settings: Settings | None = None) -> dict:
 
 def _continue(job: _Job, keep_loaded: bool = False) -> dict:
     P.reset_running(job.conn, job.job_id)
+    job.started_mono = time.perf_counter()
     try:
         if job.settings.verify.enabled and job.verifier is None:  # fail on a missing key before hours of scanning
             from .verifier import GeminiVerifier
 
             job.verifier = GeminiVerifier(job.settings.verify)
+        t_load = time.perf_counter()
         job.backend.load()
+        job.timings["model_load_s"] = round(time.perf_counter() - t_load, 3)
+        _emit(job.on_stage, StageEvent("preparing", "end"))
         for name, fn in (("scan_s", _scan), ("refine_s", _refine), ("verify_s", _verify)):
             t0 = time.perf_counter()
             fn(job)
             job.timings[name] = round(time.perf_counter() - t0, 3)
+        _emit(job.on_stage, StageEvent("finalizing", "start"))
         doc = _export(job)
+        _emit(job.on_stage, StageEvent("finalizing", "end"))
         _report(job, 1.0)
         return doc
     except Exception:
@@ -298,7 +401,8 @@ def _continue(job: _Job, keep_loaded: bool = False) -> dict:
 def run_scan(video: str, queries: list[Query], settings: Settings, out_dir: str | Path, *,
              video_info: VideoInfo | None = None, backend=None, job_id: str | None = None,
              keep_loaded: bool = False, verifier=None,
-             progress: Callable[[float], None] | None = None) -> dict:
+             progress: Callable[[float], None] | None = None, on_stage: StageCallback | None = None) -> dict:
+    _emit(on_stage, StageEvent("preparing", "start"))  # probe + backend load; the model may already be loaded
     out = Path(out_dir)
     if (out / "job.sqlite").exists():
         raise FileExistsError(f"{out} already holds a job; use resume")
@@ -314,7 +418,7 @@ def run_scan(video: str, queries: list[Query], settings: Settings, out_dir: str 
     chash = config_hash(settings)
     P.create_job(conn, job_id, video, video_info, chash, backend.model_revision, queries)
     job = _Job(out, conn, job_id, video_info, settings, chash, queries, backend.model_revision, video, backend,
-               verifier, progress=progress)
+               verifier, progress=progress, on_stage=on_stage)
     return _continue(job, keep_loaded)
 
 
@@ -340,9 +444,11 @@ def _open(out_dir: str | Path, backend=None, video_info: VideoInfo | None = None
 
 
 def resume(out_dir: str | Path, *, backend=None, video_info: VideoInfo | None = None,
-           keep_loaded: bool = False, verifier=None, progress: Callable[[float], None] | None = None) -> dict:
+           keep_loaded: bool = False, verifier=None, progress: Callable[[float], None] | None = None,
+           on_stage: StageCallback | None = None) -> dict:
+    _emit(on_stage, StageEvent("preparing", "start"))
     job = _open(out_dir, backend, video_info)
-    job.verifier, job.progress = verifier, progress
+    job.verifier, job.progress, job.on_stage = verifier, progress, on_stage
     return _continue(job, keep_loaded)
 
 

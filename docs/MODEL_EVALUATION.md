@@ -188,3 +188,37 @@ customer footage and is **not yet executed**.
 - Qwen2.5-VL-3B-Instruct licence field `qwen-research` — <https://huggingface.co/Qwen/Qwen2.5-VL-3B-Instruct>
 - Hardware: local `nvidia-smi` / CIM query, 2026-11-05; supervisor emails 2026-11-04/05/09
 - Customer email CE-2 (Gemini access) — transcribed in `docs/customer/CUSTOMER_DECISIONS.md`
+
+## Phase 5A benchmark harness
+
+`scripts/benchmark_kpis.py` scores held-out YouCook2/ROAD runs and the 10/20/30-minute composites with explicit Event Recall, coverage, temporal IoU, complete-clip-rate, false-positive/review-load and runtime KPIs, writing JSON+CSV under ignored `eval_results/`. It supports `--model videojev|gemini`, `--dataset cooking|driving|long|demo`, `--prompt-mode raw|refined`, `--algorithm-mode baseline|improved` and `--max-videos`; `--run` executes real inference (Session 2 only). The `improved` preset uses the §3.1 dense-sampling/0.5-threshold configuration; `baseline` restores the pre-ablation triplet. Definitions and caveats are in [video_grounding/docs/EVALUATION.md](../video_grounding/docs/EVALUATION.md#4-phase-5a-benchmark-harness-and-algorithm-modes).
+
+
+## Session 2 (2026-12-18): live Gemini model audit, real refined prompts and real GPU samples
+
+The 2026-12-04 53-video numbers above remain the earlier held-out baseline. Session 2 added a **live** model audit and real end-to-end runs on a small matched subset; the full 53-video GPU rerun was **not** performed (feasibility measurement and limitations are in [ACCEPTANCE_TEST_REPORT_2026-12.md](ACCEPTANCE_TEST_REPORT_2026-12.md)). Evidence: `eval_results/gemini_model_audit.json`, `eval_results/gemini_microbench_raw.json`, `eval_results/raw_to_refined.json`, `eval_results/benchmark_kpis/` and `eval_results/demo_bundle/` (ignored local evidence).
+
+### Live model selection (not assumed from the previous default)
+
+`Models.list()` returned **34** models on 2026-12-18. Callability probes and a two-task microbenchmark were run sequentially against the configured key (no key is recorded here):
+
+| Candidate | Probe outcome | Task A prompt refinement (5 real prompts) | Task B detection on 3 real clips (1 fps, max side 384 px) | Decision |
+|---|---|---|---|---|
+| `gemini-3.1-flash-lite` | OK | **5/5**, median **0.94 s**, avg **596.6** tokens | **3/3**, IoUs **0.769 / 0.267 / 0.509**, R@IoU0.3 **0.667**, FP@IoU0.3 **1**, mean IoU **0.515** | Audited fallback |
+| `gemini-3.5-flash-lite` | OK | **5/5**, median **5.29 s** (3.28-24.13 s), avg **568.4** tokens | **3/3**, IoUs **0.909 / 0.400 / 0.702**, R@IoU0.3 **1.000**, FP@IoU0.3 **0**, mean IoU **0.671** | **Primary** |
+| `gemini-helium` | OK (0.87 s text probe) | 5/5, median 3.82 s, avg 1,767.6 tokens; one output dropped "boil the water" | 1/3: demo 123.4 s IoU 0.811; cooking connection reset after 61.8 s; driving DNS error | Rejected: slow/flaky |
+| `gemini-4-hydrogen` | OK (3.31 s text probe) | 0/5 (4 DNS errors, 1 90 s timeout) | 2/3: demo read timeout at 198.7 s; cooking IoU 0.267; driving 119.4 s, no intervals | Rejected: slow/unreliable |
+| `gemini-2.5-flash-lite` / `gemini-2.5-flash` | 404 "no longer available to new users" | not runnable | not runnable | Eliminated: retired for new users |
+| `gemini-3.6-flash`, `3.7-flash`, `3.8-flash` | 504/503 high demand at 30-45 s | not runnable in window | not runnable in window | Eliminated in audit window |
+| `gemini-4-argon` | 404 retired | - | - | Eliminated |
+| `gemini-4-neon` | 429 quota | - | - | Eliminated |
+
+Decision: keep `VLM_GEMINI_MODEL=gemini-3.5-flash-lite` **because it won the live audit**, with `VLM_GEMINI_FALLBACK_MODELS=gemini-3.1-flash-lite` (the unverified `gemini-flash-lite-latest` alias was removed). Both remain configuration, not hard-coded assumptions; re-run the audit before changing them. Task B clips: `demo_short` 40 s (GT [5,35]), real 20 s cooking clip from `7D4uMKxLDT0` 62-82 s (GT [3,18]) and real 30 s driving clip from `2014-06-25-16-45-34_stereo_centre_02` 65-95 s (GT [3.67,18.42]). Task B used the backend `GeminiAdapter` on downscaled JPEG frames; Task A used the production `SYSTEM_PROMPT` / `build_user_prompt` and `parse_refinement`. Provider billing is not exposed by the API; token counts are the cost proxy (no monetary estimate is claimed).
+
+### Real cached refined prompts
+
+`eval_results/raw_to_refined.json` holds **40/40** live refinements for every unique raw prompt in the matched subset (3 cooking, 2 driving, demo). Initial run: 33 by `gemini-3.5-flash-lite`, 7 transient fallbacks to `gemini-3.1-flash-lite`; median latency 3.09 s, mean 4.61 s, max 40.57 s; 27 pairs changed wording, 13 stayed equivalent. Manual fidelity review against the built-in strict-fidelity rule found **2 hard additions** and re-ran them once with production `refine_prompt`: "taste the stir fry" had gained "A person", and "the ego vehicle overtakes another vehicle" had gained "on the road"; both now return faithful prompts (`Taste the stir fry`, `the ego vehicle overtakes another vehicle`). Final model counts: 34 by 3.5-flash-lite, 6 by 3.1-flash-lite. Soft notes (kept, unchanged event): "sprinkle some chat masala" drops "some"; "stir" becomes "stir the contents"; one gerund rewrite. The map is genuine Gemini output, not the whitespace-only fallback.
+
+### Real GPU sample (RTX 4060 Laptop 8 GB, WSL engine venv, model `$HOME/models/VideoJev-4B`)
+
+`demo_short` (40 s, 1 prompt, real VideoJev improved, raw prompt): Event Recall@IoU0.3/0.5 **1.0/1.0**, coverage **1.0**, temporal mIoU **0.838**, CCR **1.0**, FP **0**, peak VRAM **7,556.78 MB**, OOM downgrades **0**; total **386.04 s** including **249.99 s** first-process model load and **385.87 s** to first clip. Baseline on the same clip (second process, OS page cache warm): Recall **1.0**, mIoU **0.857**, CCR **1.0**, FP 0, peak 7,557.33 MB, total **234.59 s** (load **135.43 s**, first clip 234.47 s); peak and recall held, baseline was slightly more accurate on this single clear event (no recall loss to trade). Real refined prompt for VideoJev on demo: Recall 1.0, mIoU 0.821, CCR 1.0, FP 0, total 260.81 s (load 180.38 s). Live Gemini on demo: raw Recall 0.0, mIoU 0.121, FP@IoU0.3 1, 16.83 s; with the real refined prompt Recall 1.0, mIoU 0.811, FP 0, 5.71 s. The matched clips, per-model/baseline/improved tables, exact limits and what was not run are in the acceptance report and the Jan 8 slide notes.

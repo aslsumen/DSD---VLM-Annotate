@@ -188,7 +188,7 @@ backend/
   app/                 FastAPI app, models, services, adapters, worker
     api/               REST routers (auth, datasets, searches, projects, videos, jobs, candidates, exports)
     services/          storage, media (ffmpeg), pipeline (queue/export)
-    adapters/          VLMAdapter boundary: mock, videojev (real), Qwen2.5-VL (stub)
+adapters/          VLMAdapter boundary: mock (test), gemini (optional), videojev (real)
   alembic/             database migrations (initial schema verified)
   tests/               234 pytest tests (incl. search fan-out / status / scoping / listing / idempotency,
                        job-lifecycle sync on cancel / reaper / retry / video delete, review-filter combinations,
@@ -227,7 +227,8 @@ scripts/               setup.ps1, setup.sh, smoke_e2e.py, smoke_videojev.py (GPU
 
 Read more: [Architecture](docs/ARCHITECTURE.md) · [Design Description](docs/DESIGN_DESCRIPTION.md) ·
 [API contracts](docs/API_CONTRACTS.md) · [Database schema](docs/DATABASE_SCHEMA.md) ·
-[Model evaluation](docs/MODEL_EVALUATION.md) · [Dataset format](docs/DATASET_FORMAT.md).
+[Model evaluation](docs/MODEL_EVALUATION.md) · [Dataset format](docs/DATASET_FORMAT.md) ·
+[Acceptance plan](docs/ACCEPTANCE_TEST_PLAN_2026-12.md) · [Final MVP scope & future work](docs/FINAL_MVP_SCOPE_AND_FUTURE_WORK.md) · [Benchmark adapter contract](docs/BENCHMARK_ADAPTER_CONTRACT.md) · [Demo video script](docs/FINAL_DEMO_VIDEO_SCRIPT.md).
 
 ## Status
 

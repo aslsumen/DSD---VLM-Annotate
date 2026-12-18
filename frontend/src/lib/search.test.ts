@@ -9,6 +9,8 @@ import {
   candidateCount,
   partialLoadMessage,
   canReview,
+  retryActionLabel,
+  historySearchStatus,
 } from "./search";
 
 function job(overrides: Partial<Job>): Job {
@@ -140,7 +142,7 @@ describe("review helpers", () => {
     ).toEqual({ start: 11, end: 14 });
   });
 
-  it("authorizes by candidate owner id and role", () => {
+  it("authorizes only the reviewer who saved the decision (independent rows)", () => {
     const member = { id: 2, role: "annotator" as const };
     const saved = candidate({ annotation: annotation({ reviewer_user_id: 1 }) });
     expect(canReview(candidate({}), member)).toBe(true);
@@ -148,7 +150,9 @@ describe("review helpers", () => {
     expect(canReview(saved, { ...member, id: 1 })).toBe(true);
     expect(canReview(saved, null)).toBe(true);
     for (const role of ["dataset_admin", "administrator"] as const) {
-      expect(canReview(saved, { ...member, role })).toBe(true);
+      // Managers also review independently; another account's row is read-only.
+      expect(canReview(saved, { ...member, role })).toBe(false);
+      expect(canReview(saved, { ...member, id: 1, role })).toBe(true);
     }
     expect(canReview(candidate({ annotation: annotation({ reviewer_user_id: null }) }), member)).toBe(false);
   });
@@ -185,4 +189,22 @@ describe("names", () => {
     expect(promptTitle("   ")).toBe("Untitled search");
   });
 
+});
+
+describe("retryActionLabel", () => {
+  it("names canceled and failed videos explicitly", () => {
+    expect(retryActionLabel(0, 1)).toBe("Retry failed videos");
+    expect(retryActionLabel(2, 0)).toBe("Retry canceled");
+    expect(retryActionLabel(1, 1)).toBe("Retry failed & canceled");
+  });
+});
+
+describe("historySearchStatus", () => {
+  it("shows Canceled for an all-canceled failed search and keeps other failed rows incomplete", () => {
+    expect(historySearchStatus({ status: "failed", failed_videos: 2, canceled_videos: 2 })).toBe("canceled");
+    expect(historySearchStatus({ status: "failed", failed_videos: 2, canceled_videos: 1 })).toBe("incomplete");
+    expect(historySearchStatus({ status: "failed", failed_videos: 2 })).toBe("incomplete");
+    expect(historySearchStatus({ status: "done", failed_videos: 0, canceled_videos: 0 })).toBe("done");
+    expect(historySearchStatus({ status: "partial", failed_videos: 1, canceled_videos: 1 })).toBe("partial");
+  });
 });

@@ -3,13 +3,14 @@
  *
  * Supported URLs (Design Description v1.2, 6.3, adapted to hash routing):
  *   #/                                           datasets list
- *   #/signin, #/forgot-password, #/invite/:token  account pages
+ *   #/signin, #/forgot-password, #/invite/:token, #/reset-password/:token  account pages
  *   #/workspace/datasets/:id                               dataset page (videos, searches)
  *   #/workspace/datasets/:id/searches/new                  new search
  *   #/workspace/datasets/:id/searches/:searchId            search status
  *   #/workspace/datasets/:id/searches/:searchId/review     review screen
  *   #/export?dataset=:id                         export view
  *   #/users                                      user management
+ *   #/benchmarks                                 admin-only model benchmarks + adapter contract
  *
  * Old links (`#/projects/:id`, `#/projects/:id/review`) still resolve to the
  * dataset list so a coincidentally equal ID cannot open an unrelated dataset.
@@ -26,12 +27,14 @@ export type Route =
   | { name: "signin" }
   | { name: "forgot" }
   | { name: "invite"; token: string }
+  | { name: "resetPassword"; token: string }
   | { name: "dataset"; datasetId: number }
   | { name: "newSearch"; datasetId: number }
   | { name: "search"; datasetId: number; searchId: number }
   | { name: "review"; datasetId: number; searchId: number }
   | { name: "export"; datasetId: number | null }
   | { name: "users" }
+  | { name: "benchmarks" }
   | { name: "notFound"; pathname: string };
 
 /** Splits `#/datasets/1/searches/2?x=y` into a normalised path and a query. */
@@ -75,6 +78,7 @@ export function parseRoute(hash: string): Route {
     if (head === "signin") return { name: "signin" };
     if (head === "forgot-password") return { name: "forgot" };
     if (head === "users") return { name: "users" };
+    if (head === "benchmarks") return { name: "benchmarks" };
     if (head === "datasets") return { name: "datasets" };
     if (head === "export") return { name: "export", datasetId: toPositiveInt(query.get("dataset")) };
     return notFound;
@@ -83,6 +87,12 @@ export function parseRoute(hash: string): Route {
   if (head === "invite" && rest.length === 1) {
     const token = rest[0];
     return /^[A-Za-z0-9_-]{20,200}$/.test(token) ? { name: "invite", token } : notFound;
+  }
+  if (head === "reset-password" && rest.length === 1) {
+    const token = rest[0];
+    return /^[A-Za-z0-9_-]{20,200}$/.test(token)
+      ? { name: "resetPassword", token }
+      : notFound;
   }
 
   if (head === "datasets" || head === "projects") {
@@ -129,7 +139,7 @@ export function useRoute(): Route {
 /** Reset the current history entry before mounting another user's workspace. */
 export function resetWorkspaceRoute() {
   const route = parseRoute(window.location.hash);
-  if (["signin", "invite", "forgot", "datasets"].includes(route.name)) return;
+  if (["signin", "invite", "forgot", "resetPassword", "datasets"].includes(route.name)) return;
   window.history.replaceState(window.history.state, "", "#/");
   window.dispatchEvent(new Event("hashchange"));
 }

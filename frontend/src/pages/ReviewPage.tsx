@@ -5,8 +5,10 @@
  *   only (no video filter, NFR-7), sortable by confidence or by time.
  * - The full video plays from the selected candidate; the reviewer can move before
  *   and after it (REV-1). A clip view is kept for quick checks.
- * - Start/end are adjusted on a zoomed track or with ±0.5 s steppers (REV-2); the
- *   model times stay stored for the timestamp-precision KPI (NFR-5).
+ * - Start/end are adjusted on a zoomed track or with steppers (REV-2); the model times
+ *   stay stored for the timestamp-precision KPI (NFR-5). On frame-accurate videos the
+ *   bounds are frame numbers (the end is the last included frame) and everything steps
+ *   by frames; other videos keep the seconds UI with ±0.5 s steppers.
  * - Accept / reject is reversible (REV-3): a reviewer can change the verdict or clear
  *   the decision and return the candidate to "unreviewed" at any time.
  * - Saved decisions belong to individual reviewers per candidate.
@@ -26,13 +28,24 @@ import {
   ReviewChip,
 } from "../components/ui";
 import { loadSearch } from "../lib/operations";
-import { api, fetchMedia, getStoredToken, candidateClipUrl, toApiError, videoStreamUrl, withAnnotation, type ApiError } from "../lib/api";
+import {
+  api, ApiError, candidateClipUrl, ensureMediaSession, getStoredToken, probeMedia, toApiError,
+  videoStreamUrl, withAnnotation,
+} from "../lib/api";
 import { formatClock, formatScore, formatTimestamp, percent } from "../lib/format";
-import { useApiData, useStoredBoolean, useStoredString } from "../lib/hooks";
+import { useApiData, useStatusPolling, useStoredBoolean, useStoredString } from "../lib/hooks";
+import { MOCK_ADAPTER_LABEL } from "../lib/mockLabel";
+import {
+  intervalEndTarget,
+  normalisePlayScope,
+  playbackStart,
+  type PlayScope,
+} from "../lib/playback";
 import {
   countReview,
   finalBounds,
   hiddenCandidates,
+  isActive,
   partialLoadMessage,
   reviewStatus,
   summarizeSearch,
@@ -41,6 +54,11 @@ import {
   type ReviewStatus,
   type SavedReview,
 } from "../lib/search";
+import {
+  boundsTexts, clampFrame, frameAt, frameCountLabel, frameEdge, frameInterval, frameModeOf, frameOfMediaTime,
+  frameKeyAction, frameRange, frameShown, moveFrameBound, parseFrame, rangeSeconds, seekTimeOf,
+  type FrameAction, type FrameRange,
+} from "../lib/frames";
 import { moveReviewBound, reviewInterval, reviewSeconds } from "../lib/reviewBounds";
 import { useSession } from "../lib/session";
 import type { ReviewDraft } from "../lib/reviewDrafts";
@@ -66,6 +84,15 @@ const SHORTCUTS = [
   ["?", "Show shortcuts"],
 ] as const;
 
+// Frame-accurate videos only. Matched by physical key (event.code), so they work on any layout.
+const FRAME_SHORTCUTS = [
+  [", / .", "Previous / next frame (Shift: 10 frames)"],
+  ["← / →", "Previous / next frame while the video has focus (Shift: 10 frames)"],
+  ["[", "Set start to the current frame"],
+  ["]", "Set end (last included frame) to the current frame"],
+] as const;
+
+
 const STEP = 0.5;
 
 function isTyping(target: EventTarget | null): boolean {
@@ -86,6 +113,10 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
     const startedAt = ++clock.current;
     return { ...(await loadSearch(datasetId, searchId, signal)), startedAt };
   }, [datasetId, searchId]);
+  // While the batch is still running, completed videos keep adding candidates:
+  // poll and merge them without leaving the review screen or dropping drafts.
+  const active = data.data ? isActive(data.data.search.status) : false;
+  useStatusPolling(data, active, 2500);
 
   const [saved, setSaved] = useState<Record<number, SavedReview>>({});
   const [filter, setFilter] = useState<Filter>("all");
@@ -97,8 +128,14 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   const [live, setLive] = useState("");
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [view, setView] = useState<"full" | "clip">("full");
+  const [playScopeRaw, setPlayScopeRaw] = useStoredString(
+    "vlm-annotate.play-scope",
+    "interval",
+  );
+  const playScope = normalisePlayScope(playScopeRaw);
   const [currentTime, setCurrentTime] = useState(0);
   const [paused, setPaused] = useState(true);
+  const [frame, setFrame] = useState<number | null>(null);
   const [autoAdvance, setAutoAdvance] = useStoredBoolean("vlm-annotate.auto-advance", true);
   const [openReviewer, setOpenReviewer] = useStoredString("vlm-annotate.reviewer", "");
 
@@ -107,6 +144,13 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   const trackRef = useRef<HTMLDivElement>(null);
   const dragging = useRef<"start" | "end" | null>(null);
   const keyHandler = useRef<(event: KeyboardEvent) => void>(() => undefined);
+  const frameAction = useRef<(kind: FrameAction, delta: number) => void>(() => undefined);
+  // The frame on screen as far as we know; stepping accumulates on it before the browser catches up.
+  const frameRef = useRef<number | null>(null);
+  // Frame we just asked the browser to show: video-frame callbacks for older frames are ignored.
+  const pendingSeek = useRef<number | null>(null);
+  // Work to run once the full video has sought to the position it was switched to.
+  const afterSeek = useRef<(() => void) | null>(null);
 
   const reviewer = session.user ? session.reviewerName : openReviewer.trim() || "anonymous";
 
@@ -180,51 +224,74 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   const selected = row && (snapshot?.candidate ?? row);
   const selectedVideo = selected ? videoById.get(selected.video_id) ?? null : null;
   const duration = selectedVideo?.duration_seconds ?? (selected ? selected.preview_end_seconds : 0);
+  // A video with an exact frame index can be reviewed in frames or in seconds (the choice is kept
+  // per browser). Either way the server snaps a saved interval to frames, so "adjusted" and
+  // "unsaved" always compare frames. Other videos only have seconds.
+  const capable = frameModeOf(selectedVideo);
+  const [unitChoice, setUnitChoice] = useStoredString("vlm-annotate.bounds-unit", "frames");
+  const fm = capable && unitChoice !== "seconds" ? capable : null;
 
   const mediaPath = selected ? (view === "full" ? videoStreamUrl(selected.video_id) : candidateClipUrl(selected.id)) : null;
   const protectedMedia = Boolean(getStoredToken());
-  const [media, setMedia] = useState<{ path: string; url: string } | null>(null);
+  // Token the media cookie was minted for; protected media only gets a src once it matches.
+  const [cookieToken, setCookieToken] = useState("");
   const [mediaError, setMediaError] = useState<ApiError | null>(null);
-  const [mediaAttempt, retryMedia] = useReducer((attempt: number) => attempt + 1, 0);
-  // ponytail: whole-file blob because <video> cannot send the Bearer header; signed short-lived media URLs would allow streaming/range seeks
-  // Object URLs of the two most recent media paths, so going back and forth between two videos does not re-download.
-  const mediaCache = useRef(new Map<string, string>());
-  useEffect(() => {
-    const cache = mediaCache.current;
-    return () => {
-      cache.forEach((url) => URL.revokeObjectURL(url));
-      cache.clear();
-    };
-  }, []);
+  const [mediaAttempt, bumpMediaAttempt] = useReducer((attempt: number) => attempt + 1, 0);
+  // The one automatic recovery per media path, and the playback position to restore after it.
+  const autoRetried = useRef<string | null>(null);
+  const resumeAt = useRef<number | null>(null);
+  const diagnosis = useRef<AbortController | null>(null);
+
   useEffect(() => {
     setMediaError(null);
-    setMedia(null);
     if (!mediaPath || !protectedMedia) return;
-    const cache = mediaCache.current;
-    const cached = cache.get(mediaPath);
-    if (cached) {
-      cache.delete(mediaPath); // re-insert: Map order doubles as recency
-      cache.set(mediaPath, cached);
-      setMedia({ path: mediaPath, url: cached });
-      return;
-    }
-    const controller = new AbortController();
-    fetchMedia(mediaPath, controller.signal).then(blob => {
-      if (controller.signal.aborted) return;
-      const url = URL.createObjectURL(blob);
-      cache.set(mediaPath, url);
-      for (const [path, old] of cache) {
-        if (cache.size <= 2) break;
-        cache.delete(path);
-        URL.revokeObjectURL(old);
-      }
-      setMedia({ path: mediaPath, url });
+    let stale = false;
+    ensureMediaSession().then(() => {
+      if (!stale) setCookieToken(getStoredToken());
     }).catch(error => {
-      if (!controller.signal.aborted) setMediaError(toApiError(error));
+      if (!stale) setMediaError(toApiError(error));
     });
-    return () => controller.abort();
+    return () => { stale = true; };
   }, [mediaPath, protectedMedia, mediaAttempt]);
-  const mediaSrc = protectedMedia ? (media?.path === mediaPath ? media?.url : undefined) : mediaPath ?? undefined;
+  useEffect(() => () => diagnosis.current?.abort(), [mediaPath]);
+
+  const mediaSrc = mediaPath && !mediaError && (!protectedMedia || cookieToken === getStoredToken())
+    ? mediaPath : undefined;
+
+  // A <video> hides HTTP errors: ask the server why, once, then recover or explain.
+  function diagnoseMedia() {
+    if (!mediaPath || !mediaSrc) return;
+    const path = mediaPath;
+    diagnosis.current?.abort();
+    const controller = new AbortController();
+    diagnosis.current = controller;
+    const position = videoRef.current?.currentTime ?? 0;
+    void (async () => {
+      try {
+        const problem = await probeMedia(path, controller.signal);
+        if (controller.signal.aborted) return;
+        if (problem) {
+          setMediaError(problem);
+        } else if (autoRetried.current === path) {
+          setMediaError(new ApiError(0, "MEDIA_UNPLAYABLE", "This video can't be played in the browser (format or codec)."));
+        } else {
+          // The server serves it with the bearer header, so the cookie was the problem.
+          autoRetried.current = path;
+          await ensureMediaSession(true);
+          if (controller.signal.aborted) return;
+          resumeAt.current = position;
+          bumpMediaAttempt();
+        }
+      } catch (failure) {
+        if (!controller.signal.aborted) setMediaError(toApiError(failure));
+      }
+    })();
+  }
+
+  function retryMedia() {
+    autoRetried.current = null;
+    bumpMediaAttempt();
+  }
 
   const lockedByOther = Boolean(selected && !canReview(selected, session.user));
   const decided = Boolean(selected?.annotation);
@@ -237,14 +304,40 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   const unavailable = !snapshot || missingTag || Boolean(detailError);
 
   const bounds = selected ? finalBounds(selected) : { start: 0, end: 0 };
-  const startText = draft?.startText ?? String(bounds.start);
-  const endText = draft?.endText ?? String(bounds.end);
-  const interval = reviewInterval(startText, endText, duration);
+  const boundsFrames = capable ? frameRange(bounds.start, bounds.end, capable) : null;
+  const proposalFrames = capable && selected ? frameRange(selected.start_seconds, selected.end_seconds, capable) : null;
+  // Draft text is in the unit of the mode that wrote it; text from the other unit is not reused.
+  const unit: "frames" | "seconds" = fm ? "frames" : "seconds";
+  const draftText = draft && (draft.unit ?? "seconds") === unit ? draft : undefined;
+  const startText = draftText?.startText ?? String(fm && boundsFrames ? boundsFrames.first : bounds.start);
+  const endText = draftText?.endText ?? String(fm && boundsFrames ? boundsFrames.last : bounds.end);
+  const interval = ((): { start: number; end: number; range?: FrameRange } | { error: string } => {
+    if (!fm) {
+      const typedSeconds = reviewInterval(startText, endText, duration);
+      if ("error" in typedSeconds || !capable) return typedSeconds;
+      // The server snaps to frames: an interval with no whole frame in it would be refused.
+      if (frameAt(typedSeconds.end, capable.fps) - 1 < frameAt(typedSeconds.start, capable.fps)) {
+        return { error: "The interval must contain at least one whole frame." };
+      }
+      return { ...typedSeconds, range: frameRange(typedSeconds.start, typedSeconds.end, capable) };
+    }
+    const typed = frameInterval(startText, endText, fm);
+    return "error" in typed ? typed : { ...rangeSeconds(typed, fm), range: typed };
+  })();
   const inputError = "error" in interval ? interval.error : "";
   const note = draft?.note ?? selected?.annotation?.note ?? "";
-  const dirty = draft && ("error" in interval || interval.start !== bounds.start || interval.end !== bounds.end || note !== (selected?.annotation?.note ?? ""));
-  const startValue = reviewSeconds(startText) ?? bounds.start;
-  const endValue = reviewSeconds(endText) ?? bounds.end;
+  const boundsChanged = !("error" in interval) && (interval.range && boundsFrames
+    ? interval.range.first !== boundsFrames.first || interval.range.last !== boundsFrames.last
+    : interval.start !== bounds.start || interval.end !== bounds.end);
+  const dirty = draft && ("error" in interval || boundsChanged || note !== (selected?.annotation?.note ?? ""));
+  // The frames the editor currently shows, falling back to the saved ones for unreadable text.
+  const curRange: FrameRange | null = fm && boundsFrames
+    ? { first: parseFrame(startText, fm) ?? boundsFrames.first, last: parseFrame(endText, fm) ?? boundsFrames.last }
+    : null;
+  // The frames of whatever is typed, in either unit, for comparisons with the proposal.
+  const shownRange: FrameRange | null = curRange ?? (!("error" in interval) ? interval.range ?? null : null);
+  const startValue = fm && curRange ? frameEdge(curRange.first, fm.fps) : reviewSeconds(startText) ?? bounds.start;
+  const endValue = fm && curRange ? frameEdge(curRange.last + 1, fm.fps) : reviewSeconds(endText) ?? bounds.end;
   const pending = selectedId !== null && drafts.isSaving(draftKey(selectedId));
   const writing = pending || savingId !== null;
   const editingDisabled = readOnly || unavailable || Boolean(conflict) || (selected !== null && savingId === selected.id);
@@ -253,7 +346,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   const allowEarlyNote = loadingDecision && !decided && !draft?.conflict && savingId !== selected?.id;
   function editDraft(changes: Partial<ReviewDraft>) {
     if (!selected || (editingDisabled && !(allowEarlyNote && "note" in changes))) return;
-    drafts.set(draftKey(selected.id), { base: snapshot?.etag ?? null, ...draft, startText, endText, note, ...changes });
+    drafts.set(draftKey(selected.id), { base: snapshot?.etag ?? null, ...draft, startText, endText, note, unit, ...changes });
     refreshDraft();
   }
 
@@ -286,15 +379,59 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   useEffect(() => {
     const element = videoRef.current;
     if (!element || !selected || view !== "full") return undefined;
-    const target = Math.max(0, finalBounds(selected).start);
     const seek = () => {
-      element.currentTime = target;
+      const range = finalBounds(selected);
+      const start = { start: range.start, end: range.end };
+      // After a cookie recovery, continue where playback stopped instead of the candidate start.
+      // In frame mode the start frame's centre: its edge may still show the previous frame.
+      const target = fm
+        ? seekTimeOf(frameRange(start.start, start.end, fm).first, fm.fps)
+        : Math.max(0, start.start);
+      const run = afterSeek.current;
+      afterSeek.current = null;
+      if (run) {
+        element.addEventListener("seeked", () => { syncFrame(element); run(); }, { once: true });
+      }
+      element.currentTime = resumeAt.current ?? target;
+      resumeAt.current = null;
     };
     if (element.readyState >= 1) seek();
     else element.addEventListener("loadedmetadata", seek, { once: true });
     return () => element.removeEventListener("loadedmetadata", seek);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected?.id, selected?.video_id, view, mediaSrc]);
+  }, [selected?.id, selected?.video_id, view, mediaSrc, mediaAttempt, playScope]);
+
+  // The frame on screen while playing, from the browser's own frame timestamps.
+  const frameFps = fm?.fps;
+  const frameTotal = fm?.count;
+  useEffect(() => {
+    const element = videoRef.current;
+    setFrame(null);
+    frameRef.current = null;
+    pendingSeek.current = null;
+    if (!element || !frameFps || !frameTotal || view !== "full" || typeof element.requestVideoFrameCallback !== "function") {
+      return undefined;
+    }
+    let stopped = false;
+    let handle = 0;
+    let shownAt = 0;
+    const onFrame = (now: number, metadata: VideoFrameCallbackMetadata) => {
+      if (stopped) return;
+      // While playing, a re-render per frame is wasted; paused frames always update.
+      if (pendingSeek.current === null && (element.paused || now - shownAt > 120)) {
+        shownAt = now;
+        const shown = Math.min(frameTotal - 1, Math.max(0, frameOfMediaTime(metadata.mediaTime, frameFps)));
+        frameRef.current = shown;
+        setFrame(shown);
+      }
+      handle = element.requestVideoFrameCallback(onFrame);
+    };
+    handle = element.requestVideoFrameCallback(onFrame);
+    return () => {
+      stopped = true;
+      element.cancelVideoFrameCallback(handle);
+    };
+  }, [selected?.video_id, view, mediaAttempt, mediaSrc, frameFps, frameTotal]);
 
   const select = useCallback((candidate: Candidate | undefined) => {
     if (candidate) setSelectedId(candidate.id);
@@ -311,6 +448,63 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
     const after = [...visible.slice(index + 1), ...visible.slice(0, Math.max(0, index))];
     const next = after.find((candidate) => !candidate.annotation);
     if (next) select(next);
+  }
+
+  function syncFrame(element: HTMLVideoElement) {
+    if (!fm) return;
+    pendingSeek.current = null;
+    const shown = clampFrame(frameShown(element.currentTime, fm.fps), fm);
+    frameRef.current = shown;
+    setFrame(shown);
+  }
+
+  function seekToFrame(target: number, pause = true) {
+    const element = videoRef.current;
+    if (!element || !fm) return;
+    if (pause) element.pause();
+    pendingSeek.current = target;
+    frameRef.current = target;
+    setFrame(target);
+    element.currentTime = seekTimeOf(target, fm.fps);
+  }
+
+  /** Move one bound to a frame; `push` lets a bound drag the other one along. */
+  function moveFrame(which: "start" | "end", target: number, push = false) {
+    if (!fm || !curRange) return;
+    const clamped = which === "start" ? Math.min(target, push ? Infinity : curRange.last) : Math.max(target, push ? -Infinity : curRange.first);
+    const next = moveFrameBound(which, clamped, curRange, fm);
+    editDraft({ startText: String(next.first), endText: String(next.last) });
+  }
+
+  frameAction.current = (kind, delta) => {
+    const element = videoRef.current;
+    if (!fm || !selected || !element) return;
+    if (view === "clip") {
+      // Frame numbers belong to the source video: continue there, from the same moment.
+      const source = selected.preview_start_seconds + element.currentTime;
+      resumeAt.current = seekTimeOf(clampFrame(frameShown(source, fm.fps), fm), fm.fps);
+      afterSeek.current = () => frameAction.current(kind, delta);
+      setView("full");
+      return;
+    }
+    const at = frameRef.current ?? clampFrame(frameShown(element.currentTime, fm.fps), fm);
+    if (kind === "step") {
+      seekToFrame(clampFrame(at + delta, fm));
+    } else if (!editingDisabled) {
+      moveFrame(kind === "setStart" ? "start" : "end", at, true);
+      setLive(`${kind === "setStart" ? "Start" : "End"} set to frame ${at}.`);
+    }
+  };
+
+  /** Switch the bounds editor between frames and seconds, carrying an edit across. */
+  function chooseUnit(next: "frames" | "seconds") {
+    if (!capable || next === unit) return;
+    if (draft && selected && !("error" in interval)) {
+      const converted = boundsTexts(next, interval, capable);
+      drafts.set(draftKey(selected.id), { ...draft, ...converted, unit: next });
+    }
+    setUnitChoice(next);
+    setLive(next === "frames" ? "Bounds are shown in frames." : "Bounds are shown in seconds.");
   }
 
   function moveBound(which: "start" | "end", seconds: number) {
@@ -354,8 +548,12 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
 
   async function decide(verdict: "true_positive" | "false_positive") {
     if (!selected || editingDisabled || !snapshot || writing || "error" in interval) return;
-    const attempted = { base: snapshot.etag, startText, endText, note, action: verdict };
-    const adjusted = interval.start !== selected.start_seconds || interval.end !== selected.end_seconds;
+    const attempted = { base: snapshot.etag, startText, endText, note, unit, action: verdict } as const;
+    // Frame mode compares frames: a candidate left as proposed sends no corrected bounds, even
+    // though its 0.5 s proposal times are not on frame edges.
+    const adjusted = interval.range && proposalFrames
+      ? interval.range.first !== proposalFrames.first || interval.range.last !== proposalFrames.last
+      : interval.start !== selected.start_seconds || interval.end !== selected.end_seconds;
     const origin = detailRead.current;
     const startedAt = ++clock.current;
     const finish = drafts.beginMutation(draftKey(selected.id));
@@ -397,7 +595,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
     const finish = drafts.beginMutation(draftKey(selected.id));
     setSavingId(selected.id);
     setSaveError(null);
-    const attempted = { base: snapshot.etag, startText, endText, note, action: "clear" as const };
+    const attempted = { base: snapshot.etag, startText, endText, note, unit, action: "clear" as const };
     try {
       await api.deleteAnnotation(selected.id, snapshot.etag);
       const reconcile = detailRead.current !== origin;
@@ -414,16 +612,95 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
     }
   }
 
+  function intervalStartTime(): number {
+    if (!selected) return 0;
+    const current = finalBounds(selected);
+    return fm
+      ? seekTimeOf(frameRange(current.start, current.end, fm).first, fm.fps)
+      : Math.max(0, current.start);
+  }
+
+  /** Rewind the full player to the first frame of the selected interval. */
+  function rewindToInterval(element: HTMLVideoElement) {
+    const target = intervalStartTime();
+    element.currentTime = target;
+    setCurrentTime(target);
+    if (fm && selected) {
+      const first = frameRange(bounds.start, bounds.end, fm).first;
+      pendingSeek.current = first;
+      frameRef.current = first;
+      setFrame(first);
+    }
+  }
+
+  function choosePlayScope(next: PlayScope) {
+    setPlayScopeRaw(next);
+    setLive(
+      next === "interval"
+        ? "Playback limited to the selected interval; it stops and rewinds at the end."
+        : "Playback covers the full video context without stopping at the selected interval.",
+    );
+  }
+
+  /** Stop at end_seconds in selected-interval mode so playback never bleeds into the next shot. */
+  function handleTimeUpdate(element: HTMLVideoElement) {
+    if (view === "full" && playScope === "interval" && selected && !element.paused) {
+      const target = intervalEndTarget(element.currentTime, {
+        start: bounds.start,
+        end: bounds.end,
+      });
+      if (target !== null) {
+        element.pause();
+        rewindToInterval(element);
+        setPaused(true);
+        setLive("Selected interval ended; playback stopped and rewound to its start.");
+        return;
+      }
+    }
+    setCurrentTime(element.currentTime);
+  }
+
+  function handleVideoEnded(element: HTMLVideoElement) {
+    setPaused(true);
+    if (view === "full" && playScope === "interval" && selected) {
+      rewindToInterval(element);
+      setLive("Selected interval ended; playback stopped and rewound to its start.");
+    }
+  }
+
   function togglePlay() {
     const element = videoRef.current;
     if (!element) return;
-    if (element.paused) void element.play().catch(() => undefined);
-    else element.pause();
+    if (!element.paused) {
+      element.pause();
+      return;
+    }
+    if (view === "full" && selected) {
+      const current = { start: bounds.start, end: bounds.end };
+      const start = playbackStart(element.currentTime, current, playScope);
+      if (start !== element.currentTime) {
+        if (playScope === "interval" && start === current.start) {
+          rewindToInterval(element);
+        } else {
+          element.currentTime = start;
+          setCurrentTime(start);
+        }
+      }
+    }
+    void element.play().catch(() => undefined);
   }
 
   keyHandler.current = (event: KeyboardEvent) => {
     if (showShortcuts || isTyping(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
     const key = event.key;
+    if (fm) {
+      const action = frameKeyAction(event, event.target instanceof HTMLVideoElement);
+      if (action) {
+        event.preventDefault();
+        frameAction.current(action.kind, action.delta);
+        return;
+      }
+    }
     if (key === "a" || key === "A" || key === "j" || key === "J") {
       event.preventDefault();
       void decide("true_positive");
@@ -482,6 +759,12 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   function onHandleMove(event: ReactPointerEvent<HTMLSpanElement>) {
     if (!dragging.current) return;
     const time = timeFromPointer(event.clientX);
+    if (fm) {
+      // Snap to the nearest frame edge; the end handle sits on the edge after the last frame.
+      if (dragging.current === "start") moveFrame("start", frameAt(time, fm.fps));
+      else moveFrame("end", frameAt(time, fm.fps) - 1);
+      return;
+    }
     if (dragging.current === "start") moveBound("start", Math.min(time, endValue - 0.1));
     else moveBound("end", Math.max(time, startValue + 0.1));
   }
@@ -493,7 +776,9 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   function onTrackClick(event: ReactMouseEvent<HTMLDivElement>) {
     const element = videoRef.current;
     if (!element || view !== "full") return;
-    element.currentTime = timeFromPointer(event.clientX);
+    const time = timeFromPointer(event.clientX);
+    if (fm) seekToFrame(clampFrame(frameShown(time, fm.fps), fm), false);
+    else element.currentTime = time;
   }
 
   // ------------------------------------------------------------------------ //
@@ -525,7 +810,9 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   const sameVideo = selected ? candidates.filter((candidate) => candidate.video_id === selected.video_id) : [];
   const adjusted =
     selected &&
-    (startValue !== selected.start_seconds || endValue !== selected.end_seconds);
+    (shownRange && proposalFrames
+      ? shownRange.first !== proposalFrames.first || shownRange.last !== proposalFrames.last
+      : startValue !== selected.start_seconds || endValue !== selected.end_seconds);
   const position = selected ? visible.findIndex((candidate) => candidate.id === selected.id) + 1 : 0;
 
   return (
@@ -581,10 +868,16 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
         </Notice>
       )}
       {data.error ? <ErrorNotice error={data.error} onRetry={data.reload} title="Refresh failed" /> : null}
+      {active ? (
+        <Notice tone="info" title="More candidates are still processing">
+          Videos that are still running add their candidates here automatically every few seconds.
+          You can review what is ready now; saved decisions are kept as the list grows.
+        </Notice>
+      ) : null}
       {adapters.includes("mock") ? (
         <div className="banner-mock" role="status">
-          <strong>Mock candidates.</strong> This search used the mock model: no video pixels were analysed, so
-          timestamps and scores are placeholders.
+          <strong>{MOCK_ADAPTER_LABEL}.</strong> This search used the mock adapter: no video pixels were
+          analysed, so timestamps and scores are random synthetic placeholders, not real AI detections.
         </div>
       ) : null}
 
@@ -706,6 +999,28 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                     {selectedVideo.original_filename} · {view === "full" ? "Full video" :
                       `Stored preview ${formatTimestamp(selected.preview_start_seconds)}–${formatTimestamp(selected.preview_end_seconds)}`}
                   </span>
+                  {view === "full" ? (
+                    <div className="playback-scope" role="group" aria-label="Playback scope">
+                      <button
+                        type="button"
+                        id="play-selected-interval"
+                        className={playScope === "interval" ? "is-on" : ""}
+                        aria-pressed={playScope === "interval"}
+                        onClick={() => choosePlayScope("interval")}
+                      >
+                        Play selected interval
+                      </button>
+                      <button
+                        type="button"
+                        id="play-full-context"
+                        className={playScope === "context" ? "is-on" : ""}
+                        aria-pressed={playScope === "context"}
+                        onClick={() => choosePlayScope("context")}
+                      >
+                        Play full context
+                      </button>
+                    </div>
+                  ) : null}
                   <div className="seg-mini" role="group" aria-label="Player view">
                     <button
                       type="button"
@@ -728,23 +1043,31 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                   </div>
                 </div>
                 {mediaError && <ErrorNotice error={mediaError} title="Could not load media" onRetry={retryMedia} />}
-                {protectedMedia && !mediaSrc && !mediaError && <Loading label="Loading video…" />}
+                {mediaPath && !mediaSrc && !mediaError && <Loading label="Loading video…" />}
                 <video
-                  key={view === "full" ? `v-${selected.video_id}` : `c-${selected.id}`}
+                  key={`${view === "full" ? `v-${selected.video_id}` : `c-${selected.id}`}-${mediaAttempt}`}
                   ref={videoRef}
                   className="player__video"
                   src={mediaSrc}
                   controls
                   preload="metadata"
+                  onError={diagnoseMedia}
                   loop={view === "clip"}
                   onLoadedMetadata={(event) => {
                     setCurrentTime(event.currentTarget.currentTime);
                     setPaused(event.currentTarget.paused);
                   }}
-                  onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
-                  onSeeked={(event) => setCurrentTime(event.currentTarget.currentTime)}
+                  onTimeUpdate={(event) => handleTimeUpdate(event.currentTarget)}
+                  onSeeked={(event) => {
+                    setCurrentTime(event.currentTarget.currentTime);
+                    if (view === "full") syncFrame(event.currentTarget);
+                  }}
                   onPlay={() => setPaused(false)}
-                  onPause={() => setPaused(true)}
+                  onPause={(event) => {
+                    setPaused(true);
+                    if (view === "full") syncFrame(event.currentTarget);
+                  }}
+                  onEnded={(event) => handleVideoEnded(event.currentTarget)}
                 />
               </div>
 
@@ -753,7 +1076,66 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                   <Icon name={paused ? "play" : "pause"} size={14} />
                 </button>
                 <span className="tabular">{formatTimestamp(view === "full" ? currentTime : selected.preview_start_seconds + currentTime)}</span>
-                <span className="muted">Space to play / pause</span>
+                {fm ? (
+                  <>
+                    {view === "full" ? (
+                      <span
+                        className="tabular frame-readout"
+                        id="frame-readout"
+                        data-frame={frame ?? ""}
+                        title={`Frames are numbered from 0; the last frame is ${fm.count - 1}`}
+                      >
+                        Frame <strong>{frame ?? "–"}</strong> / {fm.count}
+                      </span>
+                    ) : null}
+                    <span className="frame-tools" role="group" aria-label="Frame tools">
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        aria-label="Previous Frame"
+                        title="Previous frame (,) — Shift-click: 10 frames"
+                        onClick={(event) => frameAction.current("step", event.shiftKey ? -10 : -1)}
+                      >
+                        Previous Frame
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        aria-label="Next Frame"
+                        title="Next frame (.) — Shift-click: 10 frames"
+                        onClick={(event) => frameAction.current("step", event.shiftKey ? 10 : 1)}
+                      >
+                        Next Frame
+                      </button>
+                      {!readOnly ? (
+                        <>
+                          <button
+                            type="button"
+                            id="set-start-frame"
+                            className="btn btn-secondary btn-sm"
+                            disabled={editingDisabled}
+                            title="Set start to the current frame ([)"
+                            onClick={() => frameAction.current("setStart", 0)}
+                          >
+                            Set Start = Current Frame
+                          </button>
+                          <button
+                            type="button"
+                            id="set-end-frame"
+                            className="btn btn-secondary btn-sm"
+                            disabled={editingDisabled}
+                            title="Set end (last included frame) to the current frame (])"
+                            onClick={() => frameAction.current("setEnd", 0)}
+                          >
+                            Set End = Current Frame
+                          </button>
+                        </>
+                      ) : null}
+                    </span>
+                  </>
+                ) : (
+                  <span className="muted">Space to play / pause</span>
+                )}
                 <span className="push-right muted">
                   Confidence <strong className="tabular">{formatScore(selected.score)}</strong>
                 </span>
@@ -792,12 +1174,30 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                 </ul>
                 <div className="row-between small muted">
                   <span>{readOnly ? "Start and end" : "Adjust start and end — drag the handles"}</span>
+                  {capable ? (
+                    <span className="seg-mini" role="group" aria-label="Bounds unit">
+                      {(["frames", "seconds"] as const).map((value) => (
+                        <button
+                          key={value}
+                          type="button"
+                          id={`unit-${value}`}
+                          className={unit === value ? "is-on" : ""}
+                          aria-pressed={unit === value}
+                          onClick={() => chooseUnit(value)}
+                        >
+                          {value === "frames" ? "Frames" : "Seconds"}
+                        </button>
+                      ))}
+                    </span>
+                  ) : null}
                   {adjusted && !readOnly && (
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
                       disabled={editingDisabled}
-                      onClick={() => editDraft({ startText: String(selected.start_seconds), endText: String(selected.end_seconds) })}
+                      onClick={() => editDraft(fm && proposalFrames
+                        ? { startText: String(proposalFrames.first), endText: String(proposalFrames.last) }
+                        : { startText: String(selected.start_seconds), endText: String(selected.end_seconds) })}
                     >
                       Reset
                     </button>
@@ -831,9 +1231,11 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                       tabIndex={editingDisabled ? -1 : 0}
                       aria-label={which === "start" ? "Event start" : "Event end"}
                       aria-valuemin={0}
-                      aria-valuemax={duration}
-                      aria-valuenow={which === "start" ? startValue : endValue}
-                      aria-valuetext={formatTimestamp(which === "start" ? startValue : endValue)}
+                      aria-valuemax={curRange && fm ? fm.count - 1 : duration}
+                      aria-valuenow={curRange ? (which === "start" ? curRange.first : curRange.last) : which === "start" ? startValue : endValue}
+                      aria-valuetext={curRange
+                        ? `Frame ${which === "start" ? curRange.first : curRange.last} · ${formatTimestamp(which === "start" ? startValue : endValue)}`
+                        : formatTimestamp(which === "start" ? startValue : endValue)}
                       aria-disabled={editingDisabled}
                       className={`track__handle track__handle--${which}`}
                       style={{ left: toPct(which === "start" ? startValue : endValue) }}
@@ -843,10 +1245,15 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                       onClick={(event) => event.stopPropagation()}
                       onKeyDown={(event) => {
                         if (editingDisabled) return;
-                        const delta = event.key === "ArrowLeft" ? -0.1 : event.key === "ArrowRight" ? 0.1 : 0;
-                        if (!delta) return;
+                        const sign = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
+                        if (!sign) return;
                         event.preventDefault();
                         event.stopPropagation();
+                        if (curRange) {
+                          moveFrame(which, (which === "start" ? curRange.first : curRange.last) + sign * (event.shiftKey ? 10 : 1));
+                          return;
+                        }
+                        const delta = sign * 0.1;
                         if (which === "start") moveBound("start", startValue + delta);
                         else moveBound("end", endValue + delta);
                       }}
@@ -862,23 +1269,29 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                 <div className="bounds">
                   {(["start", "end"] as const).map((which) => (
                     <div className="field" key={which}>
-                      <label htmlFor={`bound-${which}`}>{which === "start" ? "Start (s)" : "End (s)"}</label>
+                      <label htmlFor={`bound-${which}`}>
+                        {fm
+                          ? (which === "start" ? "Start (frame)" : "End (last frame)")
+                          : (which === "start" ? "Start (s)" : "End (s)")}
+                      </label>
                       <div className="stepper">
                         <button
                           type="button"
                           className="btn btn-secondary btn-icon"
                           disabled={editingDisabled}
-                          aria-label={`${which} minus half a second`}
-                          onClick={() =>
-                            moveBound(which, (which === "start" ? startValue : endValue) - STEP)
-                          }
+                          aria-label={fm ? `${which} minus one frame` : `${which} minus half a second`}
+                          title={fm ? "One frame earlier — Shift-click: 10 frames" : undefined}
+                          onClick={(event) => {
+                            if (curRange) moveFrame(which, (which === "start" ? curRange.first : curRange.last) - (event.shiftKey ? 10 : 1));
+                            else moveBound(which, (which === "start" ? startValue : endValue) - STEP);
+                          }}
                         >
                           −
                         </button>
                         <input
                           id={`bound-${which}`}
                           className="input tabular"
-                          inputMode="decimal"
+                          inputMode={fm ? "numeric" : "decimal"}
                           aria-invalid={Boolean(inputError)}
                           aria-describedby={inputError ? "review-interval-error" : undefined}
                           disabled={editingDisabled}
@@ -895,10 +1308,12 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                           type="button"
                           className="btn btn-secondary btn-icon"
                           disabled={editingDisabled}
-                          aria-label={`${which} plus half a second`}
-                          onClick={() =>
-                            moveBound(which, (which === "start" ? startValue : endValue) + STEP)
-                          }
+                          aria-label={fm ? `${which} plus one frame` : `${which} plus half a second`}
+                          title={fm ? "One frame later — Shift-click: 10 frames" : undefined}
+                          onClick={(event) => {
+                            if (curRange) moveFrame(which, (which === "start" ? curRange.first : curRange.last) + (event.shiftKey ? 10 : 1));
+                            else moveBound(which, (which === "start" ? startValue : endValue) + STEP);
+                          }}
                         >
                           +
                         </button>
@@ -906,7 +1321,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                     </div>
                   ))}
                   <div className="bounds__len muted small tabular">
-                    {!inputError && <>{dirty ? "Unsaved annotation" : decided ? "Saved annotation" : "Annotation bounds"} · {formatTimestamp(startValue)}–{formatTimestamp(endValue)} · length {(endValue - startValue).toFixed(1)} s</>}
+                    {!inputError && <>{dirty ? "Unsaved annotation" : decided ? "Saved annotation" : "Annotation bounds"} · {formatTimestamp(startValue)}–{formatTimestamp(endValue)} · {fm && curRange ? frameCountLabel(curRange, fm) : `length ${(endValue - startValue).toFixed(1)} s`}</>}
                   </div>
                 </div>
                 {inputError ? <div id="review-interval-error" role="alert" className="field-error">{inputError}</div> : null}
@@ -1075,7 +1490,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
           }
         >
           <div className="shortcuts">
-            {SHORTCUTS.map(([key, label]) => (
+            {(fm ? [...SHORTCUTS, ...FRAME_SHORTCUTS] : SHORTCUTS).map(([key, label]) => (
               <div key={key} className="shortcuts__row">
                 <kbd>{key}</kbd>
                 <span>{label}</span>

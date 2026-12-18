@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -61,6 +62,58 @@ def test_refine_without_api_key_is_a_clear_503() -> None:
     assert error.value.code == "GEMINI_NOT_CONFIGURED"
 
 
+def test_refine_falls_back_when_primary_model_is_high_demand(monkeypatch) -> None:
+    """A 503 demand spike on the primary model must not break Improve Prompt."""
+    from app.services import prompt_refinement as refinement
+
+    seen: list[str] = []
+
+    def fake_generate(prompt: str, instructions: str | None, settings: object, *, model: str) -> str:
+        seen.append(model)
+        if model == "primary-model":
+            raise PromptRefineError(
+                502,
+                "GEMINI_REQUEST_FAILED",
+                "This model is currently experiencing high demand.",
+                {"provider_status": 503},
+            )
+        return '{"refined_prompt": "A person opens a door.", "improvements": ["kept event"], "suggestions": []}'
+
+    monkeypatch.setattr(refinement, "_generate", fake_generate)
+    settings = SimpleNamespace(
+        gemini_api_key="test-key",
+        gemini_model="primary-model",
+        gemini_fallback_models="fallback-one, fallback-two",
+        gemini_refine_timeout_seconds=5.0,
+    )
+    result = refinement.refine_prompt("person opens door", None, settings)
+    assert result.refined_prompt == "A person opens a door."
+    assert result.model == "fallback-one"
+    assert seen == ["primary-model", "fallback-one"]
+
+
+def test_refine_does_not_fall_back_on_invalid_json(monkeypatch) -> None:
+    from app.services import prompt_refinement as refinement
+
+    seen: list[str] = []
+
+    def fake_generate(prompt: str, instructions: str | None, settings: object, *, model: str) -> str:
+        seen.append(model)
+        return "not json"
+
+    monkeypatch.setattr(refinement, "_generate", fake_generate)
+    settings = SimpleNamespace(
+        gemini_api_key="test-key",
+        gemini_model="primary-model",
+        gemini_fallback_models="fallback-one",
+        gemini_refine_timeout_seconds=5.0,
+    )
+    with pytest.raises(PromptRefineError) as error:
+        refinement.refine_prompt("person opens door", None, settings)
+    assert error.value.code == "GEMINI_INVALID_RESPONSE"
+    assert seen == ["primary-model"]
+
+
 def test_refine_endpoint_returns_the_contract(client, monkeypatch) -> None:
     from app.api import prompts as prompts_api
 
@@ -107,12 +160,61 @@ def test_refine_endpoint_validates_short_prompt(client) -> None:
     assert response.json()["code"] == "VALIDATION_ERROR"
 
 
+def test_refine_endpoint_default_click_sends_no_custom_instruction(client, monkeypatch) -> None:
+    """The one-click Improve prompt action uses the built-in system rewrite."""
+    from app.api import prompts as prompts_api
+
+    seen: list[tuple[str, str | None]] = []
+
+    def fake_refine(prompt: str, instructions: str | None, settings: object) -> RefinedPrompt:
+        seen.append((prompt, instructions))
+        return RefinedPrompt(
+            refined_prompt="A person opens a door.",
+            improvements=["kept the visible event"],
+            suggestions=[],
+            model="fake-model",
+        )
+
+    monkeypatch.setattr(prompts_api, "refine_prompt", fake_refine)
+    for body in (
+        {"prompt": "person opens door"},
+        {"prompt": "person opens door", "instructions": "   "},
+    ):
+        response = client.post("/api/v1/prompts/refine", json=body)
+        assert response.status_code == 200, response.text
+        assert response.json()["refined_prompt"] == "A person opens a door."
+    assert seen == [("person opens door", None), ("person opens door", None)]
+
+
+def test_refine_endpoint_keeps_a_distinct_custom_instruction(client, monkeypatch) -> None:
+    from app.api import prompts as prompts_api
+
+    seen: list[str | None] = []
+
+    def fake_refine(prompt: str, instructions: str | None, settings: object) -> RefinedPrompt:
+        seen.append(instructions)
+        return RefinedPrompt(refined_prompt=prompt, improvements=[], suggestions=[], model="m")
+
+    monkeypatch.setattr(prompts_api, "refine_prompt", fake_refine)
+    response = client.post(
+        "/api/v1/prompts/refine",
+        json={"prompt": "person opens door", "instructions": "  stay concise  "},
+    )
+    assert response.status_code == 200
+    assert seen == ["stay concise"]
+
+
 _TRANSIENT_GEMINI_ERRORS = {
     "GEMINI_TIMEOUT",
     "GEMINI_RATE_LIMITED",
     "GEMINI_UNAVAILABLE",
     "GEMINI_REQUEST_FAILED",
 }
+
+# Live checks are deliberately opt-in even when a key is present in `.env`:
+# routine CI/fast test runs must not spend Gemini quota.  Set
+# VLM_RUN_LIVE_GEMINI=1 for one explicit live sanity ping.
+_LIVE_ENABLED = os.environ.get("VLM_RUN_LIVE_GEMINI") == "1"
 
 
 def _live_refine(prompt: str, instructions: str | None):
@@ -126,22 +228,20 @@ def _live_refine(prompt: str, instructions: str | None):
 
 
 @pytest.mark.skipif(
-    not Settings().gemini_api_key,
-    reason="live Gemini refinement needs GEMINI_API_KEY in .env or the environment",
+    not (_LIVE_ENABLED and Settings().gemini_api_key),
+    reason="live Gemini refinement needs GEMINI_API_KEY and VLM_RUN_LIVE_GEMINI=1",
 )
 def test_live_gemini_refinement_contract() -> None:
-    result = _live_refine(
-        "a person opens a door",
-        "make the movement visual and name the object",
-    )
+    """One-click default path: no custom instruction is sent."""
+    result = _live_refine("a person opens a door", None)
     assert isinstance(result.refined_prompt, str) and len(result.refined_prompt) >= 3
     assert isinstance(result.improvements, list)
     assert isinstance(result.suggestions, list)
 
 
 @pytest.mark.skipif(
-    not Settings().gemini_api_key,
-    reason="live Gemini refinement needs GEMINI_API_KEY in .env or the environment",
+    not (_LIVE_ENABLED and Settings().gemini_api_key),
+    reason="live Gemini refinement needs GEMINI_API_KEY and VLM_RUN_LIVE_GEMINI=1",
 )
 @pytest.mark.parametrize(
     ("prompt", "language_markers"),

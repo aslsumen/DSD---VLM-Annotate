@@ -1,5 +1,5 @@
 /** Shared review and progress calculations. */
-import type { Candidate, Job, UserRole } from "../types";
+import type { Candidate, Job, Search, UserRole } from "../types";
 
 export type SearchStatus = "queued" | "running" | "done" | "partial" | "failed" | "canceled" | "incomplete" | "empty";
 export type ReviewStatus = "unreviewed" | "accepted" | "rejected";
@@ -85,6 +85,24 @@ export function isActive(status: SearchStatus): boolean {
   return status === "queued" || status === "running";
 }
 
+/** Label for the manager's restart action on a terminal or partly stopped search. */
+export function retryActionLabel(canceled: number, failed: number): string {
+  if (canceled > 0 && failed > 0) return "Retry failed & canceled";
+  if (canceled > 0) return "Retry canceled";
+  return "Retry failed videos";
+}
+
+/** History rows only get SearchOut (no jobs): derive Canceled from the additive count. */
+export function historySearchStatus(
+  search: { status: Search["status"]; failed_videos: number; canceled_videos?: number },
+): SearchStatus {
+  if (search.status === "failed") {
+    const canceled = search.canceled_videos ?? 0;
+    return canceled > 0 && canceled >= search.failed_videos ? "canceled" : "incomplete";
+  }
+  return search.status as SearchStatus;
+}
+
 export function reviewStatus(candidate: Candidate): ReviewStatus {
   if (!candidate.annotation) {
     return "unreviewed";
@@ -153,7 +171,9 @@ export function finalBounds(candidate: Candidate): { start: number; end: number 
 }
 
 export function canReview(candidate: Candidate, user: { id: number; role: UserRole } | null): boolean {
-  return !candidate.annotation || !user || canManage(user.role) || candidate.annotation.reviewer_user_id === user.id;
+  // Independent annotations: the API projects only this caller's decision, and
+  // even an Administrator/Dataset Admin cannot overwrite somebody else's row.
+  return !candidate.annotation || !user || candidate.annotation.reviewer_user_id === user.id;
 }
 
 export function canManage(role: UserRole): boolean {

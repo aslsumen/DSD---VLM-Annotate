@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, Query, status
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session
 
 from ..adapters.registry import get_adapter
 from ..config import Settings
@@ -45,6 +46,12 @@ from ..schemas import (
     SearchVideoOut,
 )
 from ..services.pipeline import cancel_job, enqueue_candidate_job, settle_searches
+from ..services.review import (
+    candidate_out,
+    viewer_clock_versions,
+    viewer_join_condition,
+    viewer_key,
+)
 from .datasets import _require_access
 
 logger = logging.getLogger(__name__)
@@ -87,7 +94,7 @@ def _auto_title(prompt: str) -> str:
 
 
 def _aggregate_many(
-    session: Session, search_ids: list[int]
+    session: Session, search_ids: list[int], principal: Principal
 ) -> dict[int, dict[str, int | float]]:
     """Per-search video-status, candidate and progress counts, in a constant number of queries."""
     counts: dict[int, dict[str, int | float]] = {
@@ -97,16 +104,25 @@ def _aggregate_many(
             "running_videos": 0,
             "done_videos": 0,
             "failed_videos": 0,
+            "canceled_videos": 0,
             "candidates_total": 0,
             "reviewed_total": 0,
             "progress": 0.0,
+            "started_at": None,
+            "elapsed_seconds": 0.0,
         }
         for search_id in search_ids
     }
     if not search_ids:
         return counts
     rows = session.execute(
-        select(SearchVideo, ProcessingJob.progress)
+        select(
+            SearchVideo,
+            ProcessingJob.progress,
+            ProcessingJob.started_at,
+            ProcessingJob.finished_at,
+            ProcessingJob.status,
+        )
         .outerjoin(ProcessingJob, ProcessingJob.id == SearchVideo.job_id)
         .where(SearchVideo.search_id.in_(search_ids))
     )
@@ -117,29 +133,58 @@ def _aggregate_many(
         SearchVideoStatus.failed: "failed_videos",
     }
     progress_sum: dict[int, float] = dict.fromkeys(search_ids, 0.0)
-    for row, job_progress in rows:
+    starts: dict[int, datetime] = {}
+    finishes: dict[int, datetime] = {}
+    for row, job_progress, job_started, job_finished, job_status in rows:
         bucket = counts.get(row.search_id)
         if bucket is None:  # pragma: no cover - guarded by the filter above
             continue
         bucket["total_videos"] += 1
         bucket[field_by_status[row.status]] += 1
+        if row.status is SearchVideoStatus.failed and job_status == JobStatus.canceled:
+            bucket["canceled_videos"] += 1
         if row.status in (SearchVideoStatus.done, SearchVideoStatus.failed):
             progress_sum[row.search_id] += 1.0
         elif row.status is SearchVideoStatus.running:
             progress_sum[row.search_id] += min(max(job_progress or 0.0, 0.0), 1.0)
+        if job_started is not None:
+            current = starts.get(row.search_id)
+            if current is None or job_started < current:
+                starts[row.search_id] = job_started
+        if job_finished is not None:
+            current = finishes.get(row.search_id)
+            if current is None or job_finished > current:
+                finishes[row.search_id] = job_finished
     for search_id, bucket in counts.items():
         if bucket["total_videos"]:
             bucket["progress"] = progress_sum[search_id] / bucket["total_videos"]
+        started = starts.get(search_id)
+        bucket["started_at"] = started
+        if started is not None:
+            terminal = (
+                bucket["queued_videos"] == 0 and bucket["running_videos"] == 0
+            )
+            end = finishes.get(search_id) if terminal else None
+            end = end or utcnow()
+            bucket["elapsed_seconds"] = round(max(0.0, (end - started).total_seconds()), 1)
     for search_id, total in session.execute(
         select(Candidate.search_id, func.count())
         .where(Candidate.search_id.in_(search_ids))
         .group_by(Candidate.search_id)
     ):
         counts[search_id]["candidates_total"] = total
+    # reviewed_total is the caller's own progress: another annotator's work
+    # must not leak into an annotator's view or inflate their counters.
+    key = viewer_key(principal)
+    owner_filter = (
+        Annotation.reviewer_user_id.is_(None)
+        if key is None
+        else Annotation.reviewer_user_id == key
+    )
     for search_id, reviewed in session.execute(
-        select(Candidate.search_id, func.count())
+        select(Candidate.search_id, func.count(func.distinct(Candidate.id)))
         .join(Annotation, Annotation.candidate_id == Candidate.id)
-        .where(Candidate.search_id.in_(search_ids))
+        .where(Candidate.search_id.in_(search_ids), owner_filter)
         .group_by(Candidate.search_id)
     ):
         counts[search_id]["reviewed_total"] = reviewed
@@ -153,14 +198,14 @@ def _with_counts(search: Search, counts: dict[str, int | float]) -> SearchOut:
     return out
 
 
-def _aggregate(session: Session, search: Search) -> SearchOut:
-    counts = _aggregate_many(session, [search.id])[search.id]
+def _aggregate(session: Session, search: Search, principal: Principal) -> SearchOut:
+    counts = _aggregate_many(session, [search.id], principal)[search.id]
     return _with_counts(search, counts)
 
 
-def _detail(session: Session, search: Search) -> SearchDetailOut:
+def _detail(session: Session, search: Search, principal: Principal) -> SearchDetailOut:
     """Full search payload: aggregate counts plus one row per SearchVideo."""
-    agg = _aggregate(session, search)
+    agg = _aggregate(session, search, principal)
     out = SearchDetailOut(**agg.model_dump())
     out.videos = [
         SearchVideoOut.model_validate(sv)
@@ -260,7 +305,7 @@ def _mismatched_fields(
 
 
 def _replay_or_conflict(
-    session: Session, existing: Search, wanted: dict[str, object]
+    session: Session, existing: Search, wanted: dict[str, object], principal: Principal
 ) -> SearchDetailOut:
     """Return the original search, or 409 if the key was reused for another request."""
     mismatches = _mismatched_fields(session, existing, wanted)
@@ -271,7 +316,7 @@ def _replay_or_conflict(
             "this Idempotency-Key was already used with a different request",
             {"mismatched_fields": mismatches},
         )
-    return _detail(session, existing)
+    return _detail(session, existing, principal)
 
 
 @router.post(
@@ -326,7 +371,7 @@ def create_search(
     if key is not None:
         existing = session.scalar(select(Search).where(Search.idempotency_key == key))
         if existing is not None:
-            return _replay_or_conflict(session, existing, scope)
+            return _replay_or_conflict(session, existing, scope, principal)
 
     adapter = get_adapter(payload.adapter_name, settings)
 
@@ -368,7 +413,7 @@ def create_search(
         existing = session.scalar(select(Search).where(Search.idempotency_key == key))
         if existing is None:  # pragma: no cover - defensive
             raise
-        return _replay_or_conflict(session, existing, scope)
+        return _replay_or_conflict(session, existing, scope, principal)
 
     if not videos:
         search.status = SearchStatus.done
@@ -394,7 +439,7 @@ def create_search(
             )
     session.commit()
     session.refresh(search)
-    return _detail(session, search)
+    return _detail(session, search, principal)
 
 
 @router.get("/datasets/{dataset_id}/searches", response_model=list[SearchOut])
@@ -421,7 +466,7 @@ def list_searches(
             .offset(offset)
         )
     )
-    counts = _aggregate_many(session, [search.id for search in searches])
+    counts = _aggregate_many(session, [search.id for search in searches], principal)
     return [_with_counts(search, counts[search.id]) for search in searches]
 
 
@@ -433,7 +478,7 @@ def get_search(
 ) -> SearchDetailOut:
     search = _search_or_404(session, search_id)
     _require_search_access(session, principal, search)
-    return _detail(session, search)
+    return _detail(session, search, principal)
 
 
 @router.post(
@@ -483,7 +528,7 @@ def cancel_search(
                 raise
             session.rollback()
     session.refresh(search)
-    return _detail(session, search)
+    return _detail(session, search, principal)
 
 
 @router.post(
@@ -500,7 +545,7 @@ def retry_search(
     session: Session = Depends(get_db),
     settings: Settings = Depends(settings_dep),
 ) -> SearchDetailOut:
-    """Re-queue the failed videos of a search, leaving the finished ones alone.
+    """Re-queue the failed or canceled videos of a search, leaving finished ones alone.
 
     The restart of each video is a compare-and-swap on the row that was read:
     the ``SearchVideo`` only moves to the replacement job while it still points
@@ -526,7 +571,7 @@ def retry_search(
         job = session.get(ProcessingJob, row.job_id) if row.job_id else None
         if row.status != SearchVideoStatus.failed:
             continue
-        if job is not None and job.status not in (JobStatus.failed,):
+        if job is not None and job.status not in (JobStatus.failed, JobStatus.canceled):
             continue
         video = session.get(Video, row.video_id)
         if video is None:
@@ -591,7 +636,7 @@ def retry_search(
         raise ApiError(
             409,
             "SEARCH_NOT_RETRYABLE",
-            "this search has no failed videos to retry",
+            "this search has no failed or canceled videos to retry",
         )
 
     # Everything that was failed has been restarted -- by this request or by a
@@ -605,7 +650,7 @@ def retry_search(
     settle_searches(session, [search_id])
     session.expire_all()
     search = _search_or_404(session, search_id)
-    return _detail(session, search)
+    return _detail(session, search, principal)
 
 
 @router.get("/searches/{search_id}/candidates", response_model=list[CandidateOut])
@@ -617,24 +662,22 @@ def list_search_candidates(
     verdict: Verdict | None = Query(default=None),
     limit: int = Query(default=200, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
-) -> list[Candidate]:
+) -> list[CandidateOut]:
     search = _search_or_404(session, search_id)
     _require_search_access(session, principal, search)
 
+    # Only the caller's own annotation is projected.  Joining a second time for
+    # filters would duplicate rows; the single viewer-filtered LEFT JOIN carries
+    # both the filter and the serialized decision.
     statement = (
-        select(Candidate)
-        .options(selectinload(Candidate.annotation))
+        select(Candidate, Annotation)
+        .outerjoin(Annotation, viewer_join_condition(principal))
         .where(Candidate.search_id == search_id)
     )
-    # ``annotations`` is joined at most once: joining it a second time for the
-    # verdict filter emits the table twice and makes every column reference
-    # ambiguous ("two filters together -> 500").
     if review_state == "unreviewed":
-        statement = statement.outerjoin(
-            Annotation, Annotation.candidate_id == Candidate.id
-        ).where(Annotation.id.is_(None))
-    elif review_state == "reviewed" or verdict is not None:
-        statement = statement.join(Annotation, Annotation.candidate_id == Candidate.id)
+        statement = statement.where(Annotation.id.is_(None))
+    elif review_state == "reviewed":
+        statement = statement.where(Annotation.id.is_not(None))
     if verdict is not None:
         statement = statement.where(Annotation.verdict == verdict)
     # ``Candidate.id`` breaks ties so the order is *total*: a page boundary that
@@ -645,4 +688,9 @@ def list_search_candidates(
         Candidate.rank,
         Candidate.id,
     ).limit(limit).offset(offset)
-    return list(session.scalars(statement))
+    rows = session.execute(statement).all()
+    clocks = viewer_clock_versions(session, [candidate.id for candidate, _ in rows], principal)
+    return [
+        candidate_out(candidate, annotation, clock_version=clocks.get(candidate.id, 0))
+        for candidate, annotation in rows
+    ]

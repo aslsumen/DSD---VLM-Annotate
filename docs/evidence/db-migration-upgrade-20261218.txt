@@ -1,0 +1,107 @@
+﻿{
+  "schema_version": "a3d5c7e9b1f2",
+  "users": 3,
+  "datasets": 3,
+  "dataset_members": "ERR no such table: dataset_members",
+  "videos": 4,
+  "searches": 5,
+  "search_videos": 7,
+  "processing_jobs": 8,
+  "candidates": 36,
+  "annotations": 8,
+  "dataset_exports": 1,
+  "user_sessions": 8,
+  "password_reset_tokens": 0,
+  "annotation_clocks": 8,
+  "fk_check": [],
+  "integrity": "ok",
+  "annotation_columns": [
+    "id",
+    "candidate_id",
+    "verdict",
+    "corrected_start_seconds",
+    "corrected_end_seconds",
+    "note",
+    "reviewer",
+    "reviewer_user_id",
+    "created_at",
+    "updated_at",
+    "review_version"
+  ],
+  "review_versions": [
+    [
+      1
+    ],
+    [
+      3
+    ],
+    [
+      1
+    ],
+    [
+      1
+    ],
+    [
+      1
+    ],
+    [
+      2
+    ],
+    [
+      1
+    ],
+    [
+      2
+    ]
+  ],
+  "clocks": [
+    [
+      1,
+      1,
+      2,
+      1
+    ],
+    [
+      2,
+      2,
+      2,
+      3
+    ],
+    [
+      3,
+      6,
+      1,
+      1
+    ],
+    [
+      4,
+      11,
+      2,
+      1
+    ],
+    [
+      5,
+      7,
+      1,
+      1
+    ],
+    [
+      6,
+      12,
+      1,
+      2
+    ],
+    [
+      7,
+      8,
+      1,
+      1
+    ],
+    [
+      8,
+      13,
+      2,
+      2
+    ]
+  ]
+}

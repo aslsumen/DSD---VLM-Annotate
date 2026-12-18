@@ -12,8 +12,10 @@ from sqlalchemy.orm import Session
 
 from ..config import Settings
 from ..deps import (
+    MEDIA_COOKIE,
     Principal,
-    _bearer_token,
+    bearer_token,
+    ensure_session_not_inactive,
     get_db,
     require_authenticated,
     require_roles,
@@ -28,6 +30,8 @@ from ..schemas import (
     LoginRequest,
     LoginResponse,
     PasswordResetConfirm,
+    PasswordResetLinkCreate,
+    PasswordResetLinkOut,
     PasswordResetRequest,
     UserOut,
 )
@@ -108,12 +112,14 @@ def create_user(
 def _issue_session(session: Session, user: User, hours: int) -> tuple[str, datetime]:
     token = new_session_token()
     expires_at = utcnow() + timedelta(hours=hours)
+    now = utcnow()
     session.add(
         UserSession(
             token_hash=hash_token(token),
             user_id=user.id,
             expires_at=expires_at,
-            last_seen_at=utcnow(),
+            last_seen_at=now,
+            last_activity_at=now,
         )
     )
     session.commit()
@@ -225,7 +231,7 @@ def refresh_session(
     expiry. The presented token stops working immediately (rotation); beyond
     the grace period, a fresh sign-in is required.
     """
-    token = _bearer_token(request)
+    token = bearer_token(request)
     if not token:
         raise ApiError(401, "UNAUTHENTICATED", "sign-in is required for this endpoint")
 
@@ -241,6 +247,8 @@ def refresh_session(
             "SESSION_EXPIRED",
             "the session expired too long ago; sign in again",
         )
+    settings = request.app.state.settings
+    ensure_session_not_inactive(session, record, settings, now=now)
 
     user = session.get(User, record.user_id, with_for_update=True)
     if user is None or not user.is_active:
@@ -258,7 +266,6 @@ def refresh_session(
     if claimed != 1:
         session.rollback()
         raise ApiError(401, "INVALID_SESSION", "the session token is invalid or revoked")
-    settings = request.app.state.settings
     new_token, expires_at = _issue_session(session, user, settings.auth_session_hours)
     session.refresh(user)
     return _login_response(user, new_token, expires_at)
@@ -309,21 +316,62 @@ def me(principal: Principal = Depends(require_authenticated)) -> User:
     return principal.user
 
 
+# The cookie only ever authenticates the two media GET routes (see
+# deps.get_media_principal); Path keeps it off non-API requests.
+_MEDIA_COOKIE_PATH = "/api/v1"
+
+
+@router.post("/media-session", status_code=status.HTTP_204_NO_CONTENT)
+def media_session(
+    request: Request,
+    principal: Principal = Depends(require_authenticated),
+    session: Session = Depends(get_db),
+) -> Response:
+    """Mint the media-only cookie so ``<video src>`` can stream with Range requests.
+
+    The cookie carries the caller's own session token, so it dies with that
+    session (logout, revocation, expiry) and needs no extra table.  Idempotent.
+    """
+    token = bearer_token(request)
+    record = session.scalar(
+        select(UserSession).where(UserSession.token_hash == hash_token(token or ""))
+    )
+    assert record is not None  # require_authenticated validated this very token
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
+    response.set_cookie(
+        MEDIA_COOKIE,
+        token or "",
+        max_age=max(0, int((record.expires_at - utcnow()).total_seconds())),
+        path=_MEDIA_COOKIE_PATH,
+        httponly=True,
+        samesite="strict",
+        # An HTTP LAN demo cannot set Secure (browsers would drop the cookie).
+        secure=request.url.scheme == "https",
+    )
+    return response
+
+
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 def logout(
     request: Request,
     principal: Principal = Depends(require_authenticated),
     session: Session = Depends(get_db),
 ) -> Response:
-    scheme, _, token = request.headers.get("authorization", "").partition(" ")
-    if scheme.lower() == "bearer" and token:
+    token = bearer_token(request)
+    if token:
         record = session.scalar(
             select(UserSession).where(UserSession.token_hash == hash_token(token))
         )
-        if record is not None and principal.user is not None and record.user_id == principal.user.id:
+        if (
+            record is not None
+            and principal.user is not None
+            and record.user_id == principal.user.id
+        ):
             record.revoked_at = utcnow()
             session.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    response = Response(status_code=status.HTTP_204_NO_CONTENT)
+    response.delete_cookie(MEDIA_COOKIE, path=_MEDIA_COOKIE_PATH)
+    return response
 
 
 @router.post(
@@ -379,6 +427,86 @@ def list_users(
 
 PASSWORD_RESET_TOKEN_LIFETIME = timedelta(minutes=30)
 PASSWORD_RESET_RESPONSE = {"detail": "if this email is registered, a password reset link has been created"}
+
+
+def _mint_password_reset_link(
+    session: Session, request: Request, user: User
+) -> PasswordResetLinkOut:
+    """Create a fresh single-use reset token and invalidate older open links."""
+    if not user.is_active:
+        raise ApiError(409, "ACCOUNT_DISABLED", "this account is disabled")
+    settings = request.app.state.settings
+    now = utcnow()
+    # Only the newest link stays valid; old links are single-use and time-limited.
+    session.execute(
+        update(PasswordResetToken)
+        .where(
+            PasswordResetToken.user_id == user.id,
+            PasswordResetToken.used_at.is_(None),
+        )
+        .values(used_at=now)
+    )
+    token = secrets.token_urlsafe(32)
+    record = PasswordResetToken(
+        user_id=user.id,
+        token_hash=hash_token(token),
+        expires_at=now + PASSWORD_RESET_TOKEN_LIFETIME,
+        created_at=now,
+    )
+    session.add(record)
+    session.commit()
+    session.refresh(record)
+    if settings.auth_dev_log_reset_tokens:
+        # Explicit opt-in for throwaway local installs; never log a production link.
+        logger.warning("DEV password reset token for %s: %s", user.email, token)
+    return PasswordResetLinkOut(
+        id=record.id,
+        user_id=user.id,
+        email=user.email,
+        expires_at=record.expires_at,
+        token=token,
+    )
+
+
+@router.post(
+    "/password-reset/links",
+    response_model=PasswordResetLinkOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_password_reset_link(
+    payload: PasswordResetLinkCreate,
+    request: Request,
+    principal: Principal = Depends(require_roles(UserRole.administrator)),
+    session: Session = Depends(get_db),
+) -> PasswordResetLinkOut:
+    """Administrator-generated single-use reset link (same delivery pattern as invitations)."""
+    if payload.user_id is not None:
+        user = session.get(User, payload.user_id)
+    else:
+        assert payload.email is not None
+        email = normalise_email(payload.email)
+        user = session.scalar(select(User).where(User.email == email))
+    if user is None:
+        raise ApiError(404, "USER_NOT_FOUND", "the user does not exist")
+    return _mint_password_reset_link(session, request, user)
+
+
+@router.post(
+    "/users/{user_id}/password-reset-link",
+    response_model=PasswordResetLinkOut,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_password_reset_link_for_user(
+    user_id: int,
+    request: Request,
+    principal: Principal = Depends(require_roles(UserRole.administrator)),
+    session: Session = Depends(get_db),
+) -> PasswordResetLinkOut:
+    """Convenience path form for the Users page (Administrators only)."""
+    user = session.get(User, user_id)
+    if user is None:
+        raise ApiError(404, "USER_NOT_FOUND", "the user does not exist")
+    return _mint_password_reset_link(session, request, user)
 
 
 @public_router.post("/password-reset/request", status_code=status.HTTP_202_ACCEPTED)

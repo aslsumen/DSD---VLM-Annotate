@@ -37,6 +37,12 @@ const ICONS = {
       <path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
     </>
   ),
+  chart: (
+    <>
+      <path d="M3 3v18h18" />
+      <path d="M7 16v-4M12 16V8M17 16v-7" />
+    </>
+  ),
   plus: <path d="M5 12h14M12 5v14" />,
   search: (
     <>
@@ -237,6 +243,8 @@ export function SearchChip({ status, progress }: { status: SearchStatus; progres
         ? "check"
         : status === "failed" || status === "partial"
           ? "alert"
+          : status === "canceled"
+            ? "cross"
           : "clock";
   return (
     <span className={`chip chip--${status}`}>

@@ -102,7 +102,7 @@ Status column: **I** implemented in the current repository · **P** partial · *
 | REV-2 | Adjust start/end timestamps | Must | CM | **I** (corrected boundaries) |
 | REV-3 | Accept or reject each candidate. The decision is **reversible**: it can be changed, or cleared to return the candidate to unreviewed (a cleared candidate is not a rejection) | Must | CP/CM/CM3 | **I** (as true/false positive; vocabulary alignment pending) |
 | REV-4 | Show reviewed/remaining counts | Should | T | **I** |
-| REV-5 | **Candidate-level ownership.** Different users may review different candidates of the same video. A saved decision belongs to the user who saved it; only that user, an Administrator, or a Dataset Administrator of that dataset may change or clear it. An override makes the overriding user the owner. Decisions with no recorded owner can be changed only by an Administrator or that Dataset Administrator. Concurrent edits must not silently overwrite each other | Must | CM3/T | **I** (backend enforces candidate ownership and overrides; the review UI sends `If-Match`/`If-None-Match` and recovers `412` stale writes) |
+| REV-5 | **Independent per-reviewer annotations.** Every reviewer (including Administrators and Dataset Administrators) has a separate decision per candidate and sees/edits/clears only their own; another reviewer's verdict is never projected to them and never blocks them. Concurrent same-reviewer edits must not silently overwrite each other (ETag/If-Match scoped to candidate+reviewer and monotonic across clear/recreate); exports take the latest reviewed decision per candidate. | Must | CM3/T | **I** (Phase 3 2026-12-18: composite unique, annotation clocks, caller-scoped projection; tests updated) |
 
 ### 3.5 Export and video metadata (EXP)
 
@@ -140,9 +140,9 @@ Status column: **I** implemented in the current repository · **P** partial · *
 | NFR-3 | Search results within 24 h | Timed batch on the reference dataset | Must | **N** (no real detector) |
 | NFR-4 | Accept HD 720p/1080p | Upload/process 1080p MP4 | Must | **P** (accepted; not enforced/tested) |
 | NFR-5 | Detection quality measured by KPIs defined before testing | KPI report on a labelled set | Must | **P** (report on public held-out long videos, 2026-12-04: coverage vs 0.85 is 0.903 cooking (meets) and 0.895 driving (met on the number, but chance 0.67, lift +22, review load 59%); IoU ≥ 0.3 recall 0.863 / 0.475 is a boundary diagnostic; product footage not yet measured; `video_grounding/docs/EVALUATION.md`) |
-| NFR-6 | Model replaceable without changing the workflow | Same search with two models | Should | **P** (adapter interface; `mock` and `videojev` adapters, Qwen2.5-VL stub; same search with two real models not tried) |
+| NFR-6 | Model replaceable without changing the workflow | Same search with two models | Should | **P** (adapter interface; `mock`, `gemini` and `videojev` adapters, unimplemented Qwen2.5-VL stub removed; same search with two real models not tried) |
 | NFR-7 | Candidates from all videos of a dataset in one filterable list | Review ≥ 20 videos from one list | Could | **I** (one list across every video of a dataset, filterable by review state and verdict, paged with `limit`/`offset` since 2026-12-08; responses carry no total count yet) |
-| NFR-8 | Videos/annotations only on customer-approved infrastructure; external AI only with approval | Deployment review | Must | **P** (local storage; signed media links missing — R-18) |
+| NFR-8 | Videos/annotations only on customer-approved infrastructure; external AI only with approval | Deployment review | Must | **P** (local storage; media only through authenticated routes or the media-only session cookie; legacy `VLM_API_TOKEN` playback open — R-18) |
 | NFR-9 | Failed search shows an error and can be restarted | Simulated model failure | Should | **I** |
 | NFR-10 | Installable by an outsider from the docs | Clean-machine install | Must | **P** (manual exists; no Docker) |
 | NFR-11 | Passwords hashed; invitation links single-use, expire in **48 h** | Reuse/expire test | Must | **N** |

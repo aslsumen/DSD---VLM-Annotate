@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import __version__, db
 from .api import (
+    admin,
     auth,
     candidates,
     datasets,
@@ -122,6 +123,7 @@ def create_app(
     app.include_router(auth.public_router, prefix="/api/v1")
 
     protected = APIRouter(dependencies=[Depends(require_token)])
+    protected.include_router(admin.router)
     protected.include_router(auth.router)
     protected.include_router(datasets.router)
     protected.include_router(projects.router)

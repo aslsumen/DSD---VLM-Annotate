@@ -89,6 +89,10 @@
                     "type": "number",
                     "exclusiveMinimum": 0
                   },
+                  "frame_count": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
                   "checksum_sha256": {
                     "type": "string",
                     "pattern": "^[0-9a-f]{64}$"
@@ -118,6 +122,29 @@
               },
               "type": {
                 "type": "string"
+              },
+              "frame_intervals": {
+                "description": "Closed frame-number interval(s) of the action; present only for frame-accurate videos.",
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "frame_start",
+                    "frame_end"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "frame_start": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "frame_end": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                }
               },
               "action_data": {
                 "type": "object",

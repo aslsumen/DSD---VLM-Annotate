@@ -27,7 +27,16 @@ from app.worker import JobWorker  # noqa: E402
 
 
 class FakeProbe:
-    def __init__(self, duration: float = 600.0, width: int = 1920, height: int = 1080) -> None:
+    def __init__(
+        self,
+        duration: float = 600.0,
+        width: int = 1920,
+        height: int = 1080,
+        fps: float = 30.0,
+        frame_count: int | None = None,
+    ) -> None:
+        self.fps = fps
+        self.frame_count = frame_count
         self.duration = duration
         self.width = width
         self.height = height
@@ -40,8 +49,9 @@ class FakeProbe:
             duration_seconds=self.duration,
             width=self.width,
             height=self.height,
-            fps=30.0,
+            fps=self.fps,
             codec="h264",
+            frame_count=self.frame_count,
         )
 
 
@@ -49,11 +59,22 @@ class FakeExtractor:
     def __init__(self) -> None:
         self.calls: list[tuple[float, float]] = []
         self.frame_calls: list[float] = []
+        self.frames_calls: list[tuple[int, int, float]] = []
         self.fail = False
         self.fail_frame = False
+        self.fail_on: set[tuple[float, float]] = set()
 
     def extract(self, source: Path, destination: Path, start: float, end: float) -> None:
         self.calls.append((start, end))
+        if self.fail or (start, end) in self.fail_on:
+            raise MediaError("CLIP_EXTRACTION_FAILED", "synthetic extractor failure")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"fake-clip" * 16)
+
+    def extract_frames(
+        self, source: Path, destination: Path, first: int, last: int, fps: float
+    ) -> None:
+        self.frames_calls.append((first, last, fps))
         if self.fail:
             raise MediaError("CLIP_EXTRACTION_FAILED", "synthetic extractor failure")
         destination.parent.mkdir(parents=True, exist_ok=True)

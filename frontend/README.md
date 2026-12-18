@@ -134,8 +134,18 @@ Legacy project links and pre-cutover dataset/search bookmarks open the dataset l
   player. The bounds editor identifies the original model interval and the annotation to save.
   An invalid interval shows an immediate error and disables both verdicts and their shortcuts.
 - A full-video strip shows every candidate of that video; a zoomed track with
-  draggable start/end handles, ±0.5 s steppers and numeric fields adjusts the
+  draggable start/end handles, steppers and numeric fields adjusts the
   bounds (REV-2). The model times stay stored (NFR-5).
+- **Frame mode.** A video with an exact frame index (constant-frame-rate MP4/MOV/M4V, see
+  `docs/ARCHITECTURE.md` §Frame-accurate review) shows `Frame n / total` under the player and
+  everything works in frames: the Start and End fields are frame numbers (End is the last
+  included frame), the steppers, handle arrows and drag move by one frame (Shift: ten, no 0.5 s
+  step), the length reads `122 frames · 4.07 s`, and **Set start / Set end** copy the frame on
+  screen. Frames are numbered from 0. An untouched candidate is not marked adjusted and sends no
+  corrected bounds; the Proposal preview has no frame numbers, so a frame key or Set start/end
+  first switches to the full video at the same moment. A **Frames | Seconds** control (frame-accurate videos only, remembered in `localStorage`) switches the editor to the old seconds fields and ±0.5 s steppers; the server still snaps the saved interval to frames, so the values shown after saving are the snapped ones, and the frame keys work only in Frames. Other videos (WebM/MKV, variable frame
+  rate, a late first frame, or uploaded before the index existed until `python -m
+  app.reprobe_frames` runs) keep the seconds UI with ±0.5 s steppers.
 - **Accept / Reject** are equal-size buttons. Reviewers can change or clear their decisions. Unsaved edits are labeled until a verdict is saved.
 - A **Mock candidates** banner is shown when the search used the `mock` model.
 
@@ -147,8 +157,13 @@ Legacy project links and pre-cutover dataset/search bookmarks open the dataset l
 | `↓` / `↑` | Next / previous candidate |
 | `Space` | Play / pause |
 | `?` | Shortcuts |
+| `,` / `.` | Previous / next frame (`Shift`: 10 frames; frame mode only) |
+| `←` / `→` | Same, while the video itself has focus (frame mode only) |
+| `[` / `]` | Set start / end (last included frame) to the frame on screen (frame mode only) |
 
-Shortcuts are disabled while typing in a field.
+Shortcuts are disabled while typing in a field. The frame keys are matched by physical key
+position (`event.code`), so they work on layouts where `<` or `[` need Shift or AltGr; the
+`Set start` / `Set end` / frame-step buttons next to the player do the same.
 
 ## Scripts
 
@@ -191,7 +206,7 @@ frontend/src/
 
 - The API has no dataset delete or route to add videos to an existing search (DS-7). Create a new search to process the current set of ready videos. Dataset-scoped export exists (`POST/GET /api/v1/datasets/{id}/exports`) and the export screen uses it.
 - The candidate endpoint pages with `limit` (1…1000, default 200) and `offset`. The client reads pages of 1,000 until one is incomplete, so every candidate is listed. A row seen twice means a candidate was inserted before the offset during the read: the client still reads to the last page, then reads the list again, three times at most, and reports `CANDIDATES_CHANGED` with the rows of every read. The result also carries `changed`: true when the list shifted during every read, or when a 5xx or network failure ended the loading after a shift was seen (the failure is then the error reported). A complete read that sees no shift clears it, since that read stands alone. Both screens then show only the number of candidates loaded ("N candidates loaded" in the search title and Done step), never the search's `candidates_total`. If a new read fails on the server or network side, the rows read before it stay listed with **Retry**. A deletion during the read is not detected (the listing has no total). If a later page fails on the server or network side, the rows already read stay available with **Retry**. Dataset cards and history use the candidate and reviewed totals returned by the search list. History also uses its blended progress value.
-- Signed-in playback fetches source or clip bytes with the workspace bearer token and plays a temporary object URL. Review caches the two most recent media URLs. Switching away aborts an unfinished fetch. Eviction or leaving the review workspace releases cached URLs. Large protected files must buffer before playback. Signed, range-capable playback URLs would remove this limitation.
+- Signed-in playback sets `<video src>` to the same-origin `/stream` or `/clip` URL after `POST /auth/media-session` stores the `vlm_media` HttpOnly cookie, so the browser streams with Range requests and seeks. If the element errors, one Bearer `Range: bytes=0-0` probe distinguishes a server error (shown), an expired cookie (re-minted once, position kept) and an unplayable format.
 - The backend accepts edits to saved annotations and does not lock a video to a reviewer across searches. The UI locks saved decisions and recognizes another reviewer in the loaded candidates. Concurrent decisions require server enforcement.
 - Thumbnails come from `GET /api/v1/candidates/{id}/thumbnail` (one JPEG, extracted per request by the server), at most four at a time and only for rows near the screen.
 - Members can be added and removed; pending invitations cannot be listed. Session refresh and password reset are pending on this base.

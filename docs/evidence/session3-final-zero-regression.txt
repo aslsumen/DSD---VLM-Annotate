@@ -1,0 +1,52 @@
+﻿Session-3 final zero-regression record (2026-12-18, Europe/Madrid)
+Repo: VLM Annotate / DSD, release branch feat/post-beta-rc1 -> merged into main.
+
+[1] Backend (Windows root .venv, Python 3.14.4, torch absent)
+  command: cd backend; ..\.venv\Scripts\python.exe -m ruff check app tests; ..\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider
+  ruff: All checks passed! (RC 0)
+  pytest: 501 passed, 9 skipped in 175.45s (0:02:55) (RC 0)
+  skips: 4 opt-in live Gemini tests + 5 symlink host-limit tests
+
+[2] Frontend
+  npm test: 27 test files passed, 323 tests passed (RC 0)
+  npm run build (tsc --noEmit && vite build): built in 1.36s (RC 0)
+
+[3] WSL2 GPU engine tests (no GPU rerun)
+  command: video_grounding/.venv/bin/python -m pytest -q video_grounding/tests
+  result: 97 passed in 44.41s (RC 0); log in docs/evidence/engine-wsl-pytest-20261218.txt
+
+[4] smoke_e2e (real ffmpeg, deterministic mock detector)
+  result: checks 26/26 passed (RC 0)
+  evidence: docs/evidence/smoke-e2e-20261218-225350.json
+
+[5] Browser QA / visual preflight (before video; frontend code unchanged afterwards)
+  integration.cjs --beta RC 0
+  integration.cjs --review-integrity RC 0
+  integration.cjs --review-ux RC 0
+  session2-audit.cjs RC 0 (15/15 checks)
+  evidence: docs/evidence/session3-browser-qa.txt
+  visual preflight: 14/14 checks, 25 screenshots, zero page/console/unexpected HTTP errors, zero horizontal overflow, zero broken images
+  evidence: docs/evidence/session3-preflight-visual-qa.json; ignored eval_results/preflight_visual_qa/
+
+[6] Database / Alembic
+  backup: data/backups/vlm_annotate.pre-rc1-20261218.db
+  alembic upgrade head: f2a7b3c9d1e4 -> a1c5e9b7d3f4 -> b9e4d2c6a7f1 -> a3d5c7e9b1f2
+  alembic current: a3d5c7e9b1f2 (head)
+  alembic heads: a3d5c7e9b1f2 (head) (single head)
+  alembic check: No new upgrade operations detected.
+  live DB integrity_check: ok; foreign_key_check violations: 0
+  row counts identical to backup: users 3, datasets 3, dataset_memberships 2, videos 4, searches 5, search_videos 7, processing_jobs 8, candidates 36, annotations 8, dataset_exports 1, user_sessions 8, password_reset_tokens 0
+  evidence: docs/evidence/local-db-upgrade-20261218.txt
+
+[7] Demo video (artifacts gitignored under eval_results/demo_video/)
+  total 258.80s (4:18.8); AI/algorithm/benchmark focus 99.3s = 38.4%
+  subtitled: 1280x720 h264 High yuv420p 30fps 18.69 MB (19,600,621 B)
+  clean:     1280x720 h264 High yuv420p 30fps 17.45 MB (18,293,539 B)
+  whatsapp:  1280x720 h264 High yuv420p 30fps 6.86 MB (7,198,205 B), <= 15 MB
+  SRT: 60 cues, max 2 lines/cue, max 18.9 chars/s; 16 QA frames + 3 format checks inspected
+  independent WSL ffprobe & sha256: docs/evidence/session3-demo-video-ffprobe.txt
+  manifest: docs/evidence/session3-demo-video-manifest.json
+  regenerate: node frontend/qa/record_demo_video.cjs && .venv\Scripts\python.exe scripts\build_demo_video.py
+
+[8] Security / hygiene:
+  0 API keys/tokens/private keys in current tree and main..HEAD history; 0 tracked binaries/db/weights/datasets/video/audio; no history blob >1.5 MB; .env ignored; secret-bearing .env not committed.

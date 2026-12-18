@@ -2,14 +2,17 @@
  * Search status (DET-3, NFR-9; Design Description v1.2, 4.4 and 5.3):
  * queued → running → done, or failed / partial, with one row per video job.
  */
-import { useState } from "react";
+import { Fragment, useState } from "react";
 
+import { JobStages } from "../components/JobStages";
 import { ErrorNotice, Frame, Loading, Notice, PageHeader, ProgressBar, SearchChip } from "../components/ui";
 import { api, toApiError, type ApiError } from "../lib/api";
-import { formatDateTime, percent } from "../lib/format";
+import { formatDateTime, formatDuration, percent } from "../lib/format";
 import { useApiData, useStatusPolling } from "../lib/hooks";
+import { MOCK_ADAPTER_LABEL } from "../lib/mockLabel";
 import { loadSearch } from "../lib/operations";
-import { countReview, hiddenCandidates, candidateCount, isActive, partialLoadMessage, summarizeSearch } from "../lib/search";
+import { stageHeadline } from "../lib/stages";
+import { countReview, hiddenCandidates, candidateCount, isActive, partialLoadMessage, retryActionLabel, summarizeSearch } from "../lib/search";
 import { useSession } from "../lib/session";
 import type { Job } from "../types";
 
@@ -26,6 +29,14 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
   const data = useApiData((signal) => loadSearch(datasetId, searchId, signal), [datasetId, searchId]);
   const [actionError, setActionError] = useState<ApiError | null>(null);
   const [changing, setChanging] = useState(false);
+  // Which video rows show their stage list; kept by search-video id so polling does not collapse them.
+  const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
+  const toggleStages = (id: number) =>
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
   const active = data.data ? isActive(data.data.search.status) : false;
   const reload = data.reload;
   useStatusPolling(data, active, 2500);
@@ -91,7 +102,8 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
   const finished = status === "done" || status === "partial";
   const terminal = !active;
   const retryable = search.videos.some(row => row.status === "failed" &&
-    (row.job_id === null || jobsById.get(row.job_id)?.status === "failed"));
+    (row.job_id === null || ["failed", "canceled"].includes(jobsById.get(row.job_id)?.status ?? "")));
+  const retryLabel = retryActionLabel(canceled, failed);
 
   const steps = [
     { label: "Queued", sub: `${search.total_videos} ${search.total_videos === 1 ? "video" : "videos"}`, state: "done" },
@@ -119,7 +131,7 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
           session.canManage && (active || retryable) ? (
             <div className="row">
               {active && <button className="btn btn-secondary" disabled={changing} onClick={() => void changeSearch("cancel")}>Cancel search</button>}
-              {retryable && <button className="btn btn-secondary" disabled={changing} onClick={() => void changeSearch("retry")}>Retry failed videos</button>}
+              {retryable && <button className="btn btn-secondary" disabled={changing} onClick={() => void changeSearch("retry")}>{retryLabel}</button>}
             </div>
           ) : null
         }
@@ -171,14 +183,14 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
             </div>
             <ProgressBar value={summary.progress} label="Search progress" thick />
             <div className="muted small tabular">
-              {search.done_videos} of {search.total_videos} videos processed
+              {search.done_videos} of {search.total_videos} videos processed · {formatDuration(search.elapsed_seconds ?? 0)} elapsed
             </div>
             <p className="muted small">
               You can leave this page. Processing continues in the background.
             </p>
           </>
         ) : null}
-        {finished && counts.all > 0 ? (
+        {counts.all > 0 ? (
           <>
             <h3>
               {candidateCount(total, changed)} {changed ? "from" : "in"} {videoCount}{" "}
@@ -187,6 +199,12 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
             <p className="muted">
               {counts.unreviewed} unreviewed · {counts.accepted} accepted · {counts.rejected} rejected
             </p>
+            {active ? (
+              <Notice tone="info" title="Partial results ready while the search runs">
+                Candidates from completed videos are already reviewable. Remaining videos keep
+                processing and the list refreshes automatically; accept or reject what is ready now.
+              </Notice>
+            ) : null}
             {status === "partial" ? (
               <Notice tone="warning" title="Partial results">
                 {outcomeText && `${outcomeText}. `}Results from completed videos are ready.
@@ -194,7 +212,7 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
             ) : null}
             <div className="row">
               <a className="btn btn-primary btn-lg" href={`#/workspace/datasets/${datasetId}/searches/${searchId}/review`}>
-                Review candidates
+                {active ? "Review ready candidates" : "Review candidates"}
               </a>
             </div>
           </>
@@ -226,8 +244,9 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
       </Frame>
 
       {summary.adapters.includes("mock") ? (
-        <Notice tone="warning" title="Mock model">
-          These candidates come from the mock model: no video pixels were analysed.
+        <Notice tone="warning" title={MOCK_ADAPTER_LABEL}>
+          No video pixels were analysed. These candidates and their timestamps are placeholders for UI and
+          workflow testing only, not real AI detections.
         </Notice>
       ) : null}
 
@@ -247,20 +266,44 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
             <tbody>
               {rows.map(({ row, job, outcome }) => {
                 const label = outcome === "done" ? "Done" : outcome === "incomplete" ? "Did not complete" : JOB_LABEL[outcome];
+                const open = expanded.has(row.id);
+                const detailId = `stages-${row.id}`;
+                const headline = job ? stageHeadline(job) : null;
                 return (
-                  <tr key={row.id}>
-                    <td className="truncate">{videoName.get(row.video_id) ?? `Video ${row.video_id}`}</td>
-                    <td>
-                      <span className={`chip chip--job-${outcome}`} title={job ? job.error_message ?? undefined : row.error_message ?? undefined}>{label}</span>
-                      {job?.error_code && <div className="muted small">{job.error_code}</div>}
-                    </td>
-                    <td className="tabular">
-                      {job ? percent(job.status === "succeeded" ? 1 : job.progress) : "—"}
-                      {job && job.attempts > 1 && <span className="muted small"> · attempt {job.attempts}</span>}
-                    </td>
-                    <td className="small">{job?.adapter_name ?? "—"}</td>
-                    <td className="muted small">{job ? formatDateTime(job.finished_at ?? job.started_at ?? job.created_at) : "—"}</td>
-                  </tr>
+                  <Fragment key={row.id}>
+                    <tr>
+                      <td className="truncate">{videoName.get(row.video_id) ?? `Video ${row.video_id}`}</td>
+                      <td>
+                        <span className={`chip chip--job-${outcome}`} title={job ? job.error_message ?? undefined : row.error_message ?? undefined}>{label}</span>
+                        {job?.error_code && <div className="muted small">{job.error_code}</div>}
+                      </td>
+                      <td className="tabular">
+                        {job ? percent(job.status === "succeeded" ? 1 : job.progress) : "—"}
+                        {job && job.attempts > 1 && <span className="muted small"> · attempt {job.attempts}</span>}
+                        {headline && <div className="muted small">{headline}</div>}
+                        {job ? (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm stage-toggle"
+                            aria-expanded={open}
+                            aria-controls={detailId}
+                            onClick={() => toggleStages(row.id)}
+                          >
+                            {open ? "Hide stages" : "Stages"}
+                          </button>
+                        ) : null}
+                      </td>
+                      <td className="small">{job?.adapter_name ?? "—"}</td>
+                      <td className="muted small">{job ? formatDateTime(job.finished_at ?? job.started_at ?? job.created_at) : "—"}</td>
+                    </tr>
+                    {job && open ? (
+                      <tr className="stage-detail-row">
+                        <td className="stage-detail-cell" colSpan={5}>
+                          <JobStages job={job} id={detailId} />
+                        </td>
+                      </tr>
+                    ) : null}
+                  </Fragment>
                 );
               })}
             </tbody>

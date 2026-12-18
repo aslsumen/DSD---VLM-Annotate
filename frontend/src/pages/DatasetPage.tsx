@@ -6,6 +6,7 @@ import type { DragEvent } from "react";
 import { useRef, useState } from "react";
 
 import { MembersPanel } from "../components/MembersPanel";
+import { VERIFIER_NOTE_SHORT, VERIFIER_NOTE_TITLE } from "../lib/verifier";
 import {
   Dialog,
   EmptyState,
@@ -23,7 +24,7 @@ import { formatBytes, formatClock, formatDate, formatResolution, percent } from 
 import { useApiData, useStatusPolling } from "../lib/hooks";
 import { navigate } from "../lib/router";
 import { loadHistory } from "../lib/operations";
-import { isActive } from "../lib/search";
+import { historySearchStatus, isActive } from "../lib/search";
 import { useSession } from "../lib/session";
 import type { Video } from "../types";
 
@@ -44,17 +45,20 @@ interface UploadState {
 }
 
 function SearchRow({ search, total, reviewed }: Awaited<ReturnType<typeof loadHistory>>[number]) {
+  const failedOnly = Math.max(0, search.failed_videos - (search.canceled_videos ?? 0));
+  const canceled = search.canceled_videos ?? 0;
   return (
     <div className="search-row">
       <a className="search-row__main" href={`#/workspace/datasets/${search.dataset_id}/searches/${search.id}`}>
         <span className="search-row__title">{search.title || search.prompt}</span>
         <span className="search-row__prompt">“{search.prompt}”</span>
       </a>
-      <div className="search-row__status"><SearchChip status={search.status === "failed" ? "incomplete" : search.status} progress={search.progress} /></div>
+      <div className="search-row__status"><SearchChip status={historySearchStatus(search)} progress={search.progress} /></div>
       <div className="search-row__meta tabular">
         {total > 0 && <span>{reviewed} / {total} reviewed</span>}
         {search.done_videos} of {search.total_videos} videos processed
-        {search.failed_videos > 0 && <span>{search.failed_videos} did not complete</span>}
+        {failedOnly > 0 && <span>{failedOnly} did not complete</span>}
+        {canceled > 0 && <span>{canceled} canceled</span>}
       </div>
     </div>
   );
@@ -188,6 +192,15 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
 
       {data.error ? <ErrorNotice error={data.error} onRetry={data.reload} title="Refresh failed" /> : null}
       {actionError ? <ErrorNotice error={actionError} title="The action failed" /> : null}
+      {session.role === "administrator" ? (
+        <div className="verifier-note verifier-note--inline" role="note" aria-label="Verifier architectural placeholder">
+          <Icon name="info" size={15} />
+          <div>
+            <strong>{VERIFIER_NOTE_TITLE}</strong>
+            <p>{VERIFIER_NOTE_SHORT}</p>
+          </div>
+        </div>
+      ) : null}
 
       <div className="two-col">
         <section className="stack" aria-labelledby="videos-heading">

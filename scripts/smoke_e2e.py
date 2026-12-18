@@ -189,10 +189,15 @@ def main() -> int:
         item = manifest["items"][0]
         check("archive has manifest, labels and clip", {"manifest.json", "labels.csv"} <= set(names),
               names)
+        # The synthetic video is frame-accurate, so the API snaps corrections to frame edges.
+        from app.frames import snap_to_frames  # noqa: E402
+
+        expected = snap_to_frames(corrected_start, corrected_end, 25.0, 25 * 120)
         check("archive carries the corrected boundaries",
-              item["final"]["start_seconds"] == corrected_start
-              and item["final"]["end_seconds"] == corrected_end,
-              item["final"])
+              expected is not None
+              and (item["final"]["start_seconds"], item["final"]["end_seconds"]) == expected
+              and item["final"]["start_frame"] is not None,
+              {"final": item["final"], "sent": [corrected_start, corrected_end]})
         check("archive preserves the model proposal separately",
               item["proposal"]["start_seconds"] == first["start_seconds"])
         check("provenance labels the mock adapter", item["provenance"]["mock"] is True)

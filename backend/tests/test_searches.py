@@ -1622,7 +1622,7 @@ def test_idempotency_key_reuse_with_different_adapter_conflicts(client) -> None:
     conflict = _create_search(
         client,
         dataset["id"],
-        {"prompt": "a train", "adapter_name": "qwen2.5-vl"},
+        {"prompt": "a train", "adapter_name": "gemini"},
         expected=409,
     )
     assert conflict["details"]["mismatched_fields"] == ["adapter_name"]
@@ -2108,15 +2108,23 @@ def test_preflight_failure_does_not_resurrect_a_canceled_job(client) -> None:
 
 
 
-def test_canceled_search_retry_creates_no_work(client):
+def test_canceled_search_retry_requeues_a_replacement_job(client):
+    """Phase 4: a canceled search is restartable; finished videos are left alone."""
     dataset = _create_dev_dataset(client, "Canceled Search")
     _upload_dataset_video(client, dataset["id"], "cancel.mp4")
     search = _launch_search(client, dataset["id"])
     url = f"/api/v1/datasets/{dataset['id']}/searches/{search['id']}"
+    old_job = next(iter(_job_by_video(search["id"]).values()))
     assert client.post(url + "/cancel").status_code == 200
     response = client.post(url + "/retry")
-    assert response.status_code == 409
-    assert response.json()["code"] == "SEARCH_NOT_RETRYABLE"
+    assert response.status_code == 202, response.text
+    body = response.json()
+    assert body["status"] == "queued"
+    assert body["queued_videos"] == 1 and body["failed_videos"] == 0
+    new_job = next(iter(_job_by_video(search["id"]).values()))
+    assert new_job != old_job
+    assert _job_row(old_job).status == JobStatus.canceled
+    assert _job_row(new_job).status == JobStatus.queued
 
 
 # --------------------------------------------------------------------------- #

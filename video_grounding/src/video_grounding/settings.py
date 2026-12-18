@@ -14,6 +14,45 @@ class _Section(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+AlgorithmMode = Literal["baseline", "improved"]
+
+# Evidence-backed presets from docs/EVALUATION.md §3.1 (Charades-STA paired ablations,
+# 56 videos / 174 queries and 300 videos / 822 queries):
+#   * dense sampling + lower retention threshold improved recall from 59.8% to 67.2%
+#     (zero-candidate queries 21.3% -> 10.9%), at the cost of complete-clip rate
+#     84.6% -> 76.9% and +44% coarse+refine compute; adopted as the recall-first
+#     trade-off.
+#   * min_event_score 0.9 -> 0.5 improved recall 69.0% -> 77.1% and zero-candidate
+#     queries 12.3% -> 1.1% on a full 822-query rerun.
+# The baseline preset restores the pre-ablation sampling/threshold triplet.
+# Rejected ablations are deliberately not enabled: 4 fps refine, single-threshold
+# fusion, peak-relative trimming, and destructive Gemini post-verification.
+ALGORITHM_PRESETS: dict[str, dict[str, dict[str, float | int]]] = {
+    "baseline": {
+        "coarse": {"fps": 0.5, "max_frames": 16},
+        "refine": {"fps": 1.0, "max_frames": 32},
+        "fusion": {"min_event_score": 0.9},
+    },
+    "improved": {
+        "coarse": {"fps": 1.0, "max_frames": 32},
+        "refine": {"fps": 2.0, "max_frames": 64},
+        "fusion": {"min_event_score": 0.5},
+    },
+}
+
+
+def apply_algorithm_mode(settings: "Settings", mode: AlgorithmMode) -> "Settings":
+    """Return a copy with the documented baseline/improved sampling and score preset."""
+    if mode not in ALGORITHM_PRESETS:
+        raise ValueError(f"unknown algorithm mode {mode!r}; expected one of {sorted(ALGORITHM_PRESETS)}")
+    preset = ALGORITHM_PRESETS[mode]
+    out = settings.model_copy(deep=True)
+    out.coarse = out.coarse.model_copy(update=preset["coarse"])
+    out.refine = out.refine.model_copy(update=preset["refine"])
+    out.fusion = out.fusion.model_copy(update=preset["fusion"])
+    return out
+
+
 class Runtime(_Section):
     profile: Literal["dev_low_vram", "reference_gpu", "replay"] = "reference_gpu"
     backend: Literal["videojev", "replay", "synthetic"] = "videojev"
@@ -99,8 +138,11 @@ class Settings(_Section):
     feature_cache: FeatureCacheCfg = FeatureCacheCfg()
 
 
-def load_settings(path: str | Path) -> Settings:
-    return Settings.model_validate(yaml.safe_load(Path(path).read_text()) or {})
+def load_settings(
+    path: str | Path, *, algorithm_mode: AlgorithmMode | None = None
+) -> Settings:
+    loaded = Settings.model_validate(yaml.safe_load(Path(path).read_text()) or {})
+    return apply_algorithm_mode(loaded, algorithm_mode) if algorithm_mode else loaded
 
 
 def dump_settings(s: Settings) -> str:

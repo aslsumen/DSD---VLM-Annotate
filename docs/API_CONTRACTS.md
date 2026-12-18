@@ -21,7 +21,7 @@ addition to** the legacy project/action one, so §9 is a superset rather than "a
 - **Authorization:** every route checks the global role and dataset scope. Annotators can only read assigned
   datasets and review their candidates; Dataset Administrators additionally manage their own datasets, upload,
   define prompts, launch searches, invite users within their scope and export; Administrators can do everything.
-- **Media:** never public. The API issues short-lived signed URLs for playback/download.
+- **Media:** never public. Implemented for session auth: `POST /auth/media-session` (Bearer) sets the HttpOnly `vlm_media` cookie, accepted only by `GET /videos/{id}/stream` and `GET /candidates/{id}/clip` (Range supported); logout clears it. Export archives and thumbnails are fetched with the Bearer header. Short-lived signed URLs remain a design option for CDN/object-storage delivery.
 
 ## 2. Authentication and accounts
 
@@ -29,8 +29,9 @@ addition to** the legacy project/action one, so §9 is a superset rather than "a
 |---|---|---|---|---|
 | POST | `/api/auth/login` | `{email, password}` | 200 + session/token | Neutral error for unknown email or wrong password; 5 failures/15 min → 15 min block (NFR-14) |
 | POST | `/api/auth/logout` | — | 204 | Revokes the server-side session (NFR-12) |
-| POST | `/api/auth/refresh` | — (bearer session token) | 200 | Rotates the session; 24 h grace after expiry for Beta (decision 2026-12-10; 2 h inactivity rule pending customer, Dec 18). Errors: 401 `INVALID_SESSION`, `SESSION_EXPIRED` |
+| POST | `/api/auth/refresh` | — (bearer session token) | 200 | Rotates the session; 24 h grace after expiry for Beta. Refuses an idle session with 401 `SESSION_INACTIVITY_EXPIRED`. Errors: 401 `INVALID_SESSION`, `SESSION_EXPIRED` |
 | POST | `/api/auth/password-reset/request` | `{email}` | 202 `{detail}` | Always 202 (does not reveal account existence) |
+| POST | `/api/auth/password-reset/links` | `{user_id}` or `{email}` (Administrator) | 201 `PasswordResetLinkOut` | Admin-generated single-use link like an invitation; token shown once, 30-minute expiry; burns older open links for that account. Also `POST /api/auth/users/{id}/password-reset-link` |
 | POST | `/api/auth/password-reset/confirm` | `{token, new_password}` | 200 `{detail}` | Single-use token; burns all open links of the user and revokes all sessions. Errors: 400 `INVALID_RESET_TOKEN`, 422 `PASSWORD_TOO_SHORT` / `PASSWORD_TOO_LONG` |
 | GET | `/api/me` | — | 200 `{id, email, full_name, role, organization, datasets[]}` | Used by route guards |
 | POST | `/api/users/invitations` | `{email, full_name, role, organization?, dataset_ids?}` | 201 `{id, expires_at}` | Admin, or Dataset Admin for datasets they manage (CE-2) |
@@ -54,8 +55,8 @@ addition to** the legacy project/action one, so §9 is a superset rather than "a
 | DELETE | `/api/datasets/{id}` | — | 204 (cascade videos/searches/candidates/memberships) |
 | POST | `/api/datasets/{id}/videos` | multipart `file` (MP4, 720p/1080p, ≤5 min MVP / ≤30 min Should) | 201 `Video(status=ready)` after probe |
 | GET | `/api/datasets/{id}/videos` | `?page=` | 200 paginated |
-| GET | `/api/videos/{id}/playback-url` | — | 200 `{url, expires_at}` signed, short-lived |
-| GET | `/api/videos/{id}/stream` | `Range` | 200/206 (only if signed URL mode not used) |
+| GET | `/api/videos/{id}/playback-url` | — | Not implemented (design option: signed, short-lived URL) |
+| GET | `/api/v1/videos/{id}/stream` | `Range` | 200/206; Bearer header or the `vlm_media` cookie |
 
 ## 4. Searches and candidates
 
@@ -125,25 +126,25 @@ Not called by the browser. Worker → engine:
 |---|---|
 | Projects/actions | `POST/GET /api/v1/projects`, `GET/PATCH/DELETE /api/v1/projects/{id}` (delete also removes its videos' `engine/features/video-<id>` and its jobs' `engine/job-<id>` directories), `POST/GET /api/v1/projects/{id}/actions`, `PATCH/DELETE /api/v1/actions/{id}` (delete removes the action with its candidate jobs, candidates, annotations, clips and engine work directories, but not the video's feature cache; a worker still running one of those jobs drops its result at the next lease fence) |
 | Videos | `POST/GET /api/v1/projects/{id}/videos`, `GET/DELETE /api/v1/videos/{id}` (delete also removes `engine/features/video-<id>` and the `engine/job-<id>` directories of its jobs), `GET /api/v1/videos/{id}/stream` |
-| Jobs | `POST /api/v1/videos/{id}/jobs`, `POST /api/v1/projects/{id}/actions/{action_id}/jobs` (batch), `GET /api/v1/jobs` (filters `project_id`, `video_id`, `action_id`, `status`, `limit`), `GET /api/v1/jobs/{id}`, retry (failed jobs), cancel (queued or running jobs; `409 JOB_NOT_CANCELABLE` otherwise), `GET /api/v1/jobs/{id}/candidates` |
-| Review | `GET /api/v1/projects/{id}/candidates`, `GET /api/v1/candidates/{id}`, `PUT/DELETE /api/v1/candidates/{id}/annotation`, `GET /api/v1/candidates/{id}/clip`, `GET /api/v1/candidates/{id}/thumbnail` |
+| Jobs | `POST /api/v1/videos/{id}/jobs`, `POST /api/v1/projects/{id}/actions/{action_id}/jobs` (batch), `GET /api/v1/jobs` (filters `project_id`, `video_id`, `action_id`, `status`, `limit`), `GET /api/v1/jobs/{id}`, retry (failed or canceled jobs; queued/running jobs answer `409 JOB_NOT_RETRYABLE`), cancel (queued or running jobs; `409 JOB_NOT_CANCELABLE` otherwise), `GET /api/v1/jobs/{id}/candidates` |
+| Review | `GET /api/v1/projects/{id}/candidates`, `GET /api/v1/candidates/{id}`, `PUT/DELETE /api/v1/candidates/{id}/annotation`, `GET /api/v1/candidates/{id}/clip`, `GET /api/v1/candidates/{id}/thumbnail`; candidate responses project only the caller's own independent annotation (`review_state`, `review_version`, ETag) |
 | Export | `POST/GET /api/v1/projects/{id}/exports`, `POST/GET /api/v1/datasets/{id}/exports`, `GET/DELETE /api/v1/exports/{id}`, `GET /api/v1/exports/{id}/download` |
-| Auth (Sprint 3) | `POST /api/v1/auth/bootstrap` (`X-Bootstrap-Token`, first admin only), `POST /api/v1/auth/login`, `POST /api/v1/auth/accept-invitation`, `GET /api/v1/auth/me`, `POST /api/v1/auth/logout`, `POST /api/v1/auth/invitations`, `GET /api/v1/auth/users` |
+| Auth (Sprint 3) | `POST /api/v1/auth/bootstrap` (`X-Bootstrap-Token`, first admin only), `POST /api/v1/auth/login`, `POST /api/v1/auth/accept-invitation`, `GET /api/v1/auth/me`, `POST /api/v1/auth/logout`, `POST /api/v1/auth/refresh`, `POST /api/v1/auth/invitations`, `GET /api/v1/auth/users`, `POST /api/v1/auth/password-reset/request`, `POST /api/v1/auth/password-reset/confirm`, `POST /api/v1/auth/password-reset/links` (Administrator), `POST /api/v1/auth/users/{id}/password-reset-link` (Administrator) |
 | Datasets (Sprint 3) | `POST/GET /api/v1/datasets`, `GET /api/v1/datasets/{id}`, `GET/POST /api/v1/datasets/{id}/members`, `DELETE /api/v1/datasets/{id}/members/{user_id}`, `POST/GET /api/v1/datasets/{id}/videos`, `POST/GET /api/v1/datasets/{id}/exports` |
-| Prompt refinement (optional) | `POST /api/v1/prompts/refine` with `{prompt, instructions?}` → `{refined_prompt, improvements[], suggestions[], model}`; uses `GEMINI_API_KEY` and returns `503 GEMINI_NOT_CONFIGURED` when absent |
-| Searches (Sprint 3) | `POST /api/v1/datasets/{id}/searches` (202, fan-out, optional `Idempotency-Key`), `GET /api/v1/datasets/{id}/searches` (list, filters `status`, `limit`, `offset`), `GET /api/v1/searches/{id}` (aggregated status + per-video results), `POST /api/v1/datasets/{id}/searches/{search_id}/cancel` (200, idempotent once settled), `POST /api/v1/datasets/{id}/searches/{search_id}/retry` (202, re-queues only the failed videos; `409 SEARCH_NOT_RETRYABLE` when none), `GET /api/v1/searches/{id}/candidates` (filters `review_state`, `verdict`; `limit` 1…1000, `offset`) |
+| Prompt refinement (optional) | `POST /api/v1/prompts/refine` with `{prompt, instructions?}` → `{refined_prompt, improvements[], suggestions[], model}`; `instructions` is optional extra guidance — when absent/blank the backend applies its built-in VLM rewrite instruction. Uses `GEMINI_API_KEY`; primary `VLM_GEMINI_MODEL` (`gemini-3.5-flash-lite`), with `VLM_GEMINI_FALLBACK_MODELS` tried only on transient provider/model-load errors. Returns `503 GEMINI_NOT_CONFIGURED` when absent; `504 GEMINI_TIMEOUT` and `502 GEMINI_REQUEST_FAILED` carry structured codes |
+| Searches (Sprint 3) | `POST /api/v1/datasets/{id}/searches` (202, fan-out, optional `Idempotency-Key`), `GET /api/v1/datasets/{id}/searches` (list, filters `status`, `limit`, `offset`), `GET /api/v1/searches/{id}` (aggregated status + per-video results), `POST /api/v1/datasets/{id}/searches/{search_id}/cancel` (200, idempotent once settled), `POST /api/v1/datasets/{id}/searches/{search_id}/retry` (202, re-queues only failed or canceled videos; `409 SEARCH_NOT_RETRYABLE` when none), `GET /api/v1/searches/{id}/candidates` (filters `review_state`, `verdict`; `limit` 1…1000, `offset`) |
 | System | `GET /api/v1/health`, `/api/v1/adapters`, `/api/v1/system/media`, `/api/docs` |
 
 **Session authentication (implemented).** The target contract in §2 uses `/api/auth`; the implementation is
 mounted at `/api/v1/auth`. Passwords are PBKDF2-HMAC-SHA256 with a per-user salt; only SHA-256 hashes of session
-and invitation tokens are stored. Sessions expire after `VLM_AUTH_SESSION_HOURS`; invitations are single-use and
+and invitation tokens are stored. Sessions expire after `VLM_AUTH_SESSION_HOURS`; an authenticated request slides `user_sessions.last_activity_at` (throttled), and a session idle beyond `VLM_SESSION_INACTIVITY_TIMEOUT_SECONDS` (default 7200 s = 2 h) is revoked and answers 401 `SESSION_INACTIVITY_EXPIRED`; invitations are single-use and
 expire after `VLM_AUTH_INVITATION_HOURS`; `VLM_AUTH_MAX_FAILED_LOGINS` failures lock the account for
 `VLM_AUTH_LOCKOUT_MINUTES`. Enforcement is behind `VLM_AUTH_REQUIRED` (default `false`, so the current demo
 remains open): when enabled, the **auth, dataset and search** routes reject anonymous calls with
 `401 UNAUTHENTICATED`.
 The existing project/video/job routes still accept `VLM_API_TOKEN` for anonymous legacy work, but since 2026-11-25
 they also resolve a session principal and enforce the dataset boundary (see "Dataset authorization on the shared
-routes" below); fully migrating them to sessions and signed media URLs is the remaining step (R-18). Session refresh (rotation, 24 h Beta grace) and password reset
+routes" below); media playback uses the session cookie described under "Media" above; the legacy `VLM_API_TOKEN` mode still cannot play media (R-18). Session refresh (rotation, 24 h Beta grace) and password reset
 (single-use tokens; dev-only: logged when VLM_AUTH_DEV_LOG_RESET_TOKENS is enabled until a delivery channel exists, tracked in #99) are implemented under `/api/v1` since 2026-12-11. Paging is `limit`/`offset` on the search list and
 both candidate listings; no other collection is paged. Dataset
 assignment uses `dataset_memberships`. Dataset videos are uploaded through `POST /api/v1/datasets/{id}/videos`;
@@ -210,8 +211,9 @@ live video rows) with a logged warning.
 **Search cancel and restart.** `POST /api/v1/datasets/{id}/searches/{search_id}/cancel` cancels every `queued` or
 `running` video of the search and returns `200` with the settled search; it is idempotent, so a retry after a flaky
 connection returns the already-settled search unchanged instead of failing. `POST .../searches/{search_id}/retry`
-re-queues **only** the videos whose job failed, leaving the finished ones alone, and returns `202`; it answers
-`409 SEARCH_NOT_RETRYABLE` when no video is eligible, including a search whose jobs were all canceled. Both go through `cancel_job` /
+re-queues **only** the videos whose job failed **or was canceled**, leaving finished videos alone, and returns
+`202`; it answers `409 SEARCH_NOT_RETRYABLE` when no video is eligible. An all-canceled search (status
+`failed` from "Job canceled") is therefore restartable through the same endpoint. Both go through `cancel_job` /
 `enqueue_candidate_job` so there is still exactly one writer per state, and both require the `dataset_admin` role on
 a dataset the caller can access.
 
@@ -219,7 +221,7 @@ Restart is idempotent under concurrency. Two retries released together both queu
 installs it on the `SearchVideo` with a conditional update on the current link
 (`id = :row AND job_id = :old_job AND status = 'failed'`). Exactly one update matches; the loser deletes the job it
 just queued and still answers `202` with the current search, so a double click leaves one replacement per video
-instead of two. The superseded job keeps its `failed` status for history and can no longer be started:
+instead of two. The superseded job keeps its terminal `failed` or `canceled` status for history and can no longer be started:
 `POST /api/v1/jobs/{job_id}/retry` answers `409 JOB_SUPERSEDED` for a search job whose `SearchVideo` no longer points
 at it, and the worker refuses to run one. Enqueueing a replacement under a deterministic `Idempotency-Key` was
 considered and rejected: two concurrent inserts of the same key would collide on the unique constraint and poison
@@ -322,6 +324,18 @@ finds: the `max_candidates_per_job` cap does not apply inside the adapter, candi
 by the worker, and zero events is a successful job with an empty candidate list (the action does not occur in that
 video). Other adapters keep the cap (earliest 12 by start time) and fail a job that yields no candidates.
 
+**Stage progress.** `GET /api/v1/jobs/{id}` also returns `stages` (null until a worker records it) and `server_now`.
+`stages` has a fixed shape: `attempt`, `resumed`, `plan` (the stage order for the adapter: `queued, preparing,
+scanning, refining, finalizing, clips` for the engine adapter, `queued, analyzing, finalizing, clips` for the
+others), `live` (the stage in progress: `stage`, `started_at`, `total`, `done`, `processed`, `skipped`, `failed`,
+`cut_s`, `model_s`, `cache_hits`, `oom_retries`, `pass`) and `summary` (per finished stage: `status` of `done`,
+`empty` or `interrupted`, `seconds` and the counters). `live` is returned only while the job is `running` and its
+`attempt` equals the job's current attempt; otherwise only the summary is returned. `processed` counts windows
+scored in this run, `skipped` those replayed from an earlier run on resume, `failed` permanent failures; `cut_s`
+is the time spent cutting clips and `model_s` the wall time around the whole per-window call (decoding, feature
+cache, OOM retries, GPU). Clients compute elapsed time from `server_now`, not the browser clock, and show an ETA
+only for scanning and clips, with at least three windows scored this run.
+
 **Boundary diagnostics.** Each candidate-proposal job stores an internal `diagnostics` object (also returned
 additively by `GET /api/v1/jobs/{id}`): `provider_raw_count` (events returned by the model/provider before any
 adapter filter), `adapter_validated_count` (events retained after normalization/duration checks), and
@@ -332,3 +346,29 @@ adapter drops and worker caps without changing the reviewer-facing candidate con
 Behavioural guarantees of that API (timestamps, unreviewed semantics, error envelope, range streaming) are
 tested by the pytest suite (see [TEST_PLAN.md](TEST_PLAN.md) for the current inventory; the four live-Gemini
 tests skip when the provider is unavailable). They are the part to carry into the new contract.
+
+## 2026-12-18 Phase 4 update — progress, progressive review and restart controls
+
+- **Batch progress:** `SearchOut` / `SearchDetailOut` include `total_videos`, `done_videos`, `queued_videos`,
+  `running_videos`, `failed_videos`, `canceled_videos` (additive: subset of `failed_videos` whose job was explicitly
+  canceled), `progress` (0..1 mean job progress; done/failed count 1, queued 0),
+  plus `started_at` (earliest claimed job) and `elapsed_seconds` (live while active, frozen at the last finish).
+  A canceled row keeps the legacy wire shape `status="failed"` / `error_message="Job canceled"` for backwards
+  compatibility; clients distinguish it through `canceled_videos` (empty all-canceled searches still appear under
+  `?status=failed`). The web client shows **Canceled** in search history and the search page instead of a generic
+  failure, and offers **Retry canceled** / **Retry failed & canceled** without changing the retry endpoint semantics.
+- **Progressive candidates:** `GET /api/v1/searches/{id}/candidates` is available while the batch is `queued` or
+  `running`; candidates of completed videos are returned immediately (the search UI offers **Review ready
+  candidates**, and the review screen polls every 2.5 s while the search is active).
+- **Controls:** `POST /api/v1/jobs/{id}/cancel` and `POST /api/v1/datasets/{id}/searches/{search_id}/cancel` stop
+  active work; `POST /api/v1/jobs/{id}/retry` and `POST .../searches/{search_id}/retry` restart **failed or canceled**
+  jobs/videos and reopen the search (existing finished videos and their candidates are kept). The repository's
+  canonical status value for cancellation remains `canceled`.
+- **Exports:** `ExportCreate.format` is one of `zip` (default alias of the OpenLABEL bundle), `openlabel`
+  (OpenLABEL 1.0.0 bundle: `manifest.json`, `labels.csv`, `openlabel.json`, `README.txt`, `clips/`),
+  `activitynet` (adds `activitynet.json`), or `thumos` (adds `thumos.csv`); aliases `activitynet.json`,
+  `thumos.csv`, `openlabel.json` and `bundle` are accepted. All files stay inside the single ZIP download.
+  `manifest.json` gains `export_format` and `label_polarity_policy`; every item and CSV/OpenLABEL row carries
+  `label_polarity` (`positive` for `true_positive`, `negative` for `false_positive`, `unreviewed` otherwise).
+  Rejected candidates keep their clips as negative examples. Pending-export dedupe is scoped by
+  `(dataset, include_unreviewed, format)`. No reviewer id/name is present in any format.

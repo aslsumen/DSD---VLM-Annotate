@@ -3,12 +3,15 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 
 import type { LoginResponse, User, UserRole } from "../types";
 import {
-  api, getStoredToken, setWorkspaceSession, storeToken, TOKEN_STORAGE_KEY,
+  api, ensureMediaSession, getStoredToken, setWorkspaceSession, storeToken, TOKEN_STORAGE_KEY,
   toApiError, watchSessionUnauthorized, type ApiError,
 } from "./api";
 import { canManage } from "./search";
 import { resetWorkspaceRoute } from "./router";
-import { endSession, monitorSession, resolveSession, SESSION_ENDED, type SessionSnapshot } from "./sessionLifecycle";
+import {
+  endSession, monitorSession, resolveSession, sessionEndedNotice,
+  type SessionSnapshot,
+} from "./sessionLifecycle";
 import { ReviewDrafts } from "./reviewDrafts";
 
 export interface SessionState {
@@ -66,6 +69,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     if (current?.token !== allowed?.token || current?.user?.id !== allowed?.user?.id
         || current?.user?.role !== allowed?.user?.role) {
       setWorkspaceSession(allowed?.token ?? null);
+      // Best effort: ReviewPage awaits it again before playback and reports failures.
+      if (allowed?.token) void ensureMediaSession().catch(() => undefined);
       workspace.current = allowed;
       setWorkspaceKey((key) => key + 1);
     }
@@ -123,11 +128,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setWorkspaceSession(null);
     const lifetime = new AbortController();
     logoutLifetime.current = lifetime;
-    const expire = watchSessionUnauthorized((token) => {
+    const expire = watchSessionUnauthorized((token, code) => {
       if (workspace.current?.token !== token || getStoredToken() !== token) return;
       begin();
       clearToken();
-      show({ mode: "signed-out", notice: SESSION_ENDED });
+      show({ mode: "signed-out", notice: sessionEndedNotice(code) });
     });
     const sync = (event: StorageEvent) => {
       if (event.key !== null && event.key !== TOKEN_STORAGE_KEY && event.key !== LOGOUT_KEY) return;

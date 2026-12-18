@@ -4,13 +4,18 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session
 
 from ..access import DATASET_WRITE_ROLES, enforce_job_access, filter_visible_jobs
 from ..deps import Principal, get_db, get_job_or_404, get_optional_principal, get_project_or_404
-from ..models import Candidate, JobStatus, ProcessingJob
+from ..models import Annotation, Candidate, JobStatus, ProcessingJob
 from ..schemas import CandidateOut, JobOut
 from ..services.pipeline import cancel_job, retry_job
+from ..services.review import (
+    candidate_out,
+    viewer_clock_versions,
+    viewer_join_condition,
+)
 
 router = APIRouter(tags=["jobs"])
 
@@ -84,14 +89,17 @@ def job_candidates(
     job_id: int,
     principal: Principal = Depends(get_optional_principal),
     session: Session = Depends(get_db),
-) -> list[Candidate]:
+) -> list[CandidateOut]:
     job = get_job_or_404(session, job_id)
     enforce_job_access(session, principal, job)
-    return list(
-        session.scalars(
-            select(Candidate)
-            .options(selectinload(Candidate.annotation))
-            .where(Candidate.job_id == job_id)
-            .order_by(Candidate.rank.asc())
-        )
-    )
+    rows = session.execute(
+        select(Candidate, Annotation)
+        .outerjoin(Annotation, viewer_join_condition(principal))
+        .where(Candidate.job_id == job_id)
+        .order_by(Candidate.rank.asc())
+    ).all()
+    clocks = viewer_clock_versions(session, [candidate.id for candidate, _ in rows], principal)
+    return [
+        candidate_out(candidate, annotation, clock_version=clocks.get(candidate.id, 0))
+        for candidate, annotation in rows
+    ]

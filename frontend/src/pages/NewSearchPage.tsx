@@ -1,9 +1,11 @@
 import { useRef, useState } from "react";
 
 import { ErrorNotice, Frame, Loading, Notice, PageHeader } from "../components/ui";
-import { api, toApiError, type ApiError } from "../lib/api";
+import { ApiError, api, toApiError } from "../lib/api";
 import { useApiData, useStatusPolling } from "../lib/hooks";
 import { prepareSearch } from "../lib/operations";
+import { adapterOptionLabel, MOCK_ADAPTER_LABEL } from "../lib/mockLabel";
+import { buildRefinePayload, REFINE_TIMEOUT_MS, refineTimeoutError } from "../lib/promptRefine";
 import { navigate } from "../lib/router";
 import { promptTitle } from "../lib/search";
 import type { PromptRefineResult } from "../types";
@@ -76,14 +78,21 @@ export function NewSearchPage({ datasetId }: { datasetId: number }) {
     if (trimmed.length < 3 || refining || lockInputs) return;
     setRefining(true);
     setRefineError(null);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), REFINE_TIMEOUT_MS);
     try {
-      setRefinement(await api.refinePrompt({
-        prompt: trimmed,
-        instructions: instructions.trim() || undefined,
-      }));
+      // One click uses the backend's built-in VLM system rewrite.  The custom
+      // instruction is optional and only sent when the user actually supplies it.
+      setRefinement(await api.refinePrompt(buildRefinePayload(trimmed, instructions), controller.signal));
     } catch (failure) {
-      setRefineError(toApiError(failure));
+      if (controller.signal.aborted) {
+        const timeout = refineTimeoutError();
+        setRefineError(new ApiError(timeout.status, timeout.code, timeout.message));
+      } else {
+        setRefineError(toApiError(failure));
+      }
     } finally {
+      window.clearTimeout(timer);
       setRefining(false);
     }
   }
@@ -166,34 +175,42 @@ export function NewSearchPage({ datasetId }: { datasetId: number }) {
             </div>
           </div>
           <div className="field">
-            <label htmlFor="search-instructions">
-              Guidance for the improver <span className="muted">(optional)</span>
-            </label>
-            <input
-              id="search-instructions"
-              className="input"
-              value={instructions}
-              maxLength={1000}
-              disabled={lockInputs || refining}
-              onChange={(event) => setInstructions(event.target.value)}
-              placeholder="e.g. make it more visual, split it into short actions, name the object"
-            />
             <div className="row">
               <button
                 type="button"
                 className="btn btn-secondary"
+                aria-busy={refining}
                 disabled={trimmed.length < 3 || refining || lockInputs}
                 onClick={() => void improvePrompt()}
               >
                 {refining ? "Improving…" : "Improve prompt"}
               </button>
               <span className="muted small">
-                Rewrites the prompt for temporal video grounding; you can edit the result before searching.
+                One click asks Gemini to rewrite the prompt with the built-in temporal-grounding instruction.
+                You can edit, apply or discard the suggestion before running the search.
               </span>
             </div>
+            <details className="refine-custom">
+              <summary className="muted small">Custom rewrite instruction (optional)</summary>
+              <label className="sr-only" htmlFor="search-instructions">
+                Custom rewrite instruction (optional)
+              </label>
+              <input
+                id="search-instructions"
+                className="input"
+                value={instructions}
+                maxLength={1000}
+                disabled={lockInputs || refining}
+                onChange={(event) => setInstructions(event.target.value)}
+                placeholder="Optional: extra guidance for this rewrite only (e.g. keep the original language)"
+              />
+              <span className="muted small">
+                Leave empty to use the built-in instruction. This field never becomes part of the search prompt.
+              </span>
+            </details>
           </div>
           {refineError ? (
-            <ErrorNotice error={refineError} title="The prompt could not be improved" />
+            <ErrorNotice error={refineError} title="Prompt improvement failed — your prompt is unchanged" />
           ) : null}
           {refinement ? (
             <div className="prompt-refine" role="status" aria-live="polite">
@@ -272,7 +289,7 @@ export function NewSearchPage({ datasetId }: { datasetId: number }) {
             >
               {adapters.adapters.map((item) => (
                 <option key={item.name} value={item.name} disabled={!item.available}>
-                  {item.name} {item.version ? `· ${item.version}` : ""}
+                  {adapterOptionLabel(item.name, item.version)}
                   {item.available ? "" : " (unavailable)"}
                   {item.default ? " (default)" : ""}
                 </option>
@@ -280,9 +297,9 @@ export function NewSearchPage({ datasetId }: { datasetId: number }) {
             </select>
           </div>
           {chosenAdapter === "mock" ? (
-            <Notice tone="warning" title="Mock model">
-              The mock model does not look at the video: its candidates are placeholders for testing the
-              workflow.
+            <Notice tone="warning" title={MOCK_ADAPTER_LABEL}>
+              The mock model does not look at the video. Its intervals are random synthetic placeholders
+              for UI and workflow testing only; do not use them as labels or accuracy evidence.
             </Notice>
           ) : null}
           {adapterInfo?.requires_gpu ? (

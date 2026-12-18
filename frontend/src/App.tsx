@@ -2,7 +2,14 @@ import { useEffect } from "react";
 
 import { Shell, useTheme } from "./components/Shell";
 import { Frame, Loading } from "./components/ui";
-import { AcceptInvitePage, ForgotPasswordPage, SessionUnavailablePage, SignInPage } from "./pages/AuthPages";
+import {
+  AcceptInvitePage,
+  ForgotPasswordPage,
+  ResetPasswordPage,
+  SessionUnavailablePage,
+  SignInPage,
+} from "./pages/AuthPages";
+import { BenchmarksPage } from "./pages/BenchmarksPage";
 import { DatasetPage } from "./pages/DatasetPage";
 import { DatasetsPage } from "./pages/DatasetsPage";
 import { ExportPage } from "./pages/ExportPage";
@@ -29,6 +36,9 @@ function MessagePage({ title, body }: { title: string; body: string }) {
 
 /** Pages reserved to Administrators and Dataset Administrators (Requirements 3.2). */
 const MANAGER_ROUTES: Route["name"][] = ["newSearch", "export", "users"];
+
+/** Admin-only screens: Benchmarks is read-only verified evidence, never editable. */
+const ADMIN_ROUTES: Route["name"][] = ["benchmarks"];
 
 function Routed() {
   const route = useRoute();
@@ -65,6 +75,9 @@ function Routed() {
   if (route.name === "forgot") {
     return <ForgotPasswordPage />;
   }
+  if (route.name === "resetPassword") {
+    return <ResetPasswordPage key={route.token} token={route.token} />;
+  }
   if (route.name === "signin" || session.mode === "signed-out") {
     return <SignInPage />;
   }
@@ -73,7 +86,14 @@ function Routed() {
   }
 
   let page;
-  if (MANAGER_ROUTES.includes(route.name) && !session.canManage) {
+  if (ADMIN_ROUTES.includes(route.name) && session.role !== "administrator") {
+    page = (
+      <MessagePage
+        title="Administrators only"
+        body="Model benchmarks and the plug-and-play evaluation contract are read-only evidence for Administrators."
+      />
+    );
+  } else if (MANAGER_ROUTES.includes(route.name) && !session.canManage) {
     page = (
       <MessagePage
         title="You don’t have access to this page"
@@ -102,6 +122,9 @@ function Routed() {
         break;
       case "users":
         page = <UsersPage />;
+        break;
+      case "benchmarks":
+        page = <BenchmarksPage />;
         break;
       default:
         page = (

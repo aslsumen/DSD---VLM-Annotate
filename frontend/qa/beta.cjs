@@ -49,35 +49,52 @@ async function concurrentReview({server,fixture,admin,annotator,secondAdminSessi
     method:'PUT', headers:{...headers(actor),'content-type':'application/json', ...(tag ? {'If-Match':tag} : {'If-None-Match':'*'})},
     body:JSON.stringify({verdict:'true_positive',note}),
   });
-  const read = () => server.json('get',path,200,{headers:headers(admin)});
-  // Both clients observed absence before either created the annotation.
+  const read = (actor = admin) => server.json('get',path,200,{headers:headers(actor)});
+  // Both clients observed absence before either created an annotation.
   for (const actor of [annotator,admin]) {
     const seen = await server.call('get',path,200,{headers:headers(actor)});
     assert.equal((await seen.json()).annotation,null);
     assert.equal(seen.headers().etag,undefined);
   }
+  // Independent per-reviewer rows: Ana's first save does not block the admin's first save.
   const first = await save(annotator,'first');
   assert.equal(first.status,200);
   assert.ok(first.headers.get('etag'));
-  const delayed = await save(admin,'delayed first save');
-  assert.equal(delayed.status,412);
-  assert.deepEqual((await delayed.json()).details.current,(await first.json()).annotation);
+  const delayed = await save(admin,'admin independent first');
+  assert.equal(delayed.status,200);
+  const adminOwn = await delayed.json();
+  assert.equal(adminOwn.annotation.note,'admin independent first');
+  assert.equal(adminOwn.annotation.reviewer_user_id > 0,true);
+  const anaBeforeResponse = await server.call('get',path,200,{headers:headers(annotator)});
+  const anaBefore = await anaBeforeResponse.json();
+  assert.equal(anaBefore.annotation.note,'first');
+  assert.equal(anaBeforeResponse.headers().etag,first.headers.get('etag'));
 
-  // Use two sessions authorized throughout the race, including after either wins.
-  const detail = await server.call('get',path,200,{headers:headers(admin)});
-  const tag = detail.headers().etag;
-  assert.equal(tag,first.headers.get('etag'));
+  // Same reviewer (admin, two sessions) stale-edit race: one 200, one 412.
+  const detailResponse = await server.call('get',path,200,{headers:headers(admin)});
+  const detail = await detailResponse.json();
+  const tag = detailResponse.headers().etag;
+  assert.ok(tag);
   const responses = await Promise.all([save(admin,'left',tag),save(secondAdminSession,'right',tag)]);
   assert.deepEqual(responses.map(r=>r.status).sort(),[200,412]);
   const winner = responses[0].ok ? 'left' : 'right';
   assert.equal((await responses.find(r=>!r.ok).json()).details.current.note,winner);
-  assert.equal((await read()).annotation.note,winner);
+  assert.equal((await read(admin)).annotation.note,winner);
+  // Ana's row is still untouched by the admin race.
+  assert.equal((await read(annotator)).annotation.note,'first');
   const staleClear = await fetch(url,{method:'DELETE',headers:{...headers(admin),'If-Match':tag}});
   assert.equal(staleClear.status,412);
-  assert.equal((await read()).annotation.note,winner);
+  assert.equal((await read(admin)).annotation.note,winner);
 
+  // Clear the admin's own row; Ana's independent decision survives.
   const latest = responses.find(r=>r.ok).headers.get('etag');
   assert.equal((await fetch(url,{method:'DELETE',headers:{...headers(admin),'If-Match':latest}})).status,204);
+  const cleared = await read(admin);
+  assert.equal(cleared.annotation,null);
+  assert.equal(cleared.review_version,3);
+  assert.equal((await read(annotator)).annotation.note,'first');
+
+  // Two first saves by the same reviewer race on the pair's unique key/clock.
   const competing = await Promise.all([save(admin,'create 0'),save(secondAdminSession,'create 1')]);
   assert.deepEqual(competing.map(r=>r.status).sort(),[200,412]);
   const created = competing.find(r=>r.ok);
@@ -85,13 +102,13 @@ async function concurrentReview({server,fixture,admin,annotator,secondAdminSessi
   const rejected = await competing.find(r=>!r.ok).json();
   assert.equal(rejected.code,'REVIEW_STALE_WRITE');
   assert.deepEqual(rejected.details.current,winnerAnnotation);
-  const after = await server.call('get',path,200,{headers:headers(admin)});
-  assert.equal(after.headers().etag,created.headers.get('etag'));
-  const stored = await after.json();
+  const afterResponse = await server.call('get',path,200,{headers:headers(admin)});
+  assert.equal(afterResponse.headers().etag,created.headers.get('etag'));
+  const stored = await afterResponse.json();
   assert.deepEqual(stored.annotation,winnerAnnotation);
   const obsolete = await save(admin,'stale after recreation',latest);
   assert.equal(obsolete.status,412);
-  assert.equal((await read()).annotation.note,stored.annotation.note);
+  assert.equal((await read(admin)).annotation.note,stored.annotation.note);
 }
 
 async function oldBookmark({server,fixture,admin,open},page) {
@@ -119,7 +136,7 @@ module.exports.runBeta = async function runBeta(env) {
   }
   await check('QA-004 filter and decision target', () => env.context((_,p) => hiddenDecision(env,p)));
   await check('QA-003 feedback immediately after editing', () => env.context((_,p) => immediateValidation(env,p)));
-  await check('REV-3 conditional edit race, stale clear and create-only race', async () => concurrentReview({...env,fixture:await env.freshFixture()}));
+  await check('REV-3 independent reviewers, conditional edit race, stale clear and create-only race', async () => concurrentReview({...env,fixture:await env.freshFixture()}));
   await check('Legacy review bookmark identity', () => env.context((_,p) => oldBookmark(env,p)));
   if (process.argv.includes('--scale')) {
     await check('DS-4 / NFR-4 / NFR-7 scale, restart and media cleanup', () => scaleAndMedia(env));
@@ -173,29 +190,12 @@ async function scaleAndMedia({server:s, admin, open, ffmpeg, run, context, hold}
     const finished = await s.json('get','/searches/'+search.id,200,opts);
     assert.deepEqual([finished.status,finished.done_videos,finished.failed_videos],['done',20,0]);
     console.log('Restart: after one worker exit and API restart counts stayed 1 done / 19 queued; fresh worker finished all 20');
-    await p.addInitScript(() => {
-      const live = new Map();
-      const stats = window.betaMedia = {created:0,revoked:0,bytes:0,peakBytes:0,aborts:[]};
-      const create = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
-      URL.createObjectURL = blob => {
-        const url = create(blob);
-        live.set(url,blob.size);
-        stats.created++; stats.bytes += blob.size; stats.peakBytes = Math.max(stats.bytes,stats.peakBytes);
-        return url;
-      };
-      URL.revokeObjectURL = url => {
-        if (live.has(url)) { stats.bytes -= live.get(url); stats.revoked++; live.delete(url); }
-        return revoke(url);
-      };
-      const originalFetch = window.fetch.bind(window);
-      window.fetch = (input,opts) => {
-        if (typeof input === 'string' && input.endsWith('/stream')) {
-          // fetchMedia passes an absolute URL; the check below compares API paths.
-          const path = new URL(input, location.href).pathname;
-          opts?.signal?.addEventListener('abort',() => stats.aborts.push(path),{once:true});
-        }
-        return originalFetch(input,opts);
-      };
+    // Playback streams: <video src> hits /stream with the media cookie and Range requests.
+    const ranges = [];
+    p.on('response', r => {
+      if (/\/videos\/\d+\/stream$/.test(r.url())) {
+        ranges.push({url:r.url(),status:r.status(),range:r.request().headers().range,contentRange:r.headers()['content-range']});
+      }
     });
     await p.reload();
     let cdp;
@@ -219,12 +219,33 @@ async function scaleAndMedia({server:s, admin, open, ffmpeg, run, context, hold}
     const row = name => rows(p).filter({hasText:name}).first();
     const decoded = () => p.waitForFunction(() => {
       const video = document.querySelector('video');
-      return video?.readyState >= 2 && video.currentSrc.startsWith('blob:') &&
-        Math.abs(video.currentTime - Number(document.querySelector('#bound-start')?.value)) < 0.15;
+      return video?.readyState >= 2 && /\/videos\/\d+\/stream$/.test(video.currentSrc) &&
+        (() => {
+          // Frame mode shows the start as a frame number: the player rests on that frame's centre.
+          const value = Number(document.querySelector('#bound-start')?.value);
+          const frames = /frame/i.test(document.querySelector('label[for=bound-start]')?.textContent || '');
+          return Math.abs(video.currentTime - (frames ? (value + 0.5) / 24 : value)) < 0.15;
+        })();
     },undefined,{timeout:30_000});
     await row('camera-01.mp4').click();
     await decoded();
     await sample('firstHDKiB');
+    // A 300 s HD file starts without being downloaded: only a small part is buffered.
+    const first = await p.evaluate(() => {
+      const v = document.querySelector('video');
+      return {duration:v.duration,buffered:v.buffered.length ? v.buffered.end(v.buffered.length-1) : 0,
+        preload:v.preload,blob:v.currentSrc.startsWith('blob:')};
+    });
+    assert.equal(first.blob,false);
+    assert.equal(first.preload,'metadata');
+    assert.ok(first.duration > 299 && first.buffered < first.duration - 1,JSON.stringify(first));
+    assert.ok(ranges.length > 0 && ranges.every(r => r.status === 206 && r.range?.startsWith('bytes=')),JSON.stringify(ranges));
+    // Seeking issues a new Range request instead of needing the whole file.
+    const before = ranges.length;
+    await p.evaluate(() => { document.querySelector('video').currentTime = 150; });
+    await p.waitForFunction(() => { const v = document.querySelector('video'); return !v.seeking && Math.abs(v.currentTime - 150) < 0.5 && v.readyState >= 2; },undefined,{timeout:30_000});
+    assert.ok(ranges.slice(before).some(r => r.status === 206 && !r.contentRange?.startsWith('bytes 0-')),JSON.stringify(ranges.slice(before)));
+    // A stalled stream of the previous selection must not block the next one.
     const second = videos.find(v=>v.original_filename==='camera-02.mp4');
     const stream = s.api('/videos/'+second.id+'/stream');
     const delayed = hold(p,s.base+stream,'GET',false);
@@ -233,9 +254,8 @@ async function scaleAndMedia({server:s, admin, open, ffmpeg, run, context, hold}
       await row('camera-02.mp4').click();
       await Promise.race([delayed.started,new Promise((_,reject)=>setTimeout(()=>reject(Error('Stream did not start')),8000))]);
       await row('camera-03.mp4').click();
-      await p.waitForFunction(path => window.betaMedia.aborts.includes(path),stream);
+      await decoded();
     } finally { delayed.release(); await delayed.done; }
-    await decoded();
     for (const name of ['camera-04.mp4','camera-09.mp4','camera-01.mp4','camera-20.mp4']) await row(name).click();
     await decoded();
     await sample('afterSwitchKiB');
@@ -249,12 +269,10 @@ async function scaleAndMedia({server:s, admin, open, ffmpeg, run, context, hold}
     await p.getByRole('tab',{name:/^Unreviewed/}).click();
     await p.waitForFunction(n => document.querySelectorAll('.cand-list button').length===n,candidates.length-1);
     await p.goto(s.base+'/#/');
-    await p.waitForFunction(() => window.betaMedia.bytes===0 && window.betaMedia.created>0);
     await sample('afterLeavingKiB');
-    const stats = await p.evaluate(()=>window.betaMedia);
-    assert.equal(stats.created,stats.revoked);
-    console.log('Scale review',candidates.length,'candidates / 20 videos; object URLs',stats.created,'created /',stats.revoked,
-      'revoked; peak live blob bytes',stats.peakBytes,'end',stats.bytes,'browser-process RSS samples',JSON.stringify(rss));
+    assert.ok(ranges.every(r => r.status === 206),JSON.stringify(ranges));
+    console.log('Scale review',candidates.length,'candidates / 20 videos; streamed via',ranges.length,'range responses (all 206), first HD buffered',
+      Math.round(first.buffered)+'s of',Math.round(first.duration)+'s','browser-process RSS samples',JSON.stringify(rss));
     if (cdp) await cdp.detach();
   });
 }

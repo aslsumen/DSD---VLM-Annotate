@@ -76,10 +76,16 @@ export interface Search {
   running_videos: number;
   done_videos: number;
   failed_videos: number;
+  /** Subset of failed_videos whose job was explicitly canceled. */
+  canceled_videos?: number;
   candidates_total: number;
   reviewed_total: number;
   /** 0..1, mean per-video progress (running videos count their job progress). */
   progress: number;
+  /** Earliest claimed video job, or null before any worker starts. */
+  started_at?: string | null;
+  /** Batch elapsed seconds (live while queued/running; frozen at the last finish). */
+  elapsed_seconds?: number;
 }
 
 export interface SearchDetail extends Search {
@@ -120,9 +126,53 @@ export interface Video {
   width: number | null;
   height: number | null;
   fps: number | null;
+  /** Number of frames when the video is frame-accurate (fps is then exact), else null. */
+  frame_count: number | null;
   status: VideoStatus;
   error_message: string | null;
   created_at: string;
+}
+
+/** Stage in progress (only while the job runs, for its current attempt). */
+export interface JobStageLive {
+  stage: string;
+  started_at: string;
+  total: number;
+  done: number;
+  processed: number;
+  skipped: number;
+  failed: number;
+  cut_s: number;
+  model_s: number;
+  cache_hits: number;
+  oom_retries: number;
+  pass: number;
+  query_index: number;
+  query_count: number;
+}
+
+/** A finished stage; counters exist only for the stages that have them. */
+export interface JobStageSummary {
+  status: "done" | "empty" | "interrupted";
+  seconds: number;
+  total?: number;
+  processed?: number;
+  skipped?: number;
+  failed?: number;
+  cut_s?: number;
+  model_s?: number;
+  cache_hits?: number;
+  oom_retries?: number;
+  passes?: number;
+}
+
+export interface JobStages {
+  v: number;
+  attempt: number;
+  resumed: boolean;
+  plan: string[];
+  live: JobStageLive | null;
+  summary: Record<string, JobStageSummary>;
 }
 
 export interface Job {
@@ -140,6 +190,10 @@ export interface Job {
   adapter_version: string | null;
   error_code: string | null;
   error_message: string | null;
+  /** Stage detail of candidate proposal jobs; null for other jobs and runs before stages existed. */
+  stages?: JobStages | null;
+  /** Server clock when the response was built: stage elapsed times are measured against it. */
+  server_now?: string;
   available_at: string;
   created_at: string;
   started_at: string | null;
@@ -150,7 +204,7 @@ export interface DatasetExport {
   id: number;
   project_id: number | null;
   dataset_id: number | null;
-  format: "zip";
+  format: "zip" | "openlabel" | "activitynet" | "thumos";
   status: "queued" | "running" | "ready" | "failed";
   include_unreviewed: boolean;
   item_count: number;
@@ -242,6 +296,15 @@ export interface InvitationCreated {
   token: string;
 }
 
+/** `POST /auth/password-reset/links` (Administrator only; shown once). */
+export interface PasswordResetLink {
+  id: number;
+  user_id: number;
+  email: string;
+  expires_at: string;
+  token: string;
+}
+
 // --------------------------------------------------------------------------- //
 // Prompt refinement (`POST /prompts/refine`)
 // --------------------------------------------------------------------------- //
@@ -256,4 +319,163 @@ export interface PromptRefineResult {
   improvements: string[];
   suggestions: string[];
   model: string | null;
+}
+
+
+/** `GET /api/v1/admin/benchmarks` (Administrators only; committed snapshot + optional local overlay). */
+export interface BenchmarkRun {
+  id: string;
+  video: string;
+  duration_seconds: number;
+  model: string;
+  algorithm_mode: string;
+  prompt_mode: string;
+  evidence_scope: string;
+  metrics: Record<string, number | null>;
+  runtime: Record<string, number | string[] | null>;
+}
+
+export interface BenchmarkCandidate {
+  model: string;
+  role: string;
+  decision: string;
+  probe?: string;
+  refine_success: number | null;
+  refine_attempts: number | null;
+  refine_median_latency_s: number | null;
+  detect_success: number | null;
+  detect_attempts: number | null;
+  detect_median_latency_s: number | null;
+  detect_recall_iou03: number | null;
+  detect_recall_iou05: number | null;
+  detect_mean_temporal_iou: number | null;
+  detect_false_positives: number | null;
+  detect_precision: number | null;
+  note?: string;
+}
+
+export interface BenchmarkExample {
+  video_id: string;
+  model: string;
+  gt_interval_s: [number, number];
+  raw_prompt: string;
+  refined_prompt: string;
+  raw_prediction_s: number[];
+  raw_iou: number;
+  raw_recall_iou03: number;
+  raw_recall_iou05: number;
+  refined_prediction_s: number[];
+  refined_iou: number;
+  refined_recall_iou03: number;
+  refined_recall_iou05: number;
+  iou_delta: number;
+  note?: string;
+}
+
+export interface AdminBenchmarks {
+  schema: string;
+  generated_at: string;
+  title: string;
+  scope: string;
+  environment: Record<string, string>;
+  kpi_runs: BenchmarkRun[];
+  model_selection: {
+    audited_at: string;
+    listed_model_count: number;
+    primary: string;
+    fallback: string;
+    method?: string;
+    cost_note?: string;
+    candidates: BenchmarkCandidate[];
+    eliminated: { model: string; reason: string }[];
+  };
+  tuning_note: { status: string; summary: string };
+  raw_vs_refined_examples: BenchmarkExample[];
+  long_video_stress: {
+    dataset: string;
+    video_seconds: number;
+    prompt: string;
+    gt_interval_s: [number, number];
+    final_status: string;
+    queue_wait_s: number;
+    job_elapsed_s: number;
+    stages: Record<string, { seconds: number | null; processed: number | null; total: number | null }>;
+    engine: {
+      window_counts?: Record<string, number>;
+      inference_ms_total?: number;
+      peak_vram_mb?: number;
+      oom_downgrades?: number;
+      failed_attempts?: number;
+      permanent_failed_windows?: number;
+    };
+    candidates?: Record<string, number | null>;
+    cooperative_cancel_restart?: {
+      search: string;
+      cancel_http: number;
+      after_cancel: { status: string; canceled_videos: number; error_message: string };
+      retry_http: number;
+      retry_status: string;
+      retry_elapsed_s: number;
+    };
+    limitations?: string;
+  };
+  historical_reference: {
+    label: string;
+    videos: number;
+    cooking: Record<string, number>;
+    driving: Record<string, number>;
+    caveat: string;
+  };
+  adapter_contract: {
+    adapter_protocol: {
+      module: string;
+      members: { name: string; type: string; description: string }[];
+      request_fields: string[];
+      proposal_fields: string[];
+      current_adapters: string[];
+      register_in: string;
+    };
+    benchmark_entry_point: {
+      script: string;
+      description: string;
+      commands: string[];
+      flags: string[];
+      outputs: string[];
+      extension_steps: string[];
+    };
+    kpi_json_schema: {
+      version: string;
+      required_sections: string[];
+      config_fields: string[];
+      aggregate_metrics: string[];
+      runtime_fields: string[];
+      unit_fields: string[];
+      scoring: string;
+    };
+    historical_boundary: string;
+  };
+  verifier_architecture: {
+    status: string;
+    mvp_consolidation: string;
+    extension_hook: string;
+  };
+  evidence_notes: string[];
+  sources: { snapshot: string; local_overlay: string; local_overlay_count: number };
+  local_overlay: {
+    id: string;
+    model: string;
+    dataset: string;
+    prompt_mode: string;
+    algorithm_mode: string;
+    n_units: number | null;
+    event_recall_iou03: number | null;
+    event_recall_iou05: number | null;
+    temporal_miou: number | null;
+    coverage: number | null;
+    complete_clip_rate: number | null;
+    false_positives_iou03: number | null;
+    total_processing_seconds: number | null;
+    peak_vram_mb: number | null;
+    errors: string[];
+  }[];
 }

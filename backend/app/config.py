@@ -51,6 +51,10 @@ class Settings(BaseSettings):
     # One-time bootstrap secret for the first administrator (POST /auth/bootstrap).
     bootstrap_token: str | None = None
     auth_session_hours: int = 12
+    # Sliding inactivity timeout (seconds).  Every authenticated request is
+    # activity; a session idle longer than this answers 401 with
+    # SESSION_INACTIVITY_EXPIRED and is revoked.  0 disables the check.
+    session_inactivity_timeout_seconds: float = 7200.0
     auth_invitation_hours: int = 48
     auth_max_failed_logins: int = 5
     auth_lockout_minutes: int = 15
@@ -100,7 +104,14 @@ class Settings(BaseSettings):
         default=None,
         validation_alias=AliasChoices("GEMINI_API_KEY", "VLM_GEMINI_API_KEY"),
     )
+    # Selected by the 2026-12-18 live audit (eval_results/gemini_model_audit.json):
+    # 3.5-flash-lite won detection quality while staying reliable; 3.1-flash-lite is
+    # the audited fallback. Override with VLM_GEMINI_MODEL after rerunning the audit.
     gemini_model: str = "gemini-3.5-flash-lite"
+    # Comma-separated fallback models used only when the primary is temporarily
+    # unavailable (high demand / quota / 404).  The default action must not fail
+    # just because Google's newest lite model is having a demand spike.
+    gemini_fallback_models: str = "gemini-3.1-flash-lite"
     gemini_refine_timeout_seconds: float = 120.0
     # Frame-sampling strategy for the Gemini grounding adapter (free-tier friendly).
     gemini_timeout_seconds: float = 120.0

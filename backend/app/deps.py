@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import secrets
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from fastapi import Depends, Request
 from sqlalchemy import select
@@ -17,6 +17,8 @@ from .models import ProcessingJob, Project, User, UserRole, UserSession, Video, 
 from .security import hash_token
 from .services.media import FFmpegClipExtractor, FFmpegMediaProbe
 from .services.storage import LocalStorage
+
+MEDIA_COOKIE = "vlm_media"
 
 
 def settings_dep() -> Settings:
@@ -78,11 +80,81 @@ class Principal:
     is_authenticated: bool
 
 
-def _bearer_token(request: Request) -> str | None:
+def bearer_token(request: Request) -> str | None:
     scheme, _, token = request.headers.get("authorization", "").partition(" ")
     if scheme.lower() != "bearer" or not token:
         return None
     return token
+
+
+def inactivity_message(seconds: float) -> str:
+    """Readable notice for the default 2-hour timeout and for test overrides."""
+    if seconds > 0 and seconds >= 3600 and seconds % 3600 == 0:
+        amount = f"{int(seconds // 3600)} hour{'s' if seconds != 3600 else ''}"
+    elif seconds > 0 and seconds >= 60 and seconds % 60 == 0:
+        amount = f"{int(seconds // 60)} minute{'s' if seconds != 60 else ''}"
+    else:
+        amount = f"{seconds:g} second{'s' if seconds != 1 else ''}"
+    return f"You were signed out after {amount} of inactivity. Sign in again to continue."
+
+
+def ensure_session_not_inactive(
+    session: Session, record: UserSession, settings: Settings, *, now: datetime | None = None
+) -> None:
+    """Revoke a session idle past the configured sliding timeout and raise 401."""
+    timeout = float(getattr(settings, "session_inactivity_timeout_seconds", 7200.0) or 0.0)
+    if timeout <= 0:
+        return
+    current = now or utcnow()
+    last_activity = record.last_activity_at or record.last_seen_at or record.created_at
+    if (current - last_activity).total_seconds() > timeout:
+        record.revoked_at = current
+        session.commit()
+        raise ApiError(
+            401,
+            "SESSION_INACTIVITY_EXPIRED",
+            inactivity_message(timeout),
+            {"inactivity_timeout_seconds": timeout},
+        )
+
+
+def principal_for_token(
+    session: Session, token: str, settings: Settings | None = None
+) -> Principal:
+    """Resolve a raw session token to its principal or raise ``401 INVALID_SESSION``.
+
+    Shared by the Bearer header and the media cookie so both are validated
+    identically: known hash, not revoked, not expired, user still active, and
+    not idle beyond the sliding inactivity timeout.
+    """
+    record = session.scalar(select(UserSession).where(UserSession.token_hash == hash_token(token)))
+    now = utcnow()
+    if record is not None and record.revoked_at is None and record.expires_at > now:
+        if settings is None:
+            settings = get_settings()
+        user = session.get(User, record.user_id)
+        if user is not None and user.is_active:
+            ensure_session_not_inactive(session, record, settings, now=now)
+            timeout = float(
+                getattr(settings, "session_inactivity_timeout_seconds", 7200.0) or 0.0
+            )
+            # Throttle writes so a busy request burst does not contend on SQLite;
+            # short test timeouts scale the interval down so sliding still works.
+            touch = min(60.0, max(0.05, timeout / 10.0)) if timeout > 0 else 60.0
+            last_activity = record.last_activity_at or record.last_seen_at or record.created_at
+            if (now - last_activity).total_seconds() >= touch:
+                record.last_activity_at = now
+                # Keep the legacy column monotonic for older diagnostic readers.
+                if record.last_seen_at < now - timedelta(seconds=60):
+                    record.last_seen_at = now
+                session.commit()
+            return Principal(user=user, role=user.role, is_authenticated=True)
+    raise ApiError(
+        401,
+        "INVALID_SESSION",
+        "the session token is invalid, revoked or expired",
+        {"hint": "sign in again to obtain a new token"},
+    )
 
 
 def get_current_principal(
@@ -90,30 +162,10 @@ def get_current_principal(
     session: Session = Depends(get_db),
 ) -> Principal:
     settings: Settings = request.app.state.settings
-    token = _bearer_token(request)
+    token = bearer_token(request)
 
     if token:
-        record = session.scalar(
-            select(UserSession).where(UserSession.token_hash == hash_token(token))
-        )
-        now = utcnow()
-        if (
-            record is not None
-            and record.revoked_at is None
-            and record.expires_at > now
-        ):
-            user = session.get(User, record.user_id)
-            if user is not None and user.is_active:
-                if record.last_seen_at < now - timedelta(seconds=60):
-                    record.last_seen_at = now
-                    session.commit()
-                return Principal(user=user, role=user.role, is_authenticated=True)
-        raise ApiError(
-            401,
-            "INVALID_SESSION",
-            "the session token is invalid, revoked or expired",
-            {"hint": "sign in again to obtain a new token"},
-        )
+        return principal_for_token(session, token, settings)
 
     if settings.auth_required:
         raise ApiError(
@@ -183,7 +235,7 @@ def get_optional_principal(
     ``401`` rather than silently degrading to anonymous.
     """
     settings: Settings = request.app.state.settings
-    token = _bearer_token(request)
+    token = bearer_token(request)
 
     if token:
         return get_current_principal(request, session)
@@ -193,15 +245,41 @@ def get_optional_principal(
     return Principal(user=None, role=UserRole.administrator, is_authenticated=False)
 
 
+def get_media_principal(
+    request: Request,
+    session: Session = Depends(get_db),
+) -> Principal:
+    """:func:`get_optional_principal` that also accepts the ``vlm_media`` cookie.
+
+    ``<video src>`` cannot send ``Authorization``, so ``POST /auth/media-session``
+    stores the session token in an HttpOnly cookie.  Only the two media GET routes
+    (``/videos/{id}/stream`` and ``/candidates/{id}/clip``) depend on this; every
+    other route ignores the cookie, so it cannot be used to drive the API
+    (CSRF-safe: no state-changing route reads it).  A Bearer header wins; a
+    presented cookie is validated exactly like a Bearer token.
+    """
+    if bearer_token(request) is None:
+        cookie = request.cookies.get(MEDIA_COOKIE)
+        if cookie:
+            return principal_for_token(session, cookie, request.app.state.settings)
+    return get_optional_principal(request, session)
+
+
 __all__ = [
+    "MEDIA_COOKIE",
     "Principal",
+    "bearer_token",
+    "ensure_session_not_inactive",
     "extractor_dep",
     "get_current_principal",
     "get_db",
     "get_job_or_404",
+    "get_media_principal",
     "get_optional_principal",
     "get_project_or_404",
     "get_video_or_404",
+    "inactivity_message",
+    "principal_for_token",
     "probe_dep",
     "require_authenticated",
     "require_roles",

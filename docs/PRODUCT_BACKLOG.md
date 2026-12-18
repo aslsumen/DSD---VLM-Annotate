@@ -68,7 +68,7 @@ not person-hours. Team velocity is unknown until Sprint 2 closes, so all sizing 
 | PB-38 | E9 | Bulk review / advanced shortcuts | C | 5 | Deferred | — | |
 | PB-39 | E9 | Active learning / fine-tuning | C | 21 | Deferred | — | Research risk |
 | PB-40 | E9 | Tracking / identity, multi-camera, audio | C | 34 | Deferred | — | Out of scope |
-| PB-41 | E7 | Media authentication for token deployments (signed URLs/cookies) | S | 5 | Not started | 4 | `R-18` — blocks protected deployment |
+| PB-41 | E7 | Media authentication for token deployments (signed URLs/cookies) | S | 5 | Done for session auth (media cookie) | 4 | `R-18` — legacy `VLM_API_TOKEN` mode still cannot play media |
 | PB-42 | E7 | Commit the browser E2E as a repeatable Playwright test | S | 5 | Not started | 4 | Evidence currently not reproducible in CI |
 | PB-43 | E10 | User accounts + email/password authentication (hashed) | M | 8 | Done (API) 2026-11-19 | 3 | USR-1, NFR-11; CE-2: email-only |
 | PB-44 | E10 | Global roles and RBAC middleware (admin / dataset_admin / annotator) | M | 8 | Done (API) 2026-11-19/25 | 3 | USR-2, permissions table |
@@ -87,7 +87,7 @@ not person-hours. Team velocity is unknown until Sprint 2 closes, so all sizing 
 | PB-57 | E13 | Gemini API backend (quota guard, retry, prompt template, validation) | M | 8 | Deferred | 3 | Exists only as the engine's optional verify stage (off in the adapter; little precision gain on Charades-STA, costs recall); not the first detector. Privacy approval R-20 needed only if verify is on |
 | PB-58 | E13 | VideoJev-4B self-hosted backend, low-VRAM profile | M | 13 | In progress | 3–4 | `videojev` adapter integrated 2026-11-16, 8 GB profile `rtx3070.yaml`; real-model smoke on the laptop pending |
 | PB-59 | E13 | Window planning, fusion, hysteresis, completeness flags | M | 8 | Done | 4 | In the engine (`video_grounding/`); SPEC targets checked on held-out long videos 2026-12-04 (PB-70): coverage target met on cooking and on driving's number but driving is weak over chance, see PB-71; Charades-STA is reference only |
-| PB-60 | E7 | Signed media URLs (fixes R-18) | S | 5 | Not started | 4 | NFR-8 |
+| PB-60 | E7 | Signed media URLs (fixes R-18) | S | 5 | Superseded for session auth by the media cookie (PB-41); only needed for CDN delivery | 4 | NFR-8 |
 | PB-61 | E11 | Pagination envelopes for datasets/videos/candidates/users | S | 3 | Partial (API) 2026-12-08 | 4 | NFR-7; `limit`/`offset` now on the search list and both candidate listings (the review screen pages through every candidate since 2026-12-09), but responses are bare lists — no total/count envelope yet, and datasets/videos/users are unpaged |
 | PB-62 | E4 | Thumbnails in the candidate list | C | 2 | Done (UI + API) 2026-12-08 | 5 | REV-1 (thumbnail part; playback at the candidate timestamps stays partial); `GET /api/v1/candidates/{id}/thumbnail` returns one JPEG per request (not stored); the review list uses it since 2026-12-09 |
 | PB-63 | E7 | Docker Compose packaging (API, workers, Postgres, Redis, MinIO, engine) | S | 8 | Not started | 4 | NFR-10 |

@@ -129,7 +129,9 @@ def parse_refinement(text: str, *, model: str | None = None) -> RefinedPrompt:
     )
 
 
-def _generate(prompt: str, instructions: str | None, settings: Any) -> str:
+def _generate(
+    prompt: str, instructions: str | None, settings: Any, *, model: str
+) -> str:
     try:
         from google import genai
         from google.genai import errors as genai_errors
@@ -148,7 +150,7 @@ def _generate(prompt: str, instructions: str | None, settings: Any) -> str:
     )
     try:
         response = client.models.generate_content(
-            model=settings.gemini_model,
+            model=model,
             contents=build_user_prompt(prompt, instructions),
             config=genai_types.GenerateContentConfig(
                 system_instruction=SYSTEM_PROMPT,
@@ -219,4 +221,40 @@ def refine_prompt(
             "GEMINI_NOT_CONFIGURED",
             "Prompt refinement is not configured: set GEMINI_API_KEY in the environment or .env.",
         )
-    return parse_refinement(_generate(prompt, instructions, settings), model=settings.gemini_model)
+    primary = str(getattr(settings, "gemini_model", "") or "").strip()
+    raw_fallbacks = getattr(settings, "gemini_fallback_models", "") or ""
+    if isinstance(raw_fallbacks, str):
+        fallbacks = [part.strip() for part in raw_fallbacks.split(",")]
+    else:  # tolerate a list supplied by a test/deployment override
+        fallbacks = [str(part).strip() for part in raw_fallbacks]
+    models: list[str] = []
+    for candidate in [primary, *fallbacks]:
+        if candidate and candidate not in models:
+            models.append(candidate)
+
+    last_error: PromptRefineError | None = None
+    for index, model in enumerate(models):
+        try:
+            return parse_refinement(
+                _generate(prompt, instructions, settings, model=model), model=model
+            )
+        except PromptRefineError as exc:
+            last_error = exc
+            if not _can_try_fallback(exc) or index == len(models) - 1:
+                raise
+    assert last_error is not None  # pragma: no cover - models always contains one entry
+    raise last_error
+
+
+def _can_try_fallback(error: PromptRefineError) -> bool:
+    """Only transient/provider/model availability errors move to the next model.
+
+    Invalid JSON, empty answers, missing configuration and invalid input are
+    deterministic for this request and should be shown to the user as-is.
+    """
+    if error.code in {"GEMINI_RATE_LIMITED", "GEMINI_UNAVAILABLE"}:
+        return True
+    if error.code != "GEMINI_REQUEST_FAILED":
+        return False
+    status = (error.details or {}).get("provider_status")
+    return status in {0, 404, 429, 500, 502, 503, 504} or status is None

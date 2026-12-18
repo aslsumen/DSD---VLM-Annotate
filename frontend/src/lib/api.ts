@@ -6,6 +6,7 @@
  * raised as `ApiError` carrying the server's `code`, `message` and `details`.
  */
 import type {
+  AdminBenchmarks,
   Dataset,
   Search,
   SearchDetail,
@@ -21,6 +22,7 @@ import type {
   InvitationCreated,
   Job,
   LoginResponse,
+  PasswordResetLink,
   PromptRefineInput,
   PromptRefineResult,
   User,
@@ -141,17 +143,21 @@ function assertWorkspaceToken(token: string): void {
   if (workspace && token !== getStoredToken()) throw new DOMException("Session changed", "AbortError");
 }
 
-let sessionUnauthorized: ((token: string) => void) | undefined;
+let sessionUnauthorized: ((token: string, code?: string) => void) | undefined;
 
-export function watchSessionUnauthorized(listener: (token: string) => void): () => void {
+export function watchSessionUnauthorized(listener: (token: string, code?: string) => void): () => void {
   sessionUnauthorized = listener;
   return () => {
     if (sessionUnauthorized === listener) sessionUnauthorized = undefined;
   };
 }
 
-function reportUnauthorized(status: number, token: string): void {
-  if (status === 401 && token && token === getStoredToken()) sessionUnauthorized?.(token);
+function reportUnauthorized(status: number, token: string, code?: string): void {
+  if (status !== 401 || !token || token !== getStoredToken()) return;
+  // Keep the long-standing one-argument callback for ordinary 401s; only the
+  // dedicated inactivity code needs a second argument for the readable notice.
+  if (code === "SESSION_INACTIVITY_EXPIRED") sessionUnauthorized?.(token, code);
+  else sessionUnauthorized?.(token);
 }
 
 function invalidSessionResponse(): ApiError {
@@ -287,7 +293,6 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   }
   checkAborted();
   if (options.token !== undefined && response.redirected) throw invalidSessionResponse();
-  if (options.token === undefined) reportUnauthorized(response.status, token);
   if (response.ok && options.expectedStatus !== undefined && response.status !== options.expectedStatus) {
     throw new ApiError(response.status, "INVALID_RESPONSE", "The API returned an unexpected status.");
   }
@@ -300,6 +305,13 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     return result;
   } catch (failure) {
     checkAborted();
+    if (
+      options.token === undefined
+      && failure instanceof ApiError
+      && failure.status === 401
+    ) {
+      reportUnauthorized(401, token, failure.code);
+    }
     throw failure;
   }
 }
@@ -465,9 +477,13 @@ export const api = {
   listExports: (datasetId: number, signal?: AbortSignal) =>
     request<DatasetExport[]>(`/datasets/${datasetId}/exports`, { signal }),
 
-  createExport: (datasetId: number, includeUnreviewed: boolean) =>
+  createExport: (
+    datasetId: number,
+    includeUnreviewed: boolean,
+    format: "zip" | "openlabel" | "activitynet" | "thumos" = "zip",
+  ) =>
     request<ExportCreated>(`/datasets/${datasetId}/exports`, {
-      method: "POST", body: { include_unreviewed: includeUnreviewed },
+      method: "POST", body: { include_unreviewed: includeUnreviewed, format },
     }),
 
   deleteExport: (id: number) => request<void>(`/exports/${id}`, { method: "DELETE" }),
@@ -490,8 +506,10 @@ export const api = {
       method: "POST", body: { email, password }, token: "", signal, expectedStatus: 200,
     })),
 
-  logout: (token: string, signal?: AbortSignal): Promise<void> =>
-    request<void>("/auth/logout", { method: "POST", token, signal, expectedStatus: 204 }),
+  logout: (token: string, signal?: AbortSignal): Promise<void> => {
+    if (mediaSession?.token === token) mediaSession = undefined;
+    return request<void>("/auth/logout", { method: "POST", token, signal, expectedStatus: 204 });
+  },
 
   me: async (token: string, signal?: AbortSignal): Promise<User> => {
     const user = await request<unknown>("/auth/me", { signal, token, expectedStatus: 200 });
@@ -509,7 +527,28 @@ export const api = {
   createInvitation: (email: string, role: UserRole): Promise<InvitationCreated> =>
     request<InvitationCreated>("/auth/invitations", { method: "POST", body: { email, role } }),
 
+  createPasswordResetLink: (userId: number): Promise<PasswordResetLink> =>
+    request<PasswordResetLink>("/auth/password-reset/links", {
+      method: "POST", body: { user_id: userId }, expectedStatus: 201,
+    }),
+
+  requestPasswordReset: async (email: string, signal?: AbortSignal): Promise<void> => {
+    await request<unknown>("/auth/password-reset/request", {
+      method: "POST", body: { email }, token: "", signal, expectedStatus: 202,
+    });
+  },
+
+  confirmPasswordReset: async (token: string, newPassword: string, signal?: AbortSignal): Promise<void> => {
+    await request<unknown>("/auth/password-reset/confirm", {
+      method: "POST", body: { token, new_password: newPassword }, token: "", signal, expectedStatus: 200,
+    });
+  },
+
   listUsers: (signal?: AbortSignal): Promise<User[]> => request<User[]>("/auth/users", { signal }),
+
+  /** Admin-only verified benchmarks + plug-and-play adapter evaluation contract. */
+  getAdminBenchmarks: (signal?: AbortSignal): Promise<AdminBenchmarks> =>
+    request<AdminBenchmarks>("/admin/benchmarks", { signal }),
 
   /**
    * Probe used at start-up: succeeds when the deployment does not require a
@@ -562,7 +601,6 @@ function uploadWithProgress(
         reject(error);
         return;
       }
-      reportUnauthorized(xhr.status, token);
       const parsed = parseJson(xhr.responseText);
       if (xhr.status >= 200 && xhr.status < 300) {
         if (!parsed.ok || parsed.value === null) {
@@ -579,6 +617,7 @@ function uploadWithProgress(
         return;
       }
       const body = toErrorBody(parsed.value);
+      if (xhr.status === 401) reportUnauthorized(xhr.status, token, body?.code);
       reject(
         new ApiError(
           xhr.status,
@@ -611,23 +650,92 @@ export function newIdempotencyKey(): string {
   return `job-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-/** Native media elements cannot send a bearer header. Keep the bytes in the workspace lifetime. */
-export async function fetchMedia(path: string, localSignal: AbortSignal): Promise<Blob> {
+// --------------------------------------------------------------------------- //
+// Media playback session
+// --------------------------------------------------------------------------- //
+
+// <video src> cannot send a bearer header. POST /auth/media-session stores the
+// session token in an HttpOnly cookie that only the two media GET routes accept,
+// so the browser can stream with Range requests. Memoised per token: a different
+// token (login as another user, logout) mints again, a failure is not cached.
+let mediaSession: { token: string; ready: Promise<void> } | undefined;
+
+/** Resolves once `<video src>` can authenticate; a no-op without a stored token (dev mode). */
+export function ensureMediaSession(force = false): Promise<void> {
+  const token = getStoredToken();
+  if (!token) {
+    mediaSession = undefined;
+    return Promise.resolve();
+  }
+  if (!force && mediaSession?.token === token) return mediaSession.ready;
+  const entry = {
+    token,
+    ready: request<void>("/auth/media-session", { method: "POST", token, expectedStatus: 204 })
+      .catch((failure: unknown) => {
+        if (mediaSession === entry) mediaSession = undefined;
+        if (failure instanceof ApiError) reportUnauthorized(failure.status, token, failure.code);
+        throw failure;
+      }),
+  };
+  mediaSession = entry;
+  return entry.ready;
+}
+
+/**
+ * A <video> hides HTTP errors behind a generic `error` event. Re-request the first
+ * byte with the bearer header to learn why: resolves to the server's ApiError, or
+ * null when the server serves the media fine (cookie or codec problem).
+ */
+export async function probeMedia(path: string, localSignal: AbortSignal): Promise<ApiError | null> {
+  const url = trustedMediaUrl(path, PLAYBACK_ROUTES);
+  const { token, signal } = workspaceRequest(localSignal);
+  signal?.throwIfAborted();
+  const headers: Record<string, string> = { Range: "bytes=0-0" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  let response: Response;
+  try {
+    response = await fetch(url.href, { headers, signal, cache: "no-store", redirect: "error" });
+  } catch {
+    signal?.throwIfAborted();
+    return networkError();
+  }
+  signal?.throwIfAborted();
+  if (response.ok) {
+    void response.body?.cancel();
+    return null;
+  }
+  const problem = await errorFromResponse(response);
+  reportUnauthorized(response.status, token, problem.code);
+  return problem;
+}
+
+const MEDIA_ROUTES = /^\/(?:videos\/\d+\/stream|candidates\/\d+\/(?:clip|thumbnail)|exports\/\d+\/download)$/;
+const PLAYBACK_ROUTES = /^\/(?:videos\/\d+\/stream|candidates\/\d+\/clip)$/;
+
+/** The bearer token is only ever sent to a same-origin, credential-free URL of a trusted media route. */
+function trustedMediaUrl(path: string, routes: RegExp): URL {
   const origin = window.location.origin;
   const url = URL.canParse(path, origin) ? new URL(path, origin) : null;
   if (!url || !["http:", "https:"].includes(url.protocol) || url.origin !== origin ||
       url.username || url.password || !url.pathname.startsWith(API_BASE + "/") ||
-      !/^\/(?:videos\/\d+\/stream|candidates\/\d+\/(?:clip|thumbnail)|exports\/\d+\/download)$/.test(url.pathname.slice(API_BASE.length))) {
+      !routes.test(url.pathname.slice(API_BASE.length))) {
     throw new ApiError(0, "INVALID_MEDIA_URL", "The requested media address is invalid.");
   }
+  return url;
+}
+
+/** Fetches a whole file as a Blob with the bearer token (thumbnails, export archives; not for playback). */
+export async function fetchMedia(path: string, localSignal: AbortSignal): Promise<Blob> {
+  const url = trustedMediaUrl(path, MEDIA_ROUTES);
   const { token, signal } = workspaceRequest(localSignal);
   signal?.throwIfAborted();
   const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
   const response = await fetch(url.href, { headers, signal, cache: "no-store", redirect: "error" });
   signal?.throwIfAborted();
   if (!response.ok) {
-    reportUnauthorized(response.status, token);
-    throw await errorFromResponse(response);
+    const problem = await errorFromResponse(response);
+    reportUnauthorized(response.status, token, problem.code);
+    throw problem;
   }
   const blob = await response.blob();
   signal?.throwIfAborted();

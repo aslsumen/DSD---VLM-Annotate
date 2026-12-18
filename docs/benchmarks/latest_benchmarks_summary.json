@@ -1,0 +1,962 @@
+{
+  "schema": "vlm-admin-benchmarks-v1",
+  "generated_at": "2026-12-18T19:05:00Z",
+  "title": "Verified model benchmarks and plug-and-play evaluation contract",
+  "scope": "Session-2 real evidence on a matched sample of demo_short (40 s), a real 20 s cooking clip and a real 30 s driving clip, plus a real 10-minute API/worker stress run. The full 53-video held-out GPU rerun was not repeated; its 2026-12-04 result is retained as a clearly labelled historical reference.",
+  "environment": {
+    "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU, 8,188 MiB",
+    "engine_runtime": "WSL2 Ubuntu; Python 3.12.3; torch 2.8.0+cu128",
+    "app_and_scoring": "Windows root .venv, Python 3.14.4, no torch; live Gemini via google-genai",
+    "model": "VideoJev-4B (local weights, 8.4 GB, not committed); Gemini models via API key (never committed)",
+    "cold_load_note": "First real GPU process: 249.99 s model load (cold OS page cache); subsequent processes 135.4-234.0 s (warm page cache). Warm/cold are not like-for-like."
+  },
+  "kpi_runs": [
+    {
+      "id": "demo_videojev_raw_improved",
+      "video": "demo_short",
+      "duration_seconds": 40.0,
+      "model": "VideoJev-4B",
+      "algorithm_mode": "improved",
+      "prompt_mode": "raw",
+      "evidence_scope": "real GPU (WSL)",
+      "metrics": {
+        "event_recall_iou03": 1.0,
+        "event_recall_iou05": 1.0,
+        "event_recall_overlap0": 1.0,
+        "coverage": 1.0,
+        "temporal_miou": 0.838235,
+        "complete_clip_rate": 1.0,
+        "complete_clip_rate_strict": 0.0,
+        "false_positives_iou03": 0,
+        "precision_at_iou03": 1.0,
+        "candidate_seconds": 32.5,
+        "review_load": 0.8125,
+        "candidate_minutes_per_video_hour": 48.75
+      },
+      "runtime": {
+        "cold_load_seconds": 249.994,
+        "time_to_first_clip_seconds": 385.869,
+        "total_processing_seconds": 386.043,
+        "real_time_factor": 9.651075,
+        "peak_vram_mb": 7556.78,
+        "oom_downgrades": 0,
+        "failed_window_attempts": 0,
+        "permanent_failed_windows": 0,
+        "errors": []
+      }
+    },
+    {
+      "id": "demo_videojev_raw_baseline",
+      "video": "demo_short",
+      "duration_seconds": 40.0,
+      "model": "VideoJev-4B",
+      "algorithm_mode": "baseline",
+      "prompt_mode": "raw",
+      "evidence_scope": "real GPU (WSL)",
+      "metrics": {
+        "event_recall_iou03": 1.0,
+        "event_recall_iou05": 1.0,
+        "event_recall_overlap0": 1.0,
+        "coverage": 1.0,
+        "temporal_miou": 0.857143,
+        "complete_clip_rate": 1.0,
+        "complete_clip_rate_strict": 1.0,
+        "false_positives_iou03": 0,
+        "precision_at_iou03": 1.0,
+        "candidate_seconds": 35.0,
+        "review_load": 0.875,
+        "candidate_minutes_per_video_hour": 52.5
+      },
+      "runtime": {
+        "cold_load_seconds": 135.428,
+        "time_to_first_clip_seconds": 234.467,
+        "total_processing_seconds": 234.586,
+        "real_time_factor": 5.86465,
+        "peak_vram_mb": 7557.33,
+        "oom_downgrades": 0,
+        "failed_window_attempts": 0,
+        "permanent_failed_windows": 0,
+        "errors": []
+      }
+    },
+    {
+      "id": "demo_videojev_refined_improved",
+      "video": "demo_short",
+      "duration_seconds": 40.0,
+      "model": "VideoJev-4B",
+      "algorithm_mode": "improved",
+      "prompt_mode": "refined",
+      "evidence_scope": "real GPU (WSL)",
+      "metrics": {
+        "event_recall_iou03": 1.0,
+        "event_recall_iou05": 1.0,
+        "event_recall_overlap0": 1.0,
+        "coverage": 1.0,
+        "temporal_miou": 0.820896,
+        "complete_clip_rate": 1.0,
+        "complete_clip_rate_strict": 0.0,
+        "false_positives_iou03": 0,
+        "precision_at_iou03": 1.0,
+        "candidate_seconds": 31.0,
+        "review_load": 0.775,
+        "candidate_minutes_per_video_hour": 46.5
+      },
+      "runtime": {
+        "cold_load_seconds": 180.375,
+        "time_to_first_clip_seconds": 260.673,
+        "total_processing_seconds": 260.812,
+        "real_time_factor": 6.5203,
+        "peak_vram_mb": 7471.44,
+        "oom_downgrades": 0,
+        "failed_window_attempts": 0,
+        "permanent_failed_windows": 0,
+        "errors": []
+      }
+    },
+    {
+      "id": "demo_gemini_raw",
+      "video": "demo_short",
+      "duration_seconds": 40.0,
+      "model": "Gemini 3.5-flash-lite",
+      "algorithm_mode": "n/a (label only)",
+      "prompt_mode": "raw",
+      "evidence_scope": "live API",
+      "metrics": {
+        "event_recall_iou03": 0.0,
+        "event_recall_iou05": 0.0,
+        "event_recall_overlap0": 1.0,
+        "coverage": 0.0,
+        "temporal_miou": 0.121212,
+        "complete_clip_rate": null,
+        "complete_clip_rate_strict": null,
+        "false_positives_iou03": 1,
+        "precision_at_iou03": 0.0,
+        "candidate_seconds": 7.0,
+        "review_load": 0.175,
+        "candidate_minutes_per_video_hour": 10.5
+      },
+      "runtime": {
+        "cold_load_seconds": 0.0,
+        "time_to_first_clip_seconds": null,
+        "total_processing_seconds": 16.828,
+        "real_time_factor": 0.4207,
+        "peak_vram_mb": null,
+        "oom_downgrades": 0,
+        "failed_window_attempts": 0,
+        "permanent_failed_windows": 0,
+        "errors": []
+      }
+    },
+    {
+      "id": "demo_gemini_refined",
+      "video": "demo_short",
+      "duration_seconds": 40.0,
+      "model": "Gemini 3.5-flash-lite",
+      "algorithm_mode": "n/a (label only)",
+      "prompt_mode": "refined",
+      "evidence_scope": "live API",
+      "metrics": {
+        "event_recall_iou03": 1.0,
+        "event_recall_iou05": 1.0,
+        "event_recall_overlap0": 1.0,
+        "coverage": 1.0,
+        "temporal_miou": 0.810811,
+        "complete_clip_rate": 1.0,
+        "complete_clip_rate_strict": 1.0,
+        "false_positives_iou03": 0,
+        "precision_at_iou03": 1.0,
+        "candidate_seconds": 37.0,
+        "review_load": 0.925,
+        "candidate_minutes_per_video_hour": 55.5
+      },
+      "runtime": {
+        "cold_load_seconds": 0.0,
+        "time_to_first_clip_seconds": null,
+        "total_processing_seconds": 5.706,
+        "real_time_factor": 0.14265,
+        "peak_vram_mb": null,
+        "oom_downgrades": 0,
+        "failed_window_attempts": 0,
+        "permanent_failed_windows": 0,
+        "errors": []
+      }
+    },
+    {
+      "id": "cooking_clip_videojev_raw_improved",
+      "video": "cooking clip (7D4uMKxLDT0 62-82 s)",
+      "duration_seconds": 20.0,
+      "model": "VideoJev-4B",
+      "algorithm_mode": "improved",
+      "prompt_mode": "raw",
+      "evidence_scope": "real GPU (WSL)",
+      "metrics": {
+        "event_recall_iou03": 1.0,
+        "event_recall_iou05": 0.0,
+        "event_recall_overlap0": 1.0,
+        "coverage": 0.0,
+        "temporal_miou": 0.433333,
+        "complete_clip_rate": 0.0,
+        "complete_clip_rate_strict": 0.0,
+        "false_positives_iou03": 0,
+        "precision_at_iou03": 1.0,
+        "candidate_seconds": 6.5,
+        "review_load": 0.325,
+        "candidate_minutes_per_video_hour": 19.5
+      },
+      "runtime": {
+        "cold_load_seconds": 184.665,
+        "time_to_first_clip_seconds": 251.584,
+        "total_processing_seconds": 251.687,
+        "real_time_factor": 12.58435,
+        "peak_vram_mb": 7471.77,
+        "oom_downgrades": 0,
+        "failed_window_attempts": 0,
+        "permanent_failed_windows": 0,
+        "errors": []
+      }
+    },
+    {
+      "id": "cooking_clip_videojev_raw_baseline",
+      "video": "cooking clip (7D4uMKxLDT0 62-82 s)",
+      "duration_seconds": 20.0,
+      "model": "VideoJev-4B",
+      "algorithm_mode": "baseline",
+      "prompt_mode": "raw",
+      "evidence_scope": "real GPU (WSL)",
+      "metrics": {
+        "event_recall_iou03": 1.0,
+        "event_recall_iou05": 1.0,
+        "event_recall_overlap0": 1.0,
+        "coverage": 1.0,
+        "temporal_miou": 0.833333,
+        "complete_clip_rate": 1.0,
+        "complete_clip_rate_strict": 0.0,
+        "false_positives_iou03": 0,
+        "precision_at_iou03": 1.0,
+        "candidate_seconds": 12.5,
+        "review_load": 0.625,
+        "candidate_minutes_per_video_hour": 37.5
+      },
+      "runtime": {
+        "cold_load_seconds": 195.875,
+        "time_to_first_clip_seconds": 266.57,
+        "total_processing_seconds": 266.76,
+        "real_time_factor": 13.338,
+        "peak_vram_mb": 7067.56,
+        "oom_downgrades": 0,
+        "failed_window_attempts": 0,
+        "permanent_failed_windows": 0,
+        "errors": []
+      }
+    },
+    {
+      "id": "cooking_clip_gemini_raw",
+      "video": "cooking clip (7D4uMKxLDT0 62-82 s)",
+      "duration_seconds": 20.0,
+      "model": "Gemini 3.5-flash-lite",
+      "algorithm_mode": "n/a (label only)",
+      "prompt_mode": "raw",
+      "evidence_scope": "live API",
+      "metrics": {
+        "event_recall_iou03": 0.0,
+        "event_recall_iou05": 0.0,
+        "event_recall_overlap0": 1.0,
+        "coverage": 0.0,
+        "temporal_miou": 0.2,
+        "complete_clip_rate": null,
+        "complete_clip_rate_strict": null,
+        "false_positives_iou03": 1,
+        "precision_at_iou03": 0.0,
+        "candidate_seconds": 3.0,
+        "review_load": 0.15,
+        "candidate_minutes_per_video_hour": 9.0
+      },
+      "runtime": {
+        "cold_load_seconds": 0.0,
+        "time_to_first_clip_seconds": null,
+        "total_processing_seconds": 6.448,
+        "real_time_factor": 0.3224,
+        "peak_vram_mb": null,
+        "oom_downgrades": 0,
+        "failed_window_attempts": 0,
+        "permanent_failed_windows": 0,
+        "errors": []
+      }
+    },
+    {
+      "id": "cooking_clip_gemini_refined",
+      "video": "cooking clip (7D4uMKxLDT0 62-82 s)",
+      "duration_seconds": 20.0,
+      "model": "Gemini 3.5-flash-lite",
+      "algorithm_mode": "n/a (label only)",
+      "prompt_mode": "refined",
+      "evidence_scope": "live API",
+      "metrics": {
+        "event_recall_iou03": 0.0,
+        "event_recall_iou05": 0.0,
+        "event_recall_overlap0": 1.0,
+        "coverage": 0.0,
+        "temporal_miou": 0.266667,
+        "complete_clip_rate": null,
+        "complete_clip_rate_strict": null,
+        "false_positives_iou03": 1,
+        "precision_at_iou03": 0.0,
+        "candidate_seconds": 4.0,
+        "review_load": 0.2,
+        "candidate_minutes_per_video_hour": 12.0
+      },
+      "runtime": {
+        "cold_load_seconds": 0.0,
+        "time_to_first_clip_seconds": null,
+        "total_processing_seconds": 7.726,
+        "real_time_factor": 0.3863,
+        "peak_vram_mb": null,
+        "oom_downgrades": 0,
+        "failed_window_attempts": 0,
+        "permanent_failed_windows": 0,
+        "errors": []
+      }
+    },
+    {
+      "id": "driving_clip_videojev_raw_improved",
+      "video": "driving clip (2014-06-25-16-45-34 65-95 s)",
+      "duration_seconds": 30.0,
+      "model": "VideoJev-4B",
+      "algorithm_mode": "improved",
+      "prompt_mode": "raw",
+      "evidence_scope": "real GPU (WSL)",
+      "metrics": {
+        "event_recall_iou03": 1.0,
+        "event_recall_iou05": 0.0,
+        "event_recall_overlap0": 1.0,
+        "coverage": 1.0,
+        "temporal_miou": 0.491667,
+        "complete_clip_rate": 1.0,
+        "complete_clip_rate_strict": 1.0,
+        "false_positives_iou03": 0,
+        "precision_at_iou03": 1.0,
+        "candidate_seconds": 30.0,
+        "review_load": 1.0,
+        "candidate_minutes_per_video_hour": 60.0
+      },
+      "runtime": {
+        "cold_load_seconds": 203.094,
+        "time_to_first_clip_seconds": 292.419,
+        "total_processing_seconds": 292.578,
+        "real_time_factor": 9.7526,
+        "peak_vram_mb": 7556.78,
+        "oom_downgrades": 0,
+        "failed_window_attempts": 0,
+        "permanent_failed_windows": 0,
+        "errors": []
+      }
+    },
+    {
+      "id": "driving_clip_videojev_raw_baseline",
+      "video": "driving clip (2014-06-25-16-45-34 65-95 s)",
+      "duration_seconds": 30.0,
+      "model": "VideoJev-4B",
+      "algorithm_mode": "baseline",
+      "prompt_mode": "raw",
+      "evidence_scope": "real GPU (WSL)",
+      "metrics": {
+        "event_recall_iou03": 1.0,
+        "event_recall_iou05": 0.0,
+        "event_recall_overlap0": 1.0,
+        "coverage": 1.0,
+        "temporal_miou": 0.491667,
+        "complete_clip_rate": 1.0,
+        "complete_clip_rate_strict": 1.0,
+        "false_positives_iou03": 0,
+        "precision_at_iou03": 1.0,
+        "candidate_seconds": 30.0,
+        "review_load": 1.0,
+        "candidate_minutes_per_video_hour": 60.0
+      },
+      "runtime": {
+        "cold_load_seconds": 234.024,
+        "time_to_first_clip_seconds": 318.586,
+        "total_processing_seconds": 318.706,
+        "real_time_factor": 10.623533,
+        "peak_vram_mb": 7323.0,
+        "oom_downgrades": 0,
+        "failed_window_attempts": 0,
+        "permanent_failed_windows": 0,
+        "errors": []
+      }
+    },
+    {
+      "id": "driving_clip_gemini_raw",
+      "video": "driving clip (2014-06-25-16-45-34 65-95 s)",
+      "duration_seconds": 30.0,
+      "model": "Gemini 3.5-flash-lite",
+      "algorithm_mode": "n/a (label only)",
+      "prompt_mode": "raw",
+      "evidence_scope": "live API",
+      "metrics": {
+        "event_recall_iou03": 1.0,
+        "event_recall_iou05": 0.0,
+        "event_recall_overlap0": 1.0,
+        "coverage": 1.0,
+        "temporal_miou": 0.491667,
+        "complete_clip_rate": 1.0,
+        "complete_clip_rate_strict": 1.0,
+        "false_positives_iou03": 0,
+        "precision_at_iou03": 1.0,
+        "candidate_seconds": 30.0,
+        "review_load": 1.0,
+        "candidate_minutes_per_video_hour": 60.0
+      },
+      "runtime": {
+        "cold_load_seconds": 0.0,
+        "time_to_first_clip_seconds": null,
+        "total_processing_seconds": 5.587,
+        "real_time_factor": 0.186233,
+        "peak_vram_mb": null,
+        "oom_downgrades": 0,
+        "failed_window_attempts": 0,
+        "permanent_failed_windows": 0,
+        "errors": []
+      }
+    },
+    {
+      "id": "driving_clip_gemini_refined",
+      "video": "driving clip (2014-06-25-16-45-34 65-95 s)",
+      "duration_seconds": 30.0,
+      "model": "Gemini 3.5-flash-lite",
+      "algorithm_mode": "n/a (label only)",
+      "prompt_mode": "refined",
+      "evidence_scope": "live API",
+      "metrics": {
+        "event_recall_iou03": 1.0,
+        "event_recall_iou05": 1.0,
+        "event_recall_overlap0": 1.0,
+        "coverage": 1.0,
+        "temporal_miou": 0.615385,
+        "complete_clip_rate": 0.0,
+        "complete_clip_rate_strict": 0.0,
+        "false_positives_iou03": 1,
+        "precision_at_iou03": 0.5,
+        "candidate_seconds": 26.0,
+        "review_load": 0.866667,
+        "candidate_minutes_per_video_hour": 52.0
+      },
+      "runtime": {
+        "cold_load_seconds": 0.0,
+        "time_to_first_clip_seconds": null,
+        "total_processing_seconds": 5.033,
+        "real_time_factor": 0.167767,
+        "peak_vram_mb": null,
+        "oom_downgrades": 0,
+        "failed_window_attempts": 0,
+        "permanent_failed_windows": 0,
+        "errors": []
+      }
+    }
+  ],
+  "model_selection": {
+    "audited_at": "2026-12-18",
+    "listed_model_count": 34,
+    "primary": "gemini-3.5-flash-lite",
+    "fallback": "gemini-3.1-flash-lite",
+    "method": "Live Models.list() discovery + callability probes + Task A refinement (5 raw prompts) + Task B detection on downscaled JPEG frames (1 fps, max side 384 px) for demo_short (40 s) and two real 20/30 s clips. Sequential calls, one retry policy (3 attempts on transient 429/5xx/timeout).",
+    "cost_note": "Provider billing/price is not exposed by the API. Token usage is reported as the cost proxy: 3.5-flash-lite 555-590 total tokens per refinement (avg 568.4) and 3.1-flash-lite 592-606 (avg 596.6); detection usage is in raw JSON. No paid invoice or per-image price was available offline, so no monetary estimate is claimed.",
+    "candidates": [
+      {
+        "model": "gemini-3.5-flash-lite",
+        "role": "Primary",
+        "decision": "Selected as primary",
+        "listed": true,
+        "callable": true,
+        "probe": "OK",
+        "refine_success": 5,
+        "refine_attempts": 5,
+        "refine_median_latency_s": 5.285,
+        "detect_success": 3,
+        "detect_attempts": 3,
+        "detect_median_latency_s": 7.076,
+        "detect_recall_iou03": 1,
+        "detect_recall_iou05": 0.6667,
+        "detect_mean_temporal_iou": 0.6705,
+        "detect_false_positives": 0,
+        "detect_precision": 1.0,
+        "note": "Won live detection quality (3/3 clips, R@IoU0.3 1.0, mean IoU 0.671, 0 false positives) and 5/5 refinement success."
+      },
+      {
+        "model": "gemini-3.1-flash-lite",
+        "role": "Fallback",
+        "decision": "Selected as audited fallback",
+        "listed": true,
+        "callable": true,
+        "probe": "OK",
+        "refine_success": 5,
+        "refine_attempts": 5,
+        "refine_median_latency_s": 0.941,
+        "detect_success": 3,
+        "detect_attempts": 3,
+        "detect_median_latency_s": 6.693,
+        "detect_recall_iou03": 0.6667,
+        "detect_recall_iou05": 0.6667,
+        "detect_mean_temporal_iou": 0.5148,
+        "detect_false_positives": 1,
+        "detect_precision": 0.6667,
+        "note": "Faster (median refine 0.94 s vs 5.29 s) and reliable 3/3; lower mean IoU 0.515 and one false positive. Used automatically on transient primary errors."
+      },
+      {
+        "model": "gemini-helium",
+        "role": "Experimental",
+        "decision": "Rejected: slow/flaky",
+        "listed": true,
+        "callable": true,
+        "probe": "text probe OK 0.87s; full audit slow/flaky for detection",
+        "refine_success": 5,
+        "refine_attempts": 5,
+        "refine_median_latency_s": 3.823,
+        "detect_success": 1,
+        "detect_attempts": 3,
+        "detect_median_latency_s": 123.418,
+        "detect_recall_iou03": 1,
+        "detect_recall_iou05": 1,
+        "detect_mean_temporal_iou": 0.8108,
+        "detect_false_positives": 0,
+        "detect_precision": 1.0,
+        "note": "Text probe OK, but 1/3 detection (demo 123.4 s; cooking connection reset; driving DNS error)."
+      },
+      {
+        "model": "gemini-4-hydrogen",
+        "role": "Experimental",
+        "decision": "Rejected: slow/unreliable",
+        "listed": true,
+        "callable": true,
+        "probe": "text probe OK 3.31s; full audit suffered DNS/connection errors and long timeouts",
+        "refine_success": 0,
+        "refine_attempts": 5,
+        "refine_median_latency_s": null,
+        "detect_success": 2,
+        "detect_attempts": 3,
+        "detect_median_latency_s": 63.349,
+        "detect_recall_iou03": 0,
+        "detect_recall_iou05": 0,
+        "detect_mean_temporal_iou": 0.1333,
+        "detect_false_positives": 1,
+        "detect_precision": 0.0,
+        "note": "0/5 refinements completed and 2/3 detection attempts completed; demo timeout 198.7 s."
+      }
+    ],
+    "eliminated": [
+      {
+        "model": "gemini-2.5-flash-lite",
+        "reason": "404: no longer available to new users"
+      },
+      {
+        "model": "gemini-2.5-flash",
+        "reason": "404: no longer available to new users"
+      },
+      {
+        "model": "gemini-3.6-flash",
+        "reason": "504 deadline exceeded during audit window"
+      },
+      {
+        "model": "gemini-3.7-flash",
+        "reason": "503 high demand / 504 deadline exceeded during audit window"
+      },
+      {
+        "model": "gemini-3.8-flash",
+        "reason": "504 deadline exceeded during audit window"
+      },
+      {
+        "model": "gemini-4-argon",
+        "reason": "404 no longer available"
+      },
+      {
+        "model": "gemini-4-neon",
+        "reason": "429 quota exceeded"
+      }
+    ]
+  },
+  "tuning_note": {
+    "status": "open for review",
+    "summary": "On the three real Session-2 clips, VideoJev baseline matched or beat improved on every quality metric: demo mIoU 0.857 vs 0.838 (strict CCR 1 vs 0); cooking mIoU 0.833 + R@IoU0.5 1.0 + CCR 1.0 vs 0.433 / 0 / 0; driving identical [0,30] and mIoU 0.492 in both. No OOM, 0 failed windows. The prior Phase-5A Charades-STA paired ablations favour improved for recall on larger query sets (59.8% -> 67.2%; 822-query threshold rerun 69.0% -> 77.1%). Default was not flipped from three clips; confirm with a full-video benchmark."
+  },
+  "raw_vs_refined_examples": [
+    {
+      "video_id": "demo_short",
+      "model": "gemini-3.5-flash-lite (live)",
+      "gt_interval_s": [
+        5.0,
+        35.0
+      ],
+      "raw_prompt": "add salt rice wine soy sauce and corn starch to a bowl and mix",
+      "refined_prompt": "add salt, rice wine, soy sauce, and corn starch to a bowl and mix them together",
+      "raw_prediction_s": [
+        31.0,
+        38.0
+      ],
+      "raw_iou": 0.1212,
+      "raw_recall_iou03": 0,
+      "raw_recall_iou05": 0,
+      "refined_prediction_s": [
+        1.0,
+        38.0
+      ],
+      "refined_iou": 0.8108,
+      "refined_recall_iou03": 1,
+      "refined_recall_iou05": 1,
+      "iou_delta": 0.6896,
+      "note": "Raw Gemini missed the event at IoU>=0.3 (predicted tail only); the real refined prompt moved the candidate onto the full event and removed the false positive."
+    },
+    {
+      "video_id": "demo_short",
+      "model": "VideoJev-4B improved (real GPU)",
+      "gt_interval_s": [
+        5.0,
+        35.0
+      ],
+      "raw_prompt": "add salt rice wine soy sauce and corn starch to a bowl and mix",
+      "refined_prompt": "add salt, rice wine, soy sauce, and corn starch to a bowl and mix them together",
+      "raw_prediction_s": [
+        1.0,
+        33.5
+      ],
+      "raw_iou": 0.8382,
+      "raw_recall_iou03": 1,
+      "raw_recall_iou05": 1,
+      "refined_prediction_s": [
+        1.5,
+        32.5
+      ],
+      "refined_iou": 0.8209,
+      "refined_recall_iou03": 1,
+      "refined_recall_iou05": 1,
+      "iou_delta": -0.0173,
+      "note": "VideoJev already found the event with the raw prompt; refinement produced a small boundary shift and no recall/CCR gain on this clip."
+    },
+    {
+      "video_id": "driving_clip (2014-06-25-16-45-34_stereo_centre_02, 65-95 s)",
+      "model": "gemini-3.5-flash-lite (live)",
+      "gt_interval_s": [
+        3.6666666667,
+        18.4166666667
+      ],
+      "raw_prompt": "the ego vehicle is stopped",
+      "refined_prompt": "The ego vehicle is stopped.",
+      "raw_prediction_s": [
+        0.0,
+        30.0
+      ],
+      "raw_iou": 0.4917,
+      "raw_recall_iou03": 1,
+      "raw_recall_iou05": 0,
+      "refined_prediction_s": [
+        0.0,
+        15.0
+      ],
+      "refined_iou": 0.6154,
+      "refined_recall_iou03": 1,
+      "refined_recall_iou05": 1,
+      "iou_delta": 0.1237,
+      "note": "Refinement improved best IoU (0.492 -> 0.615) and R@IoU0.5, but returned a second interval that is a false positive at IoU>=0.3 and shortened the true interval enough to miss CCR 2 s tolerance; a real precision/boundary trade-off."
+    },
+    {
+      "video_id": "cooking_clip (7D4uMKxLDT0, 62-82 s)",
+      "model": "gemini-3.5-flash-lite (live)",
+      "gt_interval_s": [
+        3.0,
+        18.0
+      ],
+      "raw_prompt": "mix egg whites and olive oil together",
+      "refined_prompt": "mixing egg whites and olive oil together",
+      "raw_prediction_s": [
+        11.0,
+        14.0
+      ],
+      "raw_iou": 0.2,
+      "raw_recall_iou03": 0,
+      "raw_recall_iou05": 0,
+      "refined_prediction_s": [
+        9.0,
+        13.0
+      ],
+      "refined_iou": 0.2667,
+      "refined_recall_iou03": 0,
+      "refined_recall_iou05": 0,
+      "iou_delta": 0.0667,
+      "note": "Both predictions were shorter than the 15 s GT event (IoU < 0.3); refined improved IoU slightly (0.200 -> 0.267) but did not recover R@IoU0.3."
+    }
+  ],
+  "long_video_stress": {
+    "dataset": "long_10min",
+    "video_seconds": 600.0,
+    "prompt": "mix egg whites and olive oil together",
+    "gt_interval_s": [
+      65.0,
+      80.0
+    ],
+    "final_status": "done",
+    "queue_wait_s": 56.9,
+    "job_elapsed_s": 334.9,
+    "stages": {
+      "queued": {
+        "seconds": 56.9,
+        "processed": null,
+        "total": null
+      },
+      "preparing": {
+        "seconds": 0.3,
+        "processed": null,
+        "total": null
+      },
+      "scanning": {
+        "seconds": 267.6,
+        "processed": 30,
+        "total": 30
+      },
+      "refining": {
+        "seconds": 64.3,
+        "processed": 7,
+        "total": null
+      },
+      "finalizing": {
+        "seconds": 0.2,
+        "processed": null,
+        "total": null
+      },
+      "clips": {
+        "seconds": 2.3,
+        "processed": 3,
+        "total": 3
+      }
+    },
+    "engine": {
+      "window_counts": {
+        "coarse.succeeded": 30,
+        "refine.succeeded": 7
+      },
+      "inference_ms_total": 302381.73410400125,
+      "peak_vram_mb": 7556.76,
+      "oom_downgrades": 0,
+      "failed_attempts": 0,
+      "permanent_failed_windows": 0
+    },
+    "candidates": {
+      "gt_events": 1,
+      "best_iou": 0.4667,
+      "recall_iou03": 1.0,
+      "recall_iou05": 0.0,
+      "coverage": 0.0,
+      "ccr": 0.0,
+      "predicted_events": 3,
+      "false_positives_iou03": 2,
+      "precision_at_iou03": 0.3333,
+      "review_load": 0.0383,
+      "candidate_seconds": 23.0
+    },
+    "cooperative_cancel_restart": {
+      "search": "cooking clip 20 s",
+      "cancel_http": 200,
+      "after_cancel": {
+        "status": "failed",
+        "canceled_videos": 1,
+        "error_message": "Job canceled"
+      },
+      "retry_http": 202,
+      "retry_status": "done",
+      "retry_elapsed_s": 10.8
+    },
+    "limitations": "20-minute and 30-minute long runs were not executed. Progressive candidates for a single long job appear at completion; multi-video progressive review is verified in the Reviewer/QA path."
+  },
+  "historical_reference": {
+    "label": "HISTORICAL REFERENCE ONLY — 2026-12-04 full 53-video held-out run; NOT regenerated in Session 2/3",
+    "videos": 53,
+    "cooking": {
+      "videos": 33,
+      "coverage": 0.903,
+      "ci_low": 0.858,
+      "chance": 0.208,
+      "review_load": 0.21,
+      "iou_recall_03": 0.863,
+      "ccr": 0.79
+    },
+    "driving": {
+      "videos": 20,
+      "coverage": 0.895,
+      "ci_low": 0.858,
+      "chance": 0.673,
+      "review_load": 0.591,
+      "iou_recall_03": 0.475,
+      "ccr": 0.87
+    },
+    "caveat": "Kept as prior held-out context; not comparable to the traceable real matched sample above. Driving coverage meets the 0.85 target on the number but is weak over chance."
+  },
+  "adapter_contract": {
+    "adapter_protocol": {
+      "module": "backend/app/adapters/__init__.py (VLMAdapter protocol)",
+      "members": [
+        {
+          "name": "name",
+          "type": "str",
+          "description": "Stable adapter id used by SearchCreate.adapter_name."
+        },
+        {
+          "name": "version",
+          "type": "str",
+          "description": "Model/runtime version recorded on jobs and exports."
+        },
+        {
+          "name": "requires_gpu",
+          "type": "bool",
+          "description": "Whether the backend needs a local GPU worker."
+        },
+        {
+          "name": "is_available()",
+          "type": "bool",
+          "description": "Checks credentials/engine installation; the API still queues jobs when unavailable and the worker fails them explicitly."
+        },
+        {
+          "name": "propose(request)",
+          "type": "list[ProposedInterval]",
+          "description": "Runs detection for one video and one prompt; worker adds ranking/fusion only where the adapter contract requires it."
+        }
+      ],
+      "request_fields": [
+        "video_path",
+        "duration_seconds",
+        "action_text",
+        "max_candidates",
+        "min_duration_seconds",
+        "max_duration_seconds",
+        "params",
+        "work_dir",
+        "progress",
+        "on_stage",
+        "feature_cache_dir"
+      ],
+      "proposal_fields": [
+        "start_seconds",
+        "end_seconds",
+        "score",
+        "notes"
+      ],
+      "current_adapters": [
+        "mock (explicit synthetic placeholder; never real detection)",
+        "gemini (cloud API, downscaled JPEG frame batches)",
+        "videojev (local VideoJev-4B GPU probability curves)"
+      ],
+      "register_in": "backend/app/adapters/registry.py and list it from GET /api/v1/adapters"
+    },
+    "benchmark_entry_point": {
+      "script": "scripts/benchmark_kpis.py",
+      "description": "Command-line benchmark harness and deterministic, model-free KPI scorer; writes JSON + CSV instead of manual spreadsheets.",
+      "commands": [
+        "python scripts/benchmark_kpis.py --model videojev --dataset cooking --prompt-mode raw --algorithm-mode improved --run",
+        "python scripts/benchmark_kpis.py --model gemini --dataset demo --prompt-mode refined --refined-prompts eval_results/raw_to_refined.json --run",
+        "python scripts/build_benchmarks_snapshot.py   # refresh docs/benchmarks/latest_benchmarks_summary.json after new runs"
+      ],
+      "flags": [
+        "--model",
+        "--dataset",
+        "--prompt-mode raw|refined",
+        "--algorithm-mode baseline|improved",
+        "--max-videos",
+        "--run",
+        "--force",
+        "--refined-prompts",
+        "--predictions-root",
+        "--out-dir",
+        "--data-dir",
+        "--gt-dir",
+        "--tag"
+      ],
+      "outputs": [
+        "kpi_<model>_<dataset>_<prompt_mode>_<algorithm_mode>.json",
+        "kpi_...csv",
+        "kpi_..._per_video.csv",
+        "per-unit events.json + manifest.json + metrics.json under the predictions root"
+      ],
+      "extension_steps": [
+        "1. Implement the adapter protocol for the new model under backend/app/adapters/ and register it.",
+        "2. Add a runner branch in scripts/benchmark_kpis.py (or point --engine-bin at a CLI that emits the same events.json contract) and allow its --model id.",
+        "3. Run the command with --dataset cooking|driving|long|demo and --run; the existing scorer emits the KPI JSON/CSV automatically.",
+        "4. Rebuild the committed snapshot with scripts/build_benchmarks_snapshot.py; the Admin Benchmarks tab serves it on every fresh clone."
+      ]
+    },
+    "kpi_json_schema": {
+      "version": "kpi_benchmark_v1",
+      "required_sections": [
+        "config",
+        "aggregate",
+        "units",
+        "runtime",
+        "metric_definitions",
+        "errors"
+      ],
+      "config_fields": [
+        "model",
+        "dataset",
+        "prompt_mode",
+        "algorithm_mode",
+        "max_videos",
+        "refined_prompts_map",
+        "tag"
+      ],
+      "aggregate_metrics": [
+        "n_units",
+        "video_seconds",
+        "prompts_evaluated",
+        "gt_events",
+        "predicted_events",
+        "event_recall_iou03",
+        "event_recall_iou05",
+        "event_recall_overlap0",
+        "coverage",
+        "temporal_miou",
+        "complete_clip_rate",
+        "complete_clip_rate_strict",
+        "false_positives_iou03",
+        "precision_at_iou03",
+        "candidate_seconds",
+        "review_load",
+        "candidate_minutes_per_video_hour",
+        "permanent_failed_windows",
+        "failed_window_attempts"
+      ],
+      "runtime_fields": [
+        "cold_load_seconds",
+        "time_to_first_clip_seconds",
+        "total_processing_seconds",
+        "video_seconds",
+        "speed_ratio",
+        "real_time_factor",
+        "peak_vram_mb",
+        "oom_downgrades",
+        "failed_window_attempts",
+        "permanent_failed_windows",
+        "errors"
+      ],
+      "unit_fields": [
+        "unit_id",
+        "video_id",
+        "duration_seconds",
+        "prompt_count",
+        "gt_events",
+        "predicted_events",
+        "event_recall_iou03",
+        "temporal_miou",
+        "complete_clip_rate",
+        "false_positives_iou03"
+      ],
+      "scoring": "Deterministic model-free scorer; KPI semantics and formulas are repeated in the kpi JSON metric_definitions and video_grounding/docs/EVALUATION.md."
+    },
+    "historical_boundary": "The contract exposes the harness and adapter interface; adding a future model still requires its adapter implementation plus credentials/weights. Current --model choices are videojev and gemini; the two-step extension path is in extension_steps."
+  },
+  "verifier_architecture": {
+    "status": "deferred_to_future_work",
+    "mvp_consolidation": "Each reviewer's verdict is stored independently per (candidate_id, reviewer_user_id). MVP export consolidates one decision per candidate by latest reviewed_at, tie-broken by highest annotation id; annotation_count and reviewer identities are handled per the PII contract.",
+    "extension_hook": "backend/app/services/pipeline.py export consolidation step and backend/app/services/review.py latest_annotations_by_candidate; a future verifier adjudication strategy plugs in there and can add an adjudicated decision without changing storage."
+  },
+  "evidence_notes": [
+    "All numbers are from real GPU or live Gemini calls; mock output is never used in this snapshot.",
+    "Provider billing is not exposed; token counts are the cost proxy. Gemini has no local VRAM or cold-load readout.",
+    "Fresh-clone portability: this committed snapshot is served by the Admin Benchmarks API; local benchmark_kpis files may overlay extra runs without changing the committed evidence."
+  ]
+}
