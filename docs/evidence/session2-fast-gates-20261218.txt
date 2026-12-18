@@ -1,0 +1,9 @@
+All checks passed!
+BACKEND_RUFF=0
+496 passed, 9 skipped in 262.92s (0:04:22)
+BACKEND_PYTEST=0
+Test Files  25 passed (25)
+Tests  318 passed (318)
+FRONTEND_TEST=0
+' built in 1.35s
+FRONTEND_BUILD=0

@@ -1,0 +1,230 @@
+﻿# Acceptance Test Report - VLM Annotate (DSD) - 18 December 2026
+
+**Verdict:** CONDITIONAL PASS for the tested RC scope: all fast/UI/security gates pass; migration verified on a copy; real sample evidence is real and traceable. Full 53-video held-out GPU rerun and long 20/30-minute runs are NOT done (Section 6); long_10min real API stress and smoke are PASS.  
+**Branch:** `feat/post-beta-rc1` (not pushed, not merged) - base local `main` at `4d5f62c` (unmodified)  
+**Build under test:** `63b5b20` plus the documentation commit that contains this report (see commit log in Section 2)  
+**Test date:** 2026-12-18 (Europe/Madrid)  
+**Scope:** zero-trust audit of the post-beta RC on the native dataset/search workspace, existing-DB migration, live Gemini model audit, real cached prompt refinement, real GPU VideoJev and live Gemini samples, long-video API stress, demo bundle, and full fast regression sweep.
+
+This is a **zero-trust** report: every number below comes from a stored command output, pytest run, browser assertion or JSON evidence file. Measurements that were not made are marked **BLOCKED** or **PARTIAL** and are not replaced with estimates. The 2026-12-04 53-video benchmark remains the prior held-out reference; the full 53-video GPU rerun was not possible in this session (feasibility numbers in Section 6).
+
+## 1. Executive summary
+
+- All fast and UI gates pass: backend **496 passed, 9 skipped** (full suite; ruff clean), frontend **25 files / 318 tests** and production build, engine WSL **97 passed in 63.0 s** (re-run at close), `smoke_e2e.py` **26/26**, existing-DB migration copy **PASS**, and Playwright desktop 1440x900 plus mobile 390x844 suites: default, `--beta`, `--review-integrity`, `--review-races`, `--review-ux`, `--dataset-ui`, and the Session-2 audit **15/15**.
+- **Zero open critical defects.** Every audit issue found in Session 2 was fixed and re-tested (Section 2).
+- **Real GPU evidence is partial by design of the available hardware/time.** Real VideoJev improved ran end-to-end on `demo_short` (40 s): 1 candidate, Event Recall@IoU0.3/0.5 **1.0/1.0**, temporal mIoU **0.838**, CCR **1.0**, peak VRAM **7,556.78 MB**, 0 OOM downgrades, **386.04 s** total (250.0 s first-process model load). Baseline on the same clip: **1.0/1.0**, mIoU **0.857**, peak **7,557.33 MB**, **234.59 s**. Real baseline/improved comparisons on the 20 s cooking and 30 s driving clips, and the long 10-minute API+worker stress, are reported in Section 5; full 325 s / 500 s multi-prompt scans were not run because one 15-frame window already took **73.8 s** (Section 6).
+- **Gemini selection is evidence-based, not assumed.** Live `Models.list()` returned 34 models; 2 were reliably callable. `gemini-3.5-flash-lite` won the live audit (Task A 5/5, Task B 3/3, R@IoU0.3 1.000 vs 0.667, mean IoU 0.671 vs 0.515, FP 0 vs 1) and stays primary; `gemini-3.1-flash-lite` is the audited fallback. Retired `gemini-2.5-flash-lite`/`2.5-flash` returned 404 for new users; newer flash variants returned 503/504 in the audit window; experimental helium/hydrogen were slow or failed.
+- **Real refined prompts:** 40/40 live refinements saved for every unique matched-subset prompt; 2 fidelity additions were caught and corrected; the harness uses the real map, not the whitespace fallback. Live Gemini on demo improved from raw **Recall 0.0 / mIoU 0.121** to refined **Recall 1.0 / mIoU 0.811**; the effect varied on clips (cooking still missed at IoU 0.3; driving refined gained R@IoU0.5 but added a false candidate).
+- **Demo bundle:** `eval_results/demo_bundle/` (ignored, ~MB scale) contains `live_short_demo/` and `precomputed_real_results/` with real detections, clips and app-exported ZIPs. See its README.
+
+## 2. Commit log and defect log
+
+### 2.1 Commits on `feat/post-beta-rc1`
+
+| Commit | Scope |
+|---|---|
+| `91b4e32` | Phase 0 evaluation data/manifest and ignore rules |
+| `d6c2348` | Phase 1 adapter cleanup, mock labels, Improve prompt, exports |
+| `70eb01f` | Phase 2 frame-accurate review, playback scope, mobile, clips |
+| `095a851` | Phase 3 independent per-reviewer annotations, inactivity logout, reset links |
+| `d69864f` | Phase 4 staged progress, progressive review, cancel/restart, export formats/polarity |
+| `770cf2f` | Phase 5A algorithm presets, timing instrumentation, KPI harness, eval prep |
+| `9a91f36` | Session-2 Step 0: canceled searches clearly shown as Canceled + additive `canceled_videos`; independent-annotation and mobile browser QA; Session-2 audit script |
+| `63b5b20` | Session-2 Step 1/2: live Gemini audit result, audited fallback, native `smoke_videojev.py`, DB migration evidence |
+| `HEAD (this documentation commit)` | Session-2 Step 4: acceptance report, Jan-8 slide notes, demo-bundle documentation |
+
+Exact migration/push/merge commands are in Section 8. No push or merge to `main` was performed.
+
+### 2.2 Defect log (found during zero-trust audit; all closed)
+
+| ID | Finding | Severity | Fix | Verification |
+|---|---|---|---|---|
+| S2-01 | All-canceled search history mapped `status=failed` + "Job canceled" to generic "Did not complete" on the dataset page | Medium (user-facing misclassification) | Additive `canceled_videos` in `SearchOut` (legacy `status`/text unchanged); UI maps all-canceled to **Canceled**, shows explicit counts and **Retry canceled**; mixed failed/canceled uses **Retry failed & canceled** | Backend `test_canceled_search_display.py`; frontend `historySearchStatus` tests; Playwright `session2-audit` canceled history + search; default QA cancel/retry flow; commit `9a91f36` |
+| S2-02 | Browser QA `--beta` and `reviewIntegrity` still asserted the old single-owner contract (expecting 412/403/read-only when another reviewer had decided) | High (QA false failures would mask regressions) | Rewrote assertions for independent per-reviewer rows: two reviewers both 200, no leak, own rows preserved; same-user 412 stale/recovery retained | `--beta`, `--review-integrity`, default `integration.cjs` all pass; commit `9a91f36` |
+| S2-03 | QA browser launcher required Playwright revision 1234 while installed Chromium was 1259; default QA failed to start | Medium (QA environment) | Optional `PLAYWRIGHT_CHROMIUM_EXECUTABLE` env override in `qa/browser.cjs` (uses already-installed browser; no download) | All QA suites run with installed Chromium 160.0.8195.19; commit `9a91f36` |
+| S2-04 | QA expected old retry button label and old partial-results setup after Phase 4 added canceled-row retry | Medium (QA drift) | Updated expectations to current labels and to cancel the second replacement before the worker so a real partial result is exercised | Default QA dataset lifecycle passes; commit `9a91f36` |
+| S2-05 | `gemini-2.5-flash-lite` was listed by the API but returned 404 "no longer available to new users"; fallback alias `gemini-flash-lite-latest` was unverified | High (model availability) | Live audit; configure audited primary `gemini-3.5-flash-lite` and audited fallback `gemini-3.1-flash-lite`; remove unverified alias; document re-audit instruction | `eval_results/gemini_model_audit.json`; backend prompt/Gemini tests 20 passed, 4 skipped; commit `63b5b20` |
+| S2-06 | Two live refinements violated strict fidelity: "taste the stir fry" became "A person tastes..." and "overtakes another vehicle" gained "on the road" | Medium (silent semantic drift) | Manual diff of all 40 pairs; production `refine_prompt` re-run once for those two; both now faithful; soft notes kept transparent | `eval_results/raw_to_refined.json` `fidelity_audit`; 40/40 success |
+| S2-07 | `scripts/smoke_videojev.py` used the legacy project/action API and did not collect native search/export evidence | Medium (broken real-model smoke path) | Rewrote to native `/datasets` -> `/videos` -> `/searches` -> `/candidates` -> annotation -> `/exports`; `--adapter` so the same script can be dry-run with mock | Mock-adapter dry run: `SMOKE PASSED`, export ZIP verified; real WSL run in Section 5 |
+| S2-08 | `docs/MODEL_EVALUATION.md` and handoff still implied old unverified defaults / no real refined map | Low (documentation drift) | Appended live audit, refined-map and real sample results; acceptance report and Jan-8 notes added | This report; docs commit |
+| S2-09 | Full 325 s / 500 s multi-prompt VideoJev scans cannot finish in this session | Constraint, not a code defect | Stop the infeasible full run; measure and report real 40/20/30 s clips and 10 min single-prompt API stress; mark full-set and 20/30 min long runs PARTIAL/BLOCKED | Section 5/6 feasibility measurements; no fabricated KPIs |
+
+Session-1 zero-trust fixes carried into this build and re-verified here: independent annotations with own-only projection/filters/counts (Section 4 A8); 2-hour sliding inactivity logout with readable notice (A9); admin-generated single-use reset links that revoke sessions (A9); mock adapter labels everywhere and Qwen stub removed (A1); frame/seconds review and final-bound clips (A5-A7); Optical PII-free exports (A7); staged progress, progressive candidates, cancel/restart (A10). Open critical defects: **0**.
+
+## 3. Existing-DB migration evidence
+
+The real personal DB `data/vlm_annotate.db` was **not modified** (still reports revision `f2a7b3c9d1e4`; operator must run Alembic explicitly). Its copy was migrated in `.audit-tmp/upgrade-audit/vlm-upgrade-test.db` by `alembic upgrade head` (exit 0, chain `f2a7b3c9d1e4 -> ... -> a3d5c7e9b1f2`).
+
+| Check | Before/after evidence |
+|---|---|
+| Integrity / foreign keys after upgrade | `pragma integrity_check = ok`; `pragma foreign_key_check = []` |
+| Row counts preserved | users 3, datasets 3, memberships 2, videos 4, searches 5, search_videos 7, jobs 8, candidates 36, annotations 8, exports 1, sessions 8, reset tokens 0 |
+| Column/table additions | `annotations.review_version` added; `annotation_clocks` seeded for all 8 annotations; `user_sessions.last_activity_at` backfilled; `processing_jobs.stages_json` added |
+| Annotation ownership/verdicts | Existing annotation rows, `reviewer_user_id`, verdicts and text preserved; clocks match `candidate.review_version` (e.g. annotation 1 -> clock 1, annotation 2 -> clock 3) |
+
+Full machine-readable copy: `docs/evidence/db-migration-upgrade-20261218.txt`. Re-run the operator command in Section 8 on the real DB after taking a backup.
+
+## 4. Acceptance matrix (Dec 25 sign-off scope)
+
+Status legend: **PASS** = executed and asserted in this session; **PARTIAL** = some acceptance evidence exists but a stated part is not executed; **BLOCKED** = not executable with available hardware/time and recorded as such.
+
+| ID | Requirement | Expected evidence | Actual / evidence | Status |
+|---|---|---|---|---|
+| A1 | Mock adapter is unmistakable; Qwen stub not selectable; only mock/gemini/videojev adapters | Labels on NewSearch, Search, Review, Export; `/adapters` has no qwen | Playwright `session2-audit` desktop+mobile asserts mock disclaimer, no Qwen option in UI, `/adapters` = mock/gemini/videojev; default QA; `smoke_e2e` provenance | **PASS** |
+| A2 | Gemini Improve prompt with optional custom instruction, apply/discard; errors keep prompt | UI sends prompt/instructions, shows suggestion, apply updates prompt | Playwright `session2-audit` intercepted `/prompts/refine` and verified request body + apply; backend prompt tests; live production `refine_prompt` used for 40/40 real prompts | **PASS** |
+| A3 | Gemini model chosen from live discovery/microbench, not assumed | Model table + configurable primary/fallback | 34 models listed; 4 callable audited; 3.5-lite primary, 3.1-lite fallback; evidence `eval_results/gemini_model_audit.json`; config commit `63b5b20` | **PASS** |
+| A4 | Real cached refined prompts for every unique prompt in matched subset | `raw_to_refined.json` genuine Gemini output; fallback never used | 40/40 successes; 2 fidelity additions corrected; `raw_to_refined.json` + `fidelity_audit`; harness config records file map | **PASS** |
+| A5 | Frame-accurate review with Frames|Seconds, step, Set Start/End, desktop and mobile 390x844 | No overflow; touch targets usable; controls visible | Default/frame-review QA desktop; `session2-audit` mobile 390x844 measures 8 controls >=44 px, steps frame + Set Start, toggles Frames|Seconds, no overflow; 318 frontend tests | **PASS** |
+| A6 | Playback scope: Play selected interval vs Play full context; full video/clip switching | Both modes available and functional | Playwright `session2-audit` both viewports; `frameReview`/`secondsReview`/`beta` playback QA; frontend playback tests | **PASS** |
+| A7 | Exports: final-interval clips, OpenLABEL + manifest + labels CSV (+ ActivityNet/THUMOS), polarity, no account PII; free-text note exported in labels.csv/manifest | ZIP members and labels verified; rejected clips kept as negative | Backend export/PII tests; Playwright export selector + mock notice; real live app exports verified in `export_verification.json` (members, flags) | **PASS** |
+| A8 | Independent per-reviewer annotations; no projection/leak; own filters/counts; stale 412; clear/recreate; export latest | Two reviewers both save; each sees only own; same-user stale 412 + recovery | Backend independent/clock tests; Playwright `--beta`, `--review-integrity`, `--review-races`, default QA, `session2-audit` Ana/Bea own verdicts only | **PASS** |
+| A9 | 2 h sliding inactivity logout with readable notice; admin single-use reset links; old sessions revoked | 401 code + UI notice; reset once, short password rejected, old password/token rejected | Backend inactivity/reset tests; Playwright `session2-audit` simulated 401 notice and mobile reset UI end-to-end incl second-use invalid | **PASS** |
+| A10 | Staged progress, canceled display/retry, progressive review, cooperative cancel/restart | Canceled shown as Canceled; retry works; partial candidates visible; cancel stops job | Backend cancel/retry/progressive tests; Playwright default lifecycle + `session2-audit` Canceled UI/progressive; real GPU cancel probe in Section 5.4 | **PASS** |
+| A11 | Existing-DB migration preserves data and constraints | Copy old DB upgraded; counts/rows preserved; fresh upgrade passes | Migration copy evidence `docs/evidence/db-migration-upgrade-20261218.txt`; Alembic chain/head/check; real local DB intentionally left untouched | **PASS** |
+| A12 | Real `smoke_videojev.py` on demo_short through WSL API+worker | SMOKE PASSED; real candidate, review, export ZIP | `eval_results/demo_bundle/live_short_demo/smoke_result.json` | **PASS** |
+| A13 | Real GPU VideoJev KPI sample on demo_short | Measured recall/IoU/CCR/VRAM/runtime | `kpi_videojev_demo_raw_improved_n1.json` etc; table Section 5.2 | **PASS** |
+| A14 | Baseline vs improved on 3-4 representative cooking+driving videos; OOM/runtime/FP/review load | 3+ real videos; keep only demonstrated better tradeoff | Real GPU pairs: demo_short 40 s, real cooking 20 s clip, real driving 30 s clip (table 5.2); baseline matched or beat improved on all three (demo mIoU .857 vs .838; cooking .833 vs .433; driving tied .492); 0 OOM, peak 7.1-7.6 GB; larger full-length videos not run (Section 6); no improved trade-off demonstrated on this real sample | **PARTIAL** |
+| A15 | Matched VideoJev winning config vs winning Gemini on same subset | Same videos/prompts; all KPIs + errors | Real 3-clip matched subset completed for VideoJev improved raw and live Gemini raw+refined; full-length videos / larger 6-8+4-6 subset not run | **PARTIAL** |
+| A16 | Raw vs real refined prompts A/B (VideoJev + Gemini) with 3 concrete before/after examples | GT, prompts, predictions, IoU/recall delta | 4 real examples in `raw_vs_refined_examples.json` and Section 5.3; VideoJev refined on demo, Gemini raw/refined on 3 clips | **PASS** |
+| A17 | Long-video real API+worker search on long_10min (mandatory); 20/30 min as time allows | Real candidates, timings, VRAM, job survival | Section 5.4; 20/30 min not run | **PASS** |
+| A18 | Long-video job survives reload/disconnect; cooperative Cancel + Restart | Progress persists, fresh client sees it; cancel/retry verified | Section 5.4 reload samples + cancel probe; 20/30 min not tested | **PASS** |
+| A19 | Demo bundle `live_short_demo/` + `precomputed_real_results/` with inputs, configs, clips, ZIPs | Complete ignored bundle + checksums | `eval_results/demo_bundle/` (README, inputs, predictions, kpi, clips, exports, checksums); export verification JSON | **PASS** |
+| A20 | Full 53-video held-out GPU rerun | All cooking+driving held-out videos | Not run: measured 73.8 s per 15-frame window and multi-prompt hours/video; last reference 2026-12-04 retained | **BLOCKED** |
+| A21 | Fast regression: backend, frontend, engine, smoke_e2e, browser QA | All green | Section 7 | **PASS** |
+| A22 | Security/hygiene: no secrets/weights/datasets/MP4/DB/temp committed; ignored; cleanup | Clean git status; no .env/weights; temp removed | Section 7 + final `git status`; `.audit-tmp/` cleaned | **PASS** |
+| A23 | Acceptance report, Jan-8 slide notes, WhatsApp update | Documents ready for Antonio/Gordan | This report, `KPI_AND_PIPELINE_SLIDES_JAN8.md`, final response Section 2 | **PASS** |
+
+## 5. Real-model evidence
+
+### 5.1 Live Gemini model audit (2026-12-18)
+
+See `docs/MODEL_EVALUATION.md` "Session 2" section and `eval_results/gemini_model_audit.json` for the complete 34-model listing and per-call JSON. Key result: only `gemini-3.1-flash-lite` and `gemini-3.5-flash-lite` completed the audit reliably; 3.5 won detection quality (3/3 clips, R@IoU0.3 1.000, mean IoU 0.6705, FP 0) and was kept primary, with 3.1 as audited fallback. Task A 5/5 refinements for both; 3.1 faster (median 0.94 s vs 5.29 s). The API key was read from `.env`; it is never printed or committed.
+
+### 5.2 Real VideoJev and Gemini sample results
+
+| Run | R@IoU0.3 | R@IoU0.5 | Coverage | mIoU | CCR (2 s) | CCR strict | FP@0.3 / precision | Candidate sec / review load | Load / first clip / total s | peak VRAM / OOM | Errors |
+|---|---:|---:|---:|---:|---:|---:|---|---:|---|---|---|
+| demo_short 40 s / VideoJev baseline / raw | 1.00 | 1.00 | 1.00 | 0.857 | 1.00 | 1.00 | 0 / 1.00 | 35.0 s / 0.875 | 135.4 / 234.5 / 234.6 | 7557.3 MB / 0 | [] |
+| demo_short 40 s / VideoJev improved / raw | 1.00 | 1.00 | 1.00 | 0.838 | 1.00 | 0.00 | 0 / 1.00 | 32.5 s / 0.812 | 250.0 / 385.9 / 386.0 | 7556.8 MB / 0 | [] |
+| demo_short 40 s / VideoJev improved / refined | 1.00 | 1.00 | 1.00 | 0.821 | 1.00 | 0.00 | 0 / 1.00 | 31.0 s / 0.775 | 180.4 / 260.7 / 260.8 | 7471.4 MB / 0 | [] |
+| demo_short 40 s / Gemini 3.5-lite / raw | 0.00 | 0.00 | 0.00 | 0.121 | - | - | 1 / 0.00 | 7.0 s / 0.175 | 0.0 / - / 16.8 | n/a / 0 | [] |
+| demo_short 40 s / Gemini 3.5-lite / refined | 1.00 | 1.00 | 1.00 | 0.811 | 1.00 | 1.00 | 0 / 1.00 | 37.0 s / 0.925 | 0.0 / - / 5.7 | n/a / 0 | [] |
+| cooking clip 20 s / VideoJev improved / raw | 1.00 | 0.00 | 0.00 | 0.433 | 0.00 | 0.00 | 0 / 1.00 | 6.5 s / 0.325 | 184.7 / 251.6 / 251.7 | 7471.8 MB / 0 | [] |
+| cooking clip 20 s / VideoJev baseline / raw | 1.00 | 1.00 | 1.00 | 0.833 | 1.00 | 0.00 | 0 / 1.00 | 12.5 s / 0.625 | 195.9 / 266.6 / 266.8 | 7067.6 MB / 0 | [] |
+| cooking clip 20 s / Gemini 3.5-lite / raw | 0.00 | 0.00 | 0.00 | 0.200 | - | - | 1 / 0.00 | 3.0 s / 0.150 | 0.0 / - / 6.4 | n/a / 0 | [] |
+| cooking clip 20 s / Gemini 3.5-lite / refined | 0.00 | 0.00 | 0.00 | 0.267 | - | - | 1 / 0.00 | 4.0 s / 0.200 | 0.0 / - / 7.7 | n/a / 0 | [] |
+| driving clip 30 s / VideoJev improved / raw | 1.00 | 0.00 | 1.00 | 0.492 | 1.00 | 1.00 | 0 / 1.00 | 30.0 s / 1.000 | 203.1 / 292.4 / 292.6 | 7556.8 MB / 0 | [] |
+| driving clip 30 s / VideoJev baseline / raw | 1.00 | 0.00 | 1.00 | 0.492 | 1.00 | 1.00 | 0 / 1.00 | 30.0 s / 1.000 | 234.0 / 318.6 / 318.7 | 7323.0 MB / 0 | [] |
+| driving clip 30 s / Gemini 3.5-lite / raw | 1.00 | 0.00 | 1.00 | 0.492 | 1.00 | 1.00 | 0 / 1.00 | 30.0 s / 1.000 | 0.0 / - / 5.6 | n/a / 0 | [] |
+| driving clip 30 s / Gemini 3.5-lite / refined | 1.00 | 1.00 | 1.00 | 0.615 | 0.00 | 0.00 | 1 / 0.50 | 26.0 s / 0.867 | 0.0 / - / 5.0 | n/a / 0 | [] |
+
+Reading notes: `cold_load_seconds` is measured per CLI process by the engine (`model_load_s`). The first VideoJev process ran with cold OS page cache (249.99 s); later processes had warm page cache (135.4-234.0 s), so cold-load comparisons between modes are **not** like-for-like. `time_to_first_clip_seconds` includes model load; Gemini has no local cold load or VRAM readout (`null`/0). **Baseline vs improved on the three real clips:** demo - baseline mIoU 0.857 vs improved 0.838 and strict CCR 1 vs 0 (recall 1.0 both); cooking - baseline R@0.5 1.0 / CCR 1.0 / mIoU 0.833 vs improved R@0.5 0 / CCR 0 / mIoU 0.433; driving - identical interval [0,30] and mIoU 0.4917 in both. Inference (total minus load) was demo 99.2 s baseline vs 136.0 s improved, cooking 67.7 s vs 65.4 s, driving 81.6 s vs 86.1 s. The real sample does **not** demonstrate improved's recall-first trade-off; baseline matched or beat improved on all three clips (dominating boundaries on demo/cooking). The prior Phase-5A Charades-STA ablation (822 queries) is the larger evidence for improved; do not flip the default from 3 clips, but do not claim improved as validated on these held-out clips - a full-video tuning decision is an open item for Gordan. Real refined prompt on VideoJev demo: mIoU 0.821 vs raw 0.838, recall 1.0 both. Live Gemini demo changed from raw miss (Recall 0.0, mIoU 0.121, FP 1) to refined hit (Recall 1.0, mIoU 0.811, FP 0).
+
+### 5.3 Raw vs refined prompts - concrete before/after examples (real runs)
+
+- **demo_short - gemini-3.5-flash-lite (live)** - GT [5.0, 35.0] s.
+  - Raw: "add salt rice wine soy sauce and corn starch to a bowl and mix" -> prediction [31.0, 38.0] s, IoU **0.1212**, R@0.3/0.5 = 0/0.
+  - Refined: "add salt, rice wine, soy sauce, and corn starch to a bowl and mix them together" -> prediction [1.0, 38.0] s, IoU **0.8108**, R@0.3/0.5 = 1/1 (delta IoU +0.6896).
+  - Reading: Raw Gemini missed the event at IoU>=0.3 (predicted tail only); the real refined prompt moved the candidate onto the full event and removed the false positive.
+- **demo_short - VideoJev-4B improved (real GPU)** - GT [5.0, 35.0] s.
+  - Raw: "add salt rice wine soy sauce and corn starch to a bowl and mix" -> prediction [1.0, 33.5] s, IoU **0.8382**, R@0.3/0.5 = 1/1.
+  - Refined: "add salt, rice wine, soy sauce, and corn starch to a bowl and mix them together" -> prediction [1.5, 32.5] s, IoU **0.8209**, R@0.3/0.5 = 1/1 (delta IoU -0.0173).
+  - Reading: VideoJev already found the event with the raw prompt; refinement produced a small boundary shift and no recall/CCR gain on this clip.
+- **driving_clip (2014-06-25-16-45-34_stereo_centre_02, 65-95 s) - gemini-3.5-flash-lite (live)** - GT [3.6666666667, 18.4166666667] s.
+  - Raw: "the ego vehicle is stopped" -> prediction [0.0, 30.0] s, IoU **0.4917**, R@0.3/0.5 = 1/0.
+  - Refined: "The ego vehicle is stopped." -> prediction [0.0, 15.0] s, IoU **0.6154**, R@0.3/0.5 = 1/1 (delta IoU +0.1237).
+  - Reading: Refinement improved best IoU (0.492 -> 0.615) and R@IoU0.5, but returned a second interval that is a false positive at IoU>=0.3 and shortened the true interval enough to miss CCR 2 s tolerance; a real precision/boundary trade-off.
+- **cooking_clip (7D4uMKxLDT0, 62-82 s) - gemini-3.5-flash-lite (live)** - GT [3.0, 18.0] s.
+  - Raw: "mix egg whites and olive oil together" -> prediction [11.0, 14.0] s, IoU **0.2**, R@0.3/0.5 = 0/0.
+  - Refined: "mixing egg whites and olive oil together" -> prediction [9.0, 13.0] s, IoU **0.2667**, R@0.3/0.5 = 0/0 (delta IoU +0.0667).
+  - Reading: Both predictions were shorter than the 15 s GT event (IoU < 0.3); refined improved IoU slightly (0.200 -> 0.267) but did not recover R@IoU0.3.
+
+### 5.4 Long-video real API + worker stress (`long_10min`)
+
+- Search **6** (`mix egg whites and olive oil together`) on `long_10min` (600 s, 1 prompt, GT event [65, 80] s for `7D4uMKxLDT0:s0`): final status **done**, videos done **1/1**, API job elapsed **334.9 s**, queue wait **56.9 s** before job start; error `None`.
+- Candidates returned: **3**; **no candidates were available while the single long job was still scanning** (the API returned 0 while running; all 3 candidates and clips appeared at job completion). Progressive review during an active multi-video batch was verified separately by backend/Playwright tests and the real API smoke, not by this single-video long search.
+- Engine metrics (`long_10min_engine/metrics.json`): window counts **{'coarse.succeeded': 30, 'refine.succeeded': 7}**, inference total **302.4 s**, peak VRAM **7556.76 MB**, OOM downgrades **0**, failed attempts **0**, permanent failed windows **0**, coverage gaps **0**, events **3**.
+- Job 9 stages: queued: 56.9 s; preparing: 0.3 s; scanning: 267.6 s (30/30 windows); refining: 64.3 s; finalizing: 0.2 s; clips: 2.3 s (3/3 windows). Adapter `videojev` / `videojev-4b-0.1.0`, status succeeded; task was **warm-model** (model loaded by the preceding real smoke job; engine `model_load_s` 0). First candidate/clip readiness = at job completion, **334.9 s** after job start.
+  - candidate id 6 [71.5, 78.5] s, score 0.9984: IoU vs [65,80] = **0.4667**, R@0.3=True, R@0.5=False.
+  - candidate id 8 [97.5, 100.5] s, score 0.6676: IoU vs [65,80] = **0.0**, R@0.3=False, R@0.5=False.
+  - candidate id 7 [494.5, 507.5] s, score 0.9262: IoU vs [65,80] = **0.0**, R@0.3=False, R@0.5=False.
+  - Long-search summary: best IoU **0.4667**, R@IoU0.3 **1.0**, R@IoU0.5 **0.0**, coverage **0.0**, CCR **0.0**, predicted **3** with **2** false positives at IoU>=0.3 (precision 0.3333); candidates at [97.5,100.5] and [494.5,507.5] are false positives for this query. Candidate seconds 23.0 s, review load 0.0383. Real engines are recall-first, so the narrow/extra candidates are reviewer work, not silent failures.
+- **Job survival / reload:** a second independent HTTP client (`fresh`) polled the search while the first client orchestrated; no job state is held in the client. During scanning the fresh client read `running`, 0/1 done, and all 30/30 coarse + 7/7 refine windows completed on the worker; after completion the same fresh client read `done` with 3 candidates and ready clips. API and worker are separate OS processes (logs `live_api/logs/{api,worker}.log`); the worker was not restarted. This verifies reload/reconnect independence at the HTTP/worker level; a real browser refresh against the live dataset was covered by the same native endpoints in the Playwright audit with mock.
+- **Cooperative cancel + restart probe** on the real GPU worker (cooking clip search, started while the model was warm): cancel request HTTP **200** at 2.74 s; state after cancel `{"status": "failed", "canceled_videos": 1, "done_videos": 0, "failed_videos": 1, "error_message": "Job canceled", "at_s": 2.77}` (status failed, canceled_videos 1, error 'Job canceled', 2.8 s elapsed); retry request HTTP **202** with body `{"status": "queued", "queued_videos": 1, "failed_videos": 0, "canceled_videos": 0}`; the retried job completed **done** and returned candidate [10,16.5] s (same real detection as the harness improved run).
+
+## 6. Feasibility, hardware and what was not run
+
+- Host GPU: NVIDIA GeForce RTX 4060 Laptop GPU, 8,188 MiB, driver 621.01; WSL Ubuntu engine venv Python 3.12.3 + torch 2.8.0+cu128; weights `/home/buuuu/models/VideoJev-4B` (8.4 GB, native WSL; not committed). Windows root `.venv` (Python 3.14.4, no torch) is used for the app, Gemini API, tests and KPI scoring.
+- One measured 15-frame coarse window (30 s at 1 fps) took **73.8 s** inference; the 40 s demo totalled **386 s** end-to-end including 250 s load. A full 325 s held-out video has about 20 coarse windows and 11 prompts (220 query-window calls before refinement), and driving has 7 global prompts at about 395-500 s. Running the full 53-video set or even the 5 full matched videos under this engine would take far beyond the session wall-clock (hours per multi-prompt video). The instrumented run was stopped intentionally and the real feasible matched subset was executed instead: `demo_short` (40 s), a real 20 s cooking clip (`7D4uMKxLDT0` 62-82 s) and a real 30 s driving clip (`2014-06-25-16-45-34_stereo_centre_02` 65-95 s), plus `long_10min` for the API/worker stress. All clips are cut from held-out source videos; GT offsets are recorded. Full-video R@IoU, coverage, CCR and review-load per held-out video are **not** measured in Session 2; the last full-set numbers are the 2026-12-04 reference (coverage 0.903 cooking / 0.895 driving; recall 0.863 / 0.475; CCR 0.79 / 0.87), not re-generated here.
+- Long 20-minute and 30-minute API stress were not run (time); `long_10min` is the mandatory one. `smoke_videojev.py` was rewritten and dry-tested with mock; its real WSL result is recorded in Section 5/`eval_results/demo_bundle/live_short_demo/smoke_result.json`.
+- `docs/REQUIREMENTS.md` still contains historical status markers from earlier sprints; this report is the current acceptance snapshot.
+
+## 7. Verification gates (actual runs)
+
+| Gate | Result | Evidence |
+|---|---|---|
+| Backend ruff (`backend/app`, `backend/tests`, `scripts/smoke_videojev.py`, `scripts/benchmark_kpis.py`) | pass | command output this session |
+| Backend pytest full (root `.venv`, Python 3.14.4) | **496 passed, 9 skipped in 262.9 s** (4 opt-in live Gemini, 5 symlink host limits) | `docs/evidence/session2-fast-gates-20261218.txt` |
+| Frontend `npm test` | **25 files / 318 tests passed** | `docs/evidence/session2-fast-gates-20261218.txt` |
+| Frontend `npm run build` (`tsc --noEmit && vite build`) | pass (1.35 s) | `docs/evidence/session2-fast-gates-20261218.txt` |
+| Engine WSL `video_grounding/.venv/bin/python -m pytest -q` | **97 passed in 63.0 s** | `docs/evidence/engine-wsl-pytest-20261218.txt` |
+| `scripts/smoke_e2e.py` (real ffmpeg, mock detector) | **26/26** (also 26/26 at 18:21 local; evidence `smoke-e2e-20261218-200833.json`) | final run 20:08 local |
+| Browser QA default `node qa/integration.cjs` | pass (all sections incl. independent review integrity, frame/seconds, lifecycle, mobile) | run 2026-12-18, Chromium 160 |
+| `node qa/integration.cjs --beta`, `--review-integrity`, `--review-races`, `--review-ux`, `--dataset-ui` | all pass | run 2026-12-18 |
+| `node qa/session2-audit.cjs` (desktop 1440x900 + mobile 390x844) | **15/15 checks pass**, evidence `docs/evidence/session2-browser-qa-20261218.txt` | run 2026-12-18 |
+| Existing-DB migration copy old `f2a7...` -> `a3d5...` | pass; integrity ok, FK empty, all counts preserved | `docs/evidence/db-migration-upgrade-20261218.txt` |
+| Live Gemini model audit | 34 listed, 4 callable audited, primary 3.5-lite / fallback 3.1-lite | `eval_results/gemini_model_audit.json` |
+| Real refined prompts | 40/40; 2 hard fidelity issues corrected | `eval_results/raw_to_refined.json` |
+| Real GPU demo improved + baseline + refined; Gemini demo raw/refined | all recorded; table 5.2 | KPI JSONs |
+| Real GPU clips baseline/improved + Gemini raw/refined | recorded; table 5.2 | `eval_results/matched_subset/` |
+| Real WSL API+worker smoke (`smoke_videojev.py`, demo_short) | **SMOKE PASSED** (native search + review + real OpenLABEL ZIP) | `docs/evidence/smoke-videojev-real-20261218.log`, `eval_results/demo_bundle/live_short_demo/smoke_result.json` |
+| Real WSL API+worker long stress (`long_10min`) | **done** in 334.9 s (warm model), 30 coarse + 7 refine, 0 OOM, peak 7556.76 MB, 3 real candidates | Section 5.4; `eval_results/demo_bundle/precomputed_real_results/long_10min_stress.json` |
+
+
+## 8. Operator commands, migration and sign-off checklist
+
+Run from the repository root (Windows PowerShell shown; WSL/bash equivalents are in the README/INSTALLATION_MANUAL):
+
+```powershell
+# 1. Existing local DB (backup first; default path data/vlm_annotate.db)
+cd backend
+..\.venv\Scripts\python.exe -m alembic upgrade head
+..\.venv\Scripts\python.exe -m alembic current
+cd ..
+
+# 2. Fast regression gate
+cd backend; ..\.venv\Scripts\python.exe -m pytest -q; ..\.venv\Scripts\python.exe -m ruff check app tests; cd ..
+cd frontend; npm test; npm run build; cd ..
+.\.venv\Scripts\python.exe scripts\smoke_e2e.py
+node frontend\qa\integration.cjs --beta
+node frontend\qa\session2-audit.cjs
+
+# 3. GPU engine (WSL)
+cd /mnt/c/Users/tonig/Desktop/GMIN/CUARTO\ DE\ CARRERA/ERASMUS/DSD
+video_grounding/.venv/bin/python -m pytest -q video_grounding/tests
+# real API/worker recipe: see docs/INSTALLATION_MANUAL.md and eval_results/demo_bundle/README.md
+# full-size rerun (hours; use the held-out selection and checkpoints):
+video_grounding/.venv/bin/python scripts/benchmark_kpis.py --model videojev --dataset cooking --prompt-mode raw --algorithm-mode improved --run
+video_grounding/.venv/bin/python scripts/benchmark_kpis.py --model videojev --dataset driving --prompt-mode raw --algorithm-mode improved --run
+
+# 4. Push / merge (NOT executed in this session)
+git status
+git push -u origin feat/post-beta-rc1
+# after review and approval only:
+git switch main; git pull --ff-only; git merge --no-ff feat/post-beta-rc1; git push origin main
+```
+
+Before Dec 25 sign-off: run Alembic on the real DB (Section 3); confirm the 20/30-minute long runs and full held-out GPU benchmark if required by the reviewer; push branch and obtain merge approval. Jan 8 check-in with Gordan: use the bullets in [KPI_AND_PIPELINE_SLIDES_JAN8.md](KPI_AND_PIPELINE_SLIDES_JAN8.md).
+
+## 9. Evidence index (ignored local artifacts)
+
+| Artifact | Path |
+|---|---|
+| Live Gemini audit | `eval_results/gemini_model_audit.json`, `eval_results/gemini_microbench_raw.json` |
+| Real refined prompt map + audit | `eval_results/raw_to_refined.json` |
+| KPI JSON/CSV (real runs) | `eval_results/benchmark_kpis/`, `eval_results/matched_subset/kpi/` |
+| Real predictions/manifest/metrics | `eval_results/predictions/`, `eval_results/matched_subset/predictions/` |
+| Demo bundle | `eval_results/demo_bundle/` |
+| Migration evidence copy | `docs/evidence/db-migration-upgrade-20261218.txt` |
+| Browser QA evidence | `docs/evidence/session2-browser-qa-20261218.txt`, `docs/evidence/smoke-e2e-20261218-200833.json` |
+| Matched subset GT/manifest | `eval_results/matched_subset/` |
