@@ -85,6 +85,13 @@ export function isActive(status: SearchStatus): boolean {
   return status === "queued" || status === "running";
 }
 
+/** Label for the manager's restart action on a terminal or partly stopped search. */
+export function retryActionLabel(canceled: number, failed: number): string {
+  if (canceled > 0 && failed > 0) return "Retry failed & canceled";
+  if (canceled > 0) return "Retry canceled";
+  return "Retry failed videos";
+}
+
 export function reviewStatus(candidate: Candidate): ReviewStatus {
   if (!candidate.annotation) {
     return "unreviewed";

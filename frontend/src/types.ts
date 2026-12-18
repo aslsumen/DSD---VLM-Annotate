@@ -80,6 +80,10 @@ export interface Search {
   reviewed_total: number;
   /** 0..1, mean per-video progress (running videos count their job progress). */
   progress: number;
+  /** Earliest claimed video job, or null before any worker starts. */
+  started_at?: string | null;
+  /** Batch elapsed seconds (live while queued/running; frozen at the last finish). */
+  elapsed_seconds?: number;
 }
 
 export interface SearchDetail extends Search {
@@ -127,6 +131,48 @@ export interface Video {
   created_at: string;
 }
 
+/** Stage in progress (only while the job runs, for its current attempt). */
+export interface JobStageLive {
+  stage: string;
+  started_at: string;
+  total: number;
+  done: number;
+  processed: number;
+  skipped: number;
+  failed: number;
+  cut_s: number;
+  model_s: number;
+  cache_hits: number;
+  oom_retries: number;
+  pass: number;
+  query_index: number;
+  query_count: number;
+}
+
+/** A finished stage; counters exist only for the stages that have them. */
+export interface JobStageSummary {
+  status: "done" | "empty" | "interrupted";
+  seconds: number;
+  total?: number;
+  processed?: number;
+  skipped?: number;
+  failed?: number;
+  cut_s?: number;
+  model_s?: number;
+  cache_hits?: number;
+  oom_retries?: number;
+  passes?: number;
+}
+
+export interface JobStages {
+  v: number;
+  attempt: number;
+  resumed: boolean;
+  plan: string[];
+  live: JobStageLive | null;
+  summary: Record<string, JobStageSummary>;
+}
+
 export interface Job {
   id: number;
   kind: JobKind;
@@ -142,6 +188,10 @@ export interface Job {
   adapter_version: string | null;
   error_code: string | null;
   error_message: string | null;
+  /** Stage detail of candidate proposal jobs; null for other jobs and runs before stages existed. */
+  stages?: JobStages | null;
+  /** Server clock when the response was built: stage elapsed times are measured against it. */
+  server_now?: string;
   available_at: string;
   created_at: string;
   started_at: string | null;
@@ -152,7 +202,7 @@ export interface DatasetExport {
   id: number;
   project_id: number | null;
   dataset_id: number | null;
-  format: "zip";
+  format: "zip" | "openlabel" | "activitynet" | "thumos";
   status: "queued" | "running" | "ready" | "failed";
   include_unreviewed: boolean;
   item_count: number;

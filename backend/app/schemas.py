@@ -7,10 +7,10 @@ with a half-open interval ``[start_seconds, end_seconds)``.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .models import (
     ClipStatus,
@@ -150,6 +150,10 @@ class JobOut(BaseModel):
     error_code: str | None
     error_message: str | None
     diagnostics: dict[str, Any] = Field(default_factory=dict)
+    #: Per-stage progress of candidate proposal jobs (see app/job_stages.py); null for other jobs/old rows.
+    stages: dict[str, Any] | None = None
+    #: Server clock at response time: clients compute stage elapsed from it, not from their own clock.
+    server_now: datetime = Field(default_factory=lambda: datetime.now(UTC))
     available_at: datetime
     created_at: datetime
     started_at: datetime | None
@@ -234,6 +238,23 @@ class AnnotationUpsert(BaseModel):
 class ExportCreate(BaseModel):
     include_unreviewed: bool = False
     format: ExportFormat = ExportFormat.zip
+
+    @field_validator("format", mode="before")
+    @classmethod
+    def _normalise_format(cls, value: object) -> object:
+        if isinstance(value, str):
+            key = value.strip().lower()
+            aliases = {
+                "activitynet.json": "activitynet",
+                "activitynet-json": "activitynet",
+                "thumos.csv": "thumos",
+                "thumos-csv": "thumos",
+                "openlabel.json": "openlabel",
+                "openlabel-json": "openlabel",
+                "bundle": "zip",
+            }
+            return aliases.get(key, key)
+        return value
 
 
 class ExportOut(BaseModel):
@@ -469,6 +490,10 @@ class SearchOut(BaseModel):
     reviewed_total: int = 0
     # Mean per-video progress (done/failed = 1, queued = 0, running = job progress).
     progress: float = 0.0
+    #: Earliest claimed video job; lets clients show batch elapsed time.
+    started_at: datetime | None = None
+    #: Seconds from started_at to the last finish (terminal) or now (active / queued).
+    elapsed_seconds: float = 0.0
 
 
 class SearchDetailOut(SearchOut):

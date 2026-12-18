@@ -35,6 +35,8 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+from . import job_stages
+
 # --------------------------------------------------------------------------- #
 # Helpers
 # --------------------------------------------------------------------------- #
@@ -96,6 +98,9 @@ class JobStatus(enum.StrEnum):
     succeeded = "succeeded"
     failed = "failed"
     canceled = "canceled"
+    # Accepted British spelling alias (e.g. callers/tests checking `cancelled`);
+    # the canonical stored/API value stays "canceled" for backward compatibility.
+    cancelled = "canceled"
 
 
 class JobKind(enum.StrEnum):
@@ -117,6 +122,9 @@ class Verdict(enum.StrEnum):
 
 class ExportFormat(enum.StrEnum):
     zip = "zip"
+    openlabel = "openlabel"
+    activitynet = "activitynet"
+    thumos = "thumos"
 
 
 class ExportStatus(enum.StrEnum):
@@ -275,6 +283,9 @@ class ProcessingJob(Base):
         Text, nullable=False, default="{}", server_default="{}"
     )
 
+    # Per-stage progress of candidate proposal jobs (see app/job_stages.py); NULL for other kinds and old rows.
+    stages_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime, default=utcnow, onupdate=utcnow, nullable=False
@@ -296,6 +307,13 @@ class ProcessingJob(Base):
         except (TypeError, ValueError):
             return {}
         return value if isinstance(value, dict) else {}
+
+    @property
+    def stages(self) -> dict[str, Any] | None:
+        """Stage detail for the API: live part only while running and for the current attempt."""
+        return job_stages.public_view(
+            self.stages_json, status=JobStatus(self.status).value, attempts=self.attempts
+        )
 
 
 class Candidate(Base):

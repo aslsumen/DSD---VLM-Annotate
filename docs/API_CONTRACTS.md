@@ -126,13 +126,13 @@ Not called by the browser. Worker → engine:
 |---|---|
 | Projects/actions | `POST/GET /api/v1/projects`, `GET/PATCH/DELETE /api/v1/projects/{id}` (delete also removes its videos' `engine/features/video-<id>` and its jobs' `engine/job-<id>` directories), `POST/GET /api/v1/projects/{id}/actions`, `PATCH/DELETE /api/v1/actions/{id}` (delete removes the action with its candidate jobs, candidates, annotations, clips and engine work directories, but not the video's feature cache; a worker still running one of those jobs drops its result at the next lease fence) |
 | Videos | `POST/GET /api/v1/projects/{id}/videos`, `GET/DELETE /api/v1/videos/{id}` (delete also removes `engine/features/video-<id>` and the `engine/job-<id>` directories of its jobs), `GET /api/v1/videos/{id}/stream` |
-| Jobs | `POST /api/v1/videos/{id}/jobs`, `POST /api/v1/projects/{id}/actions/{action_id}/jobs` (batch), `GET /api/v1/jobs` (filters `project_id`, `video_id`, `action_id`, `status`, `limit`), `GET /api/v1/jobs/{id}`, retry (failed jobs), cancel (queued or running jobs; `409 JOB_NOT_CANCELABLE` otherwise), `GET /api/v1/jobs/{id}/candidates` |
+| Jobs | `POST /api/v1/videos/{id}/jobs`, `POST /api/v1/projects/{id}/actions/{action_id}/jobs` (batch), `GET /api/v1/jobs` (filters `project_id`, `video_id`, `action_id`, `status`, `limit`), `GET /api/v1/jobs/{id}`, retry (failed or canceled jobs; queued/running jobs answer `409 JOB_NOT_RETRYABLE`), cancel (queued or running jobs; `409 JOB_NOT_CANCELABLE` otherwise), `GET /api/v1/jobs/{id}/candidates` |
 | Review | `GET /api/v1/projects/{id}/candidates`, `GET /api/v1/candidates/{id}`, `PUT/DELETE /api/v1/candidates/{id}/annotation`, `GET /api/v1/candidates/{id}/clip`, `GET /api/v1/candidates/{id}/thumbnail`; candidate responses project only the caller's own independent annotation (`review_state`, `review_version`, ETag) |
 | Export | `POST/GET /api/v1/projects/{id}/exports`, `POST/GET /api/v1/datasets/{id}/exports`, `GET/DELETE /api/v1/exports/{id}`, `GET /api/v1/exports/{id}/download` |
 | Auth (Sprint 3) | `POST /api/v1/auth/bootstrap` (`X-Bootstrap-Token`, first admin only), `POST /api/v1/auth/login`, `POST /api/v1/auth/accept-invitation`, `GET /api/v1/auth/me`, `POST /api/v1/auth/logout`, `POST /api/v1/auth/refresh`, `POST /api/v1/auth/invitations`, `GET /api/v1/auth/users`, `POST /api/v1/auth/password-reset/request`, `POST /api/v1/auth/password-reset/confirm`, `POST /api/v1/auth/password-reset/links` (Administrator), `POST /api/v1/auth/users/{id}/password-reset-link` (Administrator) |
 | Datasets (Sprint 3) | `POST/GET /api/v1/datasets`, `GET /api/v1/datasets/{id}`, `GET/POST /api/v1/datasets/{id}/members`, `DELETE /api/v1/datasets/{id}/members/{user_id}`, `POST/GET /api/v1/datasets/{id}/videos`, `POST/GET /api/v1/datasets/{id}/exports` |
 | Prompt refinement (optional) | `POST /api/v1/prompts/refine` with `{prompt, instructions?}` → `{refined_prompt, improvements[], suggestions[], model}`; `instructions` is optional extra guidance — when absent/blank the backend applies its built-in VLM rewrite instruction. Uses `GEMINI_API_KEY`; primary `VLM_GEMINI_MODEL` (`gemini-3.5-flash-lite`), with `VLM_GEMINI_FALLBACK_MODELS` tried only on transient provider/model-load errors. Returns `503 GEMINI_NOT_CONFIGURED` when absent; `504 GEMINI_TIMEOUT` and `502 GEMINI_REQUEST_FAILED` carry structured codes |
-| Searches (Sprint 3) | `POST /api/v1/datasets/{id}/searches` (202, fan-out, optional `Idempotency-Key`), `GET /api/v1/datasets/{id}/searches` (list, filters `status`, `limit`, `offset`), `GET /api/v1/searches/{id}` (aggregated status + per-video results), `POST /api/v1/datasets/{id}/searches/{search_id}/cancel` (200, idempotent once settled), `POST /api/v1/datasets/{id}/searches/{search_id}/retry` (202, re-queues only the failed videos; `409 SEARCH_NOT_RETRYABLE` when none), `GET /api/v1/searches/{id}/candidates` (filters `review_state`, `verdict`; `limit` 1…1000, `offset`) |
+| Searches (Sprint 3) | `POST /api/v1/datasets/{id}/searches` (202, fan-out, optional `Idempotency-Key`), `GET /api/v1/datasets/{id}/searches` (list, filters `status`, `limit`, `offset`), `GET /api/v1/searches/{id}` (aggregated status + per-video results), `POST /api/v1/datasets/{id}/searches/{search_id}/cancel` (200, idempotent once settled), `POST /api/v1/datasets/{id}/searches/{search_id}/retry` (202, re-queues only failed or canceled videos; `409 SEARCH_NOT_RETRYABLE` when none), `GET /api/v1/searches/{id}/candidates` (filters `review_state`, `verdict`; `limit` 1…1000, `offset`) |
 | System | `GET /api/v1/health`, `/api/v1/adapters`, `/api/v1/system/media`, `/api/docs` |
 
 **Session authentication (implemented).** The target contract in §2 uses `/api/auth`; the implementation is
@@ -211,8 +211,9 @@ live video rows) with a logged warning.
 **Search cancel and restart.** `POST /api/v1/datasets/{id}/searches/{search_id}/cancel` cancels every `queued` or
 `running` video of the search and returns `200` with the settled search; it is idempotent, so a retry after a flaky
 connection returns the already-settled search unchanged instead of failing. `POST .../searches/{search_id}/retry`
-re-queues **only** the videos whose job failed, leaving the finished ones alone, and returns `202`; it answers
-`409 SEARCH_NOT_RETRYABLE` when no video is eligible, including a search whose jobs were all canceled. Both go through `cancel_job` /
+re-queues **only** the videos whose job failed **or was canceled**, leaving finished videos alone, and returns
+`202`; it answers `409 SEARCH_NOT_RETRYABLE` when no video is eligible. An all-canceled search (status
+`failed` from "Job canceled") is therefore restartable through the same endpoint. Both go through `cancel_job` /
 `enqueue_candidate_job` so there is still exactly one writer per state, and both require the `dataset_admin` role on
 a dataset the caller can access.
 
@@ -220,7 +221,7 @@ Restart is idempotent under concurrency. Two retries released together both queu
 installs it on the `SearchVideo` with a conditional update on the current link
 (`id = :row AND job_id = :old_job AND status = 'failed'`). Exactly one update matches; the loser deletes the job it
 just queued and still answers `202` with the current search, so a double click leaves one replacement per video
-instead of two. The superseded job keeps its `failed` status for history and can no longer be started:
+instead of two. The superseded job keeps its terminal `failed` or `canceled` status for history and can no longer be started:
 `POST /api/v1/jobs/{job_id}/retry` answers `409 JOB_SUPERSEDED` for a search job whose `SearchVideo` no longer points
 at it, and the worker refuses to run one. Enqueueing a replacement under a deterministic `Idempotency-Key` was
 considered and rejected: two concurrent inserts of the same key would collide on the unique constraint and poison
@@ -323,6 +324,18 @@ finds: the `max_candidates_per_job` cap does not apply inside the adapter, candi
 by the worker, and zero events is a successful job with an empty candidate list (the action does not occur in that
 video). Other adapters keep the cap (earliest 12 by start time) and fail a job that yields no candidates.
 
+**Stage progress.** `GET /api/v1/jobs/{id}` also returns `stages` (null until a worker records it) and `server_now`.
+`stages` has a fixed shape: `attempt`, `resumed`, `plan` (the stage order for the adapter: `queued, preparing,
+scanning, refining, finalizing, clips` for the engine adapter, `queued, analyzing, finalizing, clips` for the
+others), `live` (the stage in progress: `stage`, `started_at`, `total`, `done`, `processed`, `skipped`, `failed`,
+`cut_s`, `model_s`, `cache_hits`, `oom_retries`, `pass`) and `summary` (per finished stage: `status` of `done`,
+`empty` or `interrupted`, `seconds` and the counters). `live` is returned only while the job is `running` and its
+`attempt` equals the job's current attempt; otherwise only the summary is returned. `processed` counts windows
+scored in this run, `skipped` those replayed from an earlier run on resume, `failed` permanent failures; `cut_s`
+is the time spent cutting clips and `model_s` the wall time around the whole per-window call (decoding, feature
+cache, OOM retries, GPU). Clients compute elapsed time from `server_now`, not the browser clock, and show an ETA
+only for scanning and clips, with at least three windows scored this run.
+
 **Boundary diagnostics.** Each candidate-proposal job stores an internal `diagnostics` object (also returned
 additively by `GET /api/v1/jobs/{id}`): `provider_raw_count` (events returned by the model/provider before any
 adapter filter), `adapter_validated_count` (events retained after normalization/duration checks), and
@@ -333,3 +346,24 @@ adapter drops and worker caps without changing the reviewer-facing candidate con
 Behavioural guarantees of that API (timestamps, unreviewed semantics, error envelope, range streaming) are
 tested by the pytest suite (see [TEST_PLAN.md](TEST_PLAN.md) for the current inventory; the four live-Gemini
 tests skip when the provider is unavailable). They are the part to carry into the new contract.
+
+## 2026-12-18 Phase 4 update — progress, progressive review and restart controls
+
+- **Batch progress:** `SearchOut` / `SearchDetailOut` include `total_videos`, `done_videos`, `queued_videos`,
+  `running_videos`, `failed_videos`, `progress` (0..1 mean job progress; done/failed count 1, queued 0),
+  plus `started_at` (earliest claimed job) and `elapsed_seconds` (live while active, frozen at the last finish).
+- **Progressive candidates:** `GET /api/v1/searches/{id}/candidates` is available while the batch is `queued` or
+  `running`; candidates of completed videos are returned immediately (the search UI offers **Review ready
+  candidates**, and the review screen polls every 2.5 s while the search is active).
+- **Controls:** `POST /api/v1/jobs/{id}/cancel` and `POST /api/v1/datasets/{id}/searches/{search_id}/cancel` stop
+  active work; `POST /api/v1/jobs/{id}/retry` and `POST .../searches/{search_id}/retry` restart **failed or canceled**
+  jobs/videos and reopen the search (existing finished videos and their candidates are kept). The repository's
+  canonical status value for cancellation remains `canceled`.
+- **Exports:** `ExportCreate.format` is one of `zip` (default alias of the OpenLABEL bundle), `openlabel`
+  (OpenLABEL 1.0.0 bundle: `manifest.json`, `labels.csv`, `openlabel.json`, `README.txt`, `clips/`),
+  `activitynet` (adds `activitynet.json`), or `thumos` (adds `thumos.csv`); aliases `activitynet.json`,
+  `thumos.csv`, `openlabel.json` and `bundle` are accepted. All files stay inside the single ZIP download.
+  `manifest.json` gains `export_format` and `label_polarity_policy`; every item and CSV/OpenLABEL row carries
+  `label_polarity` (`positive` for `true_positive`, `negative` for `false_positive`, `unreviewed` otherwise).
+  Rejected candidates keep their clips as negative examples. Pending-export dedupe is scoped by
+  `(dataset, include_unreviewed, format)`. No reviewer id/name is present in any format.

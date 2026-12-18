@@ -476,9 +476,13 @@ export const api = {
   listExports: (datasetId: number, signal?: AbortSignal) =>
     request<DatasetExport[]>(`/datasets/${datasetId}/exports`, { signal }),
 
-  createExport: (datasetId: number, includeUnreviewed: boolean) =>
+  createExport: (
+    datasetId: number,
+    includeUnreviewed: boolean,
+    format: "zip" | "openlabel" | "activitynet" | "thumos" = "zip",
+  ) =>
     request<ExportCreated>(`/datasets/${datasetId}/exports`, {
-      method: "POST", body: { include_unreviewed: includeUnreviewed },
+      method: "POST", body: { include_unreviewed: includeUnreviewed, format },
     }),
 
   deleteExport: (id: number) => request<void>(`/exports/${id}`, { method: "DELETE" }),

@@ -127,7 +127,7 @@ def _event(start: float, end: float, score: float, reasons=()) -> dict:
     }
 
 
-def _request(tmp_path: Path, progress=None) -> ProposalRequest:
+def _request(tmp_path: Path, progress=None, on_stage=None) -> ProposalRequest:
     return ProposalRequest(
         video_path=tmp_path / "v.mp4",
         duration_seconds=100.0,
@@ -137,6 +137,7 @@ def _request(tmp_path: Path, progress=None) -> ProposalRequest:
         max_duration_seconds=40.0,
         work_dir=tmp_path / "work",
         progress=progress,
+        on_stage=on_stage,
     )
 
 
@@ -159,6 +160,15 @@ def test_propose_maps_events_and_disables_engine_clips_and_verify(engine, tmp_pa
     assert settings.verify.enabled is False
     assert kw["keep_loaded"] is True
     assert seen == [0.5]
+
+
+def test_stage_callback_reaches_the_engine_and_the_adapter_is_staged(engine, tmp_path) -> None:
+    def sink(event) -> None:
+        pass
+
+    vj.VideoJevAdapter().propose(_request(tmp_path, on_stage=sink))
+    assert engine.calls[0][5]["on_stage"] is sink
+    assert vj.VideoJevAdapter.staged is True
 
 
 def test_zero_events_is_not_an_error_and_incomplete_scan_is_flagged(engine, tmp_path) -> None:

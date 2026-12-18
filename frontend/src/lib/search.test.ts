@@ -9,6 +9,7 @@ import {
   candidateCount,
   partialLoadMessage,
   canReview,
+  retryActionLabel,
 } from "./search";
 
 function job(overrides: Partial<Job>): Job {
@@ -187,4 +188,12 @@ describe("names", () => {
     expect(promptTitle("   ")).toBe("Untitled search");
   });
 
+});
+
+describe("retryActionLabel", () => {
+  it("names canceled and failed videos explicitly", () => {
+    expect(retryActionLabel(0, 1)).toBe("Retry failed videos");
+    expect(retryActionLabel(2, 0)).toBe("Retry canceled");
+    expect(retryActionLabel(1, 1)).toBe("Retry failed & canceled");
+  });
 });

@@ -233,7 +233,7 @@ SQLite `data/vlm_annotate.db`, migrations `0001_initial_schema.py`, `d03f1c4ffd3
 | projects | project container (≈ dataset) |
 | action_definitions | natural-language prompt per project |
 | videos | uploaded source, storage key, checksum, duration, resolution, status; `project_id` now nullable, `dataset_id` nullable FK |
-| processing_jobs | DB queue + provenance (`queued/running/succeeded/failed/canceled`, attempts, idempotency); `project_id` now nullable for dataset searches; `diagnostics_json` stores provider/adapter/worker boundary counts and token usage |
+| processing_jobs | DB queue + provenance (`queued/running/succeeded/failed/canceled`, attempts, idempotency); `project_id` now nullable for dataset searches; `diagnostics_json` stores provider/adapter/worker boundary counts and token usage; `stages_json` (nullable Text JSON, bounded fixed shape) stores the per-stage progress of the current attempt: live stage plus per-stage duration summary, kept after the job ends. The live part is folded into the summary as `interrupted` on requeue, retry, cancel and worker loss |
 | candidates | proposal + preview + clip status + score; `search_id` nullable FK |
 | annotations | human decision (`true_positive`/`false_positive`), corrections, reviewer, note |
 | dataset_exports | async ZIP exports, scoped to **either** a legacy project (`project_id`) **or** a dataset (`dataset_id`, all of its searches); `ck_export_exactly_one_scope` enforces exactly one |
@@ -256,7 +256,7 @@ adds `dataset_exports.dataset_id` and the `ck_export_exactly_one_scope` check co
 `0009`/`d8f2b6c1a9e4` adds `processing_jobs.diagnostics_json` for candidate-boundary telemetry; migration
 `0010`/`e7c1a4d9b2f6` adds `annotations.reviewer_user_id` (the review owner, indexed); migration
 `0011`/`f3c8b1a6d4e2` attaches the `users.id` foreign key, widens `annotations.reviewer` to 200 characters and
-adds `candidates.review_version`; run
+adds `candidates.review_version`; migration `a3d5c7e9b1f2` adds `processing_jobs.stages_json`; run
 `alembic upgrade head` to apply them). The schema is
 portable to PostgreSQL but has not been tested there (R-09).
 
@@ -283,3 +283,12 @@ database that predates it remains an explicit `alembic upgrade head`.
 - `annotation_clocks`: `(candidate_id, reviewer_user_id, review_version)` monotonic per-pair counter, preserved across clear/recreate so stale `If-Match` validators cannot alias a new decision. `candidates.review_version` remains a legacy column and is no longer the review validator.
 - `user_sessions.last_activity_at`: backfilled from `last_seen_at`; authenticated requests update it on a throttled interval. A session idle beyond `VLM_SESSION_INACTIVITY_TIMEOUT_SECONDS` (default 7200) is revoked on the next request with 401 `SESSION_INACTIVITY_EXPIRED`.
 - Search `reviewed_total` and candidate `review_state`/filters are caller-scoped. Exports consolidate the latest annotation per candidate by `reviewed_at` and include `annotation_count` with no reviewer PII.
+
+## 2026-12-18 Phase 4 update — staged progress, batch timing and export formats
+
+- Migration `a3d5c7e9b1f2_job_stages` adds nullable `processing_jobs.stages_json`; it is chained after
+  `b9e4d2c6a7f1` on this branch. Old rows stay NULL and expose `stages: null`.
+- Search batch timing (`started_at`, `elapsed_seconds`) is derived from `processing_jobs.started_at` /
+  `finished_at`; no new search columns are required.
+- `dataset_exports.format` now accepts `zip`, `openlabel`, `activitynet`, `thumos` (stored in the existing
+  non-native enum/varchar column). Existing `zip` rows remain the OpenLABEL bundle.

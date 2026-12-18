@@ -33,7 +33,7 @@ import {
   videoStreamUrl, withAnnotation,
 } from "../lib/api";
 import { formatClock, formatScore, formatTimestamp, percent } from "../lib/format";
-import { useApiData, useStoredBoolean, useStoredString } from "../lib/hooks";
+import { useApiData, useStatusPolling, useStoredBoolean, useStoredString } from "../lib/hooks";
 import { MOCK_ADAPTER_LABEL } from "../lib/mockLabel";
 import {
   intervalEndTarget,
@@ -45,6 +45,7 @@ import {
   countReview,
   finalBounds,
   hiddenCandidates,
+  isActive,
   partialLoadMessage,
   reviewStatus,
   summarizeSearch,
@@ -112,6 +113,10 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
     const startedAt = ++clock.current;
     return { ...(await loadSearch(datasetId, searchId, signal)), startedAt };
   }, [datasetId, searchId]);
+  // While the batch is still running, completed videos keep adding candidates:
+  // poll and merge them without leaving the review screen or dropping drafts.
+  const active = data.data ? isActive(data.data.search.status) : false;
+  useStatusPolling(data, active, 2500);
 
   const [saved, setSaved] = useState<Record<number, SavedReview>>({});
   const [filter, setFilter] = useState<Filter>("all");
@@ -863,6 +868,12 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
         </Notice>
       )}
       {data.error ? <ErrorNotice error={data.error} onRetry={data.reload} title="Refresh failed" /> : null}
+      {active ? (
+        <Notice tone="info" title="More candidates are still processing">
+          Videos that are still running add their candidates here automatically every few seconds.
+          You can review what is ready now; saved decisions are kept as the list grows.
+        </Notice>
+      ) : null}
       {adapters.includes("mock") ? (
         <div className="banner-mock" role="status">
           <strong>{MOCK_ADAPTER_LABEL}.</strong> This search used the mock adapter: no video pixels were

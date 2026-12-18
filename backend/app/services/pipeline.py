@@ -16,9 +16,10 @@ from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import and_, delete, func, inspect, or_, select, update
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from .. import job_stages
 from ..adapters import (
     AdapterError,
     AdapterUnavailable,
@@ -29,6 +30,7 @@ from ..adapters import (
 from ..config import Settings
 from ..errors import ApiError
 from ..frames import frame_edge, frame_span
+from ..job_stages import StageRecorder
 from ..models import (
     ActionDefinition,
     Annotation,
@@ -36,6 +38,7 @@ from ..models import (
     ClipStatus,
     Dataset,
     DatasetExport,
+    ExportFormat,
     ExportStatus,
     JobKind,
     JobStatus,
@@ -124,8 +127,11 @@ def enqueue_export_job(
     dataset: Dataset | None = None,
     include_unreviewed: bool,
     max_attempts: int,
+    format: ExportFormat | None = None,
 ) -> tuple[DatasetExport, ProcessingJob]:
     """Queue an export of exactly one scope: a legacy ``project`` or a ``dataset``."""
+    if format is None:
+        format = ExportFormat.zip
     if (project is None) == (dataset is None):
         raise ValueError("pass exactly one of project or dataset")
     scope = Video.dataset_id == dataset.id if dataset else Video.project_id == project.id
@@ -162,6 +168,7 @@ def enqueue_export_job(
         project_id=project.id if project else None,
         dataset_id=dataset.id if dataset else None,
         include_unreviewed=include_unreviewed,
+        format=format,
         status=ExportStatus.queued,
     )
     session.add(export)
@@ -307,6 +314,7 @@ def reap_stale_jobs(
             "error_code": "WORKER_LOST",
             "error_message": message,
             "updated_at": moment,
+            "stages_json": job_stages.fold_live(job.stages_json, now=moment),
         }
         if exhausted:
             values.update(status=JobStatus.failed, finished_at=moment)
@@ -328,6 +336,7 @@ def reap_stale_jobs(
             # the SearchVideo row (a requeued job goes back to queued, not failed).
             job.status = JobStatus.failed if exhausted else JobStatus.queued
             job.error_message = message
+            job.stages_json = values["stages_json"]
             sv = _search_video_for_job(session, job)
             search_id = None
             if sv is not None:
@@ -489,11 +498,100 @@ def execute_job(
     return job
 
 
-def _set_progress(session: Session, job: ProcessingJob, value: float) -> None:
+_STAGE_RECORDER = "stage_recorder"
+
+
+def _recorder(job: ProcessingJob) -> StageRecorder | None:
+    return inspect(job).info.get(_STAGE_RECORDER)
+
+
+def _is_busy(exc: OperationalError) -> bool:
+    """True only for a SQLite busy/locked error; other OperationalErrors are real failures."""
+    text = str(exc).lower()
+    return "locked" in text or "busy" in text
+
+
+def _set_progress(
+    session: Session, job: ProcessingJob, value: float, *, stage_write_optional: bool = False
+) -> None:
+    """Fence, then write float progress and stage detail in one commit.
+
+    ``stage_write_optional`` tolerates only a busy/locked database commit inside the
+    progress write: the stage detail is retried at the next write, while other
+    OperationalErrors and fence failures propagate.
+    """
+    recorder = _recorder(job)
+    payload = recorder.take_payload() if recorder is not None else None
     _fence(session, job)
     job.progress = round(min(1.0, max(0.0, value)), 3)
     job.updated_at = _now()
-    session.commit()
+    if payload is not None:
+        job.stages_json = payload
+    try:
+        session.commit()
+    except OperationalError as exc:
+        if (
+            payload is None
+            or not stage_write_optional
+            or recorder is None
+            or not _is_busy(exc)
+        ):
+            raise
+        logger.warning("job %s: stage detail not written (database busy)", job.id, exc_info=True)
+        session.rollback()
+        recorder.mark_unwritten()
+        _fence(session, job)
+        job.progress = round(min(1.0, max(0.0, value)), 3)
+        job.updated_at = _now()
+        session.commit()
+
+
+def _flush_stages(session: Session, job: ProcessingJob) -> None:
+    """Write the stage detail now (a stage transition).
+
+    Fence errors propagate so a cancel stops the job; only busy/locked database
+    errors are tolerated and the detail is retried at the next commit.
+    """
+    recorder = _recorder(job)
+    payload = recorder.take_payload() if recorder is not None else None
+    if payload is None:
+        return
+    try:
+        _fence(session, job)
+        job.stages_json = payload
+        session.commit()
+    except OperationalError as exc:
+        if not _is_busy(exc):
+            raise
+        logger.warning("job %s: stage detail not written (database busy)", job.id, exc_info=True)
+        session.rollback()
+        if recorder is not None:
+            recorder.mark_unwritten()
+
+
+def _interrupted_stages(job: ProcessingJob) -> str | None:
+    """Stage JSON for a job whose attempt stopped (failure, requeue, cancel): nothing stays live."""
+    recorder = _recorder(job)
+    if recorder is not None and recorder.attempt == job.attempts:
+        recorder.interrupted()
+        return recorder.snapshot()
+    return job_stages.fold_live(job.stages_json)
+
+
+def _queued_seconds(job: ProcessingJob) -> float | None:
+    """How long the job waited: from when it became claimable (available_at is reset on every enqueue,
+    requeue and retry, so created_at would count earlier attempts) to this claim."""
+    if job.started_at is None or job.available_at is None:
+        return None
+    return (job.started_at - job.available_at).total_seconds()
+
+
+def _on_engine_stage(
+    session: Session, job: ProcessingJob, recorder: StageRecorder, event: Any
+) -> None:
+    """Engine stage event. Raises JobInterrupted from the fence when the job was canceled or reclaimed."""
+    if recorder.on_engine(event):
+        _flush_stages(session, job)
 
 
 def _record_candidate_diagnostics(
@@ -590,6 +688,12 @@ def _run_candidate_job(
 
     duration = float(video.duration_seconds)
     job.adapter_version = adapter.version
+    recorder = StageRecorder(
+        attempt=job.attempts,
+        staged=bool(getattr(adapter, "staged", False)),
+        queued_seconds=_queued_seconds(job),
+    )
+    inspect(job).info[_STAGE_RECORDER] = recorder
     # The engine is ~95% of wall time, so it owns most of the bar: engine 0.05-0.85, rows 0.88, clips to 0.99.
     _set_progress(session, job, 0.05)
 
@@ -605,7 +709,10 @@ def _run_candidate_job(
         # Stable per job id so a resumable engine can pick up where a failed attempt stopped.
         work_dir=storage.path_for(engine_job_key(job_id)),
         feature_cache_dir=storage.path_for(feature_cache_key(video_id)),
-        progress=lambda fraction: _set_progress(session, job, 0.05 + 0.80 * fraction),
+        progress=lambda fraction: _set_progress(
+            session, job, 0.05 + 0.80 * fraction, stage_write_optional=True
+        ),
+        on_stage=lambda event: _on_engine_stage(session, job, recorder, event),
     )
     try:
         proposals = adapter.propose(request)
@@ -626,6 +733,8 @@ def _run_candidate_job(
     if not proposals and not exhaustive:
         raise AdapterError("adapter returned zero candidate intervals")
 
+    # The engine export is done; writing the candidate rows is the rest of finalizing.
+    recorder.open_stage("finalizing")
     # Retries must be idempotent: clear any partial rows from a previous attempt.
     session.execute(delete(Candidate).where(Candidate.job_id == job.id))
     session.flush()
@@ -677,6 +786,7 @@ def _run_candidate_job(
         created.append(candidate)
     session.flush()
     _record_candidate_diagnostics(job, adapter, proposals, created)
+    recorder.open_stage("clips", total=len(created))
     _set_progress(session, job, 0.88)
 
     failures = 0
@@ -720,7 +830,10 @@ def _run_candidate_job(
             candidate.clip_status = ClipStatus.failed
             candidate.clip_error = f"{exc.code}: {exc}"
             logger.warning("clip extraction failed for candidate %s: %s", candidate.id, exc)
+        recorder.update(done=index, processed=index - failures, failed=failures)
         _set_progress(session, job, 0.88 + 0.11 * index / len(created))
+    recorder.finish()
+    job.stages_json = recorder.snapshot()  # rides the _finish commit of execute_job
 
     if failures:
         job.error_code = "CLIP_EXTRACTION_PARTIAL"
@@ -817,6 +930,11 @@ def _run_export_job(
                 "candidate_id": candidate.id,
                 "verdict": annotation.verdict.value if annotation else "unreviewed",
                 "review_state": "reviewed" if annotation is not None else "unreviewed",
+                # false_positive decisions are negative examples; their clips stay in
+                # the archive so training/evaluation can use them as hard negatives.
+                "label_polarity": _label_polarity(
+                    annotation.verdict.value if annotation else "unreviewed"
+                ),
                 # Number of independent reviewer decisions on this candidate.
                 # It is a count only: reviewer ids/names are never exported.
                 "annotation_count": annotation_count,
@@ -898,6 +1016,10 @@ def _run_export_job(
                 ),
                 "units": "seconds, source-video-relative, half-open [start, end)",
                 "include_unreviewed": export.include_unreviewed,
+                "export_format": export.format.value,
+                "label_polarity_policy": (
+                    "true_positive=positive; false_positive=negative; unreviewed=unreviewed"
+                ),
                 "annotation_policy": (
                     "latest saved annotation per candidate by reviewed_at "
                     "(tie-break highest annotation id); annotation_count is per item"
@@ -915,6 +1037,17 @@ def _run_export_job(
                 ),
             )
             archive.writestr("README.txt", _export_readme(scope, items))
+            if export.format == ExportFormat.activitynet:
+                archive.writestr(
+                    "activitynet.json",
+                    json.dumps(
+                        _activitynet_document(scope, items, exported_at),
+                        indent=2,
+                        ensure_ascii=False,
+                    ),
+                )
+            if export.format == ExportFormat.thumos:
+                archive.writestr("thumos.csv", _thumos_csv(items))
             _set_progress(session, job, 0.8)
         with archive_path.open("rb") as stream:
             stored = storage.save_stream(
@@ -1041,6 +1174,15 @@ def _action_prompt(
     )
 
 
+def _label_polarity(verdict: Any) -> str:
+    """Training polarity of a reviewed item; rejected clips are negative examples."""
+    if verdict == "true_positive":
+        return "positive"
+    if verdict == "false_positive":
+        return "negative"
+    return "unreviewed"
+
+
 def _labels_csv(items: list[dict[str, Any]]) -> str:
     buffer = io.StringIO()
     writer = csv.writer(buffer)
@@ -1059,6 +1201,7 @@ def _labels_csv(items: list[dict[str, Any]]) -> str:
             "clip_file",
             "reviewed_at",
             "note",
+            "label_polarity",
             "prompt",
             "start_frame",
             "end_frame",
@@ -1085,6 +1228,7 @@ def _labels_csv(items: list[dict[str, Any]]) -> str:
                 _csv_safe(item["clip"]["file"] or ""),
                 item["reviewed_at"] or "",
                 _csv_safe(item["note"] or ""),
+                item.get("label_polarity") or _label_polarity(item["verdict"]),
                 _csv_safe(_action_prompt(action, search)),
                 "" if item["final"]["start_frame"] is None else item["final"]["start_frame"],
                 "" if item["final"]["end_frame"] is None else item["final"]["end_frame"],
@@ -1144,6 +1288,10 @@ def _openlabel_document(
             {"name": "stream", "val": stream_key},
             {"name": "prompt", "val": prompt},
             {"name": "review_status", "val": item["verdict"]},
+            {
+                "name": "label_polarity",
+                "val": item.get("label_polarity") or _label_polarity(item["verdict"]),
+            },
         ]
         if item["reviewed_at"]:  # only reviewed candidates carry an annotation
             # Annotator identity is deliberately absent from every export
@@ -1192,6 +1340,136 @@ def _openlabel_document(
     }
 
 
+def _activitynet_document(
+    project: Project | Dataset, items: list[dict[str, Any]], exported_at: str
+) -> dict[str, Any]:
+    """ActivityNet-localization-style JSON (``activitynet.json``).
+
+    One ``database`` entry per video; one annotation per exported candidate with
+    the canonical ``label``, final ``segment`` ``[start, end]`` in source-video
+    seconds and ``label_polarity`` (rejected items are negative examples).
+    Reviewer identity is deliberately absent, exactly as in the primary formats.
+    """
+    database: dict[str, Any] = {}
+    labels: set[str] = set()
+    for item in items:
+        video, action, final = item["video"], item["action"] or {}, item["final"]
+        search = item.get("search") or {}
+        label, _source = _action_label(action, search)
+        label = item.get("action_name") or label
+        if label:
+            labels.add(label)
+        prompt = _action_prompt(action, search)
+        key = f"video_{video['id']}"
+        entry = database.setdefault(
+            key,
+            {
+                "video_id": video["id"],
+                "video_name": video["original_filename"],
+                "duration": video.get("duration_seconds"),
+                "fps": video.get("fps"),
+                "frame_count": video.get("frame_count"),
+                "checksum_sha256": video.get("checksum_sha256"),
+                "subset": "unassigned",
+                "annotations": [],
+            },
+        )
+        annotation: dict[str, Any] = {
+            "label": label,
+            "action_name": label,
+            "segment": [final["start_seconds"], final["end_seconds"]],
+            "score": item["proposal"]["score"],
+            "label_polarity": item.get("label_polarity")
+            or _label_polarity(item["verdict"]),
+            "candidate_id": item["candidate_id"],
+            "annotation_count": int(item.get("annotation_count", 0)),
+            "prompt": prompt,
+            "video_id": video["id"],
+            "video_name": video["original_filename"],
+            "clip": item["clip"]["file"],
+            "mock": item["provenance"]["mock"],
+            "reviewed_at": item.get("reviewed_at"),
+            "start_frame": final.get("start_frame"),
+            "end_frame": final.get("end_frame"),
+        }
+        entry["annotations"].append(annotation)
+    return {
+        "schema_version": EXPORT_SCHEMA_VERSION,
+        "style": "activitynet-localization-1.3",
+        "exported_at": exported_at,
+        "scope": (
+            {"dataset": {"id": project.id, "name": project.name}}
+            if isinstance(project, Dataset)
+            else {"project": {"id": project.id, "name": project.name}}
+        ),
+        "units": "seconds, source-video-relative, half-open [start, end)",
+        "label_polarity_policy": (
+            "true_positive=positive; false_positive=negative; unreviewed=unreviewed"
+        ),
+        "taxonomy": sorted(labels),
+        "database": database,
+    }
+
+
+def _thumos_csv(items: list[dict[str, Any]]) -> str:
+    """THUMOS-style flat detection CSV (``thumos.csv``) with negative examples.
+
+    Columns keep the standard ``video_id,label,start,end,score`` shape plus the
+    canonical action label, prompt, clip reference and ``label_polarity``.
+    Formula-triggering filenames/notes are neutralised; reviewer identity is
+    never present.
+    """
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(
+        [
+            "video_id",
+            "video_filename",
+            "label",
+            "action_name",
+            "start",
+            "end",
+            "score",
+            "label_polarity",
+            "candidate_id",
+            "annotation_count",
+            "prompt",
+            "clip_file",
+            "mock",
+            "reviewed_at",
+            "start_frame",
+            "end_frame",
+        ]
+    )
+    for item in items:
+        video, action, final = item["video"], item["action"] or {}, item["final"]
+        search = item.get("search") or {}
+        label, _source = _action_label(action, search)
+        label = item.get("action_name") or label
+        prompt = _action_prompt(action, search)
+        writer.writerow(
+            [
+                video["id"],
+                _csv_safe(video["original_filename"]),
+                _csv_safe(label),
+                _csv_safe(label),
+                final["start_seconds"],
+                final["end_seconds"],
+                item["proposal"]["score"],
+                item.get("label_polarity") or _label_polarity(item["verdict"]),
+                item["candidate_id"],
+                int(item.get("annotation_count", 0)),
+                _csv_safe(prompt),
+                _csv_safe(item["clip"]["file"] or ""),
+                bool(item["provenance"]["mock"]),
+                item.get("reviewed_at") or "",
+                "" if final.get("start_frame") is None else final["start_frame"],
+                "" if final.get("end_frame") is None else final["end_frame"],
+            ]
+        )
+    return buffer.getvalue()
+
+
 def _export_readme(project: Project | Dataset, items: list[dict[str, Any]]) -> str:
     mock_items = sum(1 for item in items if item["provenance"]["mock"])
     return (
@@ -1204,6 +1482,8 @@ def _export_readme(project: Project | Dataset, items: list[dict[str, Any]]) -> s
         "manifest.json  full provenance per item\n"
         "labels.csv     flat label table for training/evaluation scripts\n"
         "openlabel.json the same labels as OpenLABEL 1.0.0 (one action per item)\n"
+        "activitynet.json (only with format=activitynet) ActivityNet-style localization JSON\n"
+        "thumos.csv     (only with format=thumos) THUMOS-style flat detection CSV\n"
         "clips/         one H.264/AAC clip per item, cut at its final interval\n\n"
         "FRAMES: for frame-accurate videos (manifest video.frame_count is set) final.start_frame\n"
         "and final.end_frame are 0-based and both INCLUSIVE; the clip holds exactly those frames.\n"
@@ -1214,6 +1494,9 @@ def _export_readme(project: Project | Dataset, items: list[dict[str, Any]]) -> s
         "annotation_count is the number of independent reviewer decisions on this candidate.\n"
         "Verdict, note and bounds come from the latest reviewed_at (updated_at), ties on the\n"
         "highest annotation id.  Counts only; reviewer ids and names are never exported.\n\n"
+        "POLARITY: label_polarity is positive for true_positive, negative for false_positive and\n"
+        "unreviewed otherwise.  Rejected candidates keep their clips, so they can be used as\n"
+        "negative examples; unreviewed rows are explicit unlabelled snapshots.\n\n"
         f"Items: {len(items)}; items produced by the MOCK adapter: {mock_items}.\n"
         "MOCK items: random synthetic intervals for UI/workflow testing — not real AI detection.\n"
         "Mock items are NOT model predictions and must be labelled as such in any report.\n"
@@ -1623,6 +1906,7 @@ def _record_failure(
     job.error_code = code
     job.error_message = str(exc)[:4000]
     job.updated_at = _now()
+    job.stages_json = _interrupted_stages(job)
     if retryable and job.attempts < job.max_attempts:
         delay = settings.worker_retry_backoff_seconds * max(1, job.attempts)
         job.status = JobStatus.queued
@@ -1681,11 +1965,16 @@ def retry_job(session: Session, job: ProcessingJob) -> ProcessingJob:
                 "JOB_SUPERSEDED",
                 "this job was replaced by a newer run of its search",
             )
-    if job.status not in (JobStatus.failed,):
-        raise ApiError(409, "JOB_NOT_RETRYABLE", "only failed jobs can be retried")
+    if job.status not in (JobStatus.failed, JobStatus.canceled):
+        raise ApiError(
+            409,
+            "JOB_NOT_RETRYABLE",
+            "only failed or canceled jobs can be retried",
+        )
     job.status = JobStatus.queued
     job.attempts = 0
     job.progress = 0.0
+    job.stages_json = job_stages.fold_live(job.stages_json)
     job.error_code = None
     job.error_message = None
     job.finished_at = None
@@ -1712,7 +2001,12 @@ def cancel_job(session: Session, job: ProcessingJob) -> ProcessingJob:
             ProcessingJob.id == job.id,
             ProcessingJob.status.in_((JobStatus.queued, JobStatus.running)),
         )
-        .values(status=JobStatus.canceled, finished_at=moment, updated_at=moment)
+        .values(
+            status=JobStatus.canceled,
+            finished_at=moment,
+            updated_at=moment,
+            stages_json=job_stages.fold_live(job.stages_json, now=moment),
+        )
         .execution_options(synchronize_session=False)
     )
     if result.rowcount != 1:

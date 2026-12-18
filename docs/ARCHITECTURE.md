@@ -122,7 +122,7 @@ flowchart LR
   success), resumes from a per-job work dir `data/storage/engine/job-<id>/` on retry, and loads the model once
   per worker. `POST /projects/{id}/actions/{id}/jobs` queues one job per video. It also keeps a per-video
   visual feature cache under `data/storage/engine/features/` (see "Visual feature cache" below).
-- Export is a ZIP with `manifest.json` + `labels.csv` + `openlabel.json` + clips (the export job re-cuts each clip from the source video at the item's final interval, so the clip matches the label; the review-time preview clip is not exported). `openlabel.json` is OpenLABEL 1.0.0 (see [DATASET_FORMAT.md](DATASET_FORMAT.md)); a dataset export covers every search in the dataset (`POST /api/v1/datasets/{id}/exports`, Administrators and Dataset Administrators of that dataset only); the legacy project export (`POST /api/v1/projects/{id}/exports`) is unchanged. `dataset_exports` has exactly one of `project_id` / `dataset_id`.
+- Export is a ZIP with `manifest.json` + `labels.csv` + `openlabel.json` + clips, optionally `activitynet.json` (format `activitynet`) or `thumos.csv` (format `thumos`); `label_polarity` marks rejected candidates as negative examples and their clips remain (the export job re-cuts each clip from the source video at the item's final interval, so the clip matches the label; the review-time preview clip is not exported). `openlabel.json` is OpenLABEL 1.0.0 (see [DATASET_FORMAT.md](DATASET_FORMAT.md)); a dataset export covers every search in the dataset (`POST /api/v1/datasets/{id}/exports`, Administrators and Dataset Administrators of that dataset only); the legacy project export (`POST /api/v1/projects/{id}/exports`) is unchanged. `dataset_exports` has exactly one of `project_id` / `dataset_id`.
 
 ### Visual feature cache
 
@@ -185,7 +185,12 @@ safe: it only costs speed.
 1. `POST /api/datasets/{id}/searches` validates access and creates `Search(status=queued)`.
 2. API enqueues one job per video (Celery) and returns `202 {search_id}`.
 3. A worker calls the engine in-process for each video (`videojev` adapter; progress callback updates the job),
-   receives events, writes candidates and cuts preview clips.
+   receives events, writes candidates and cuts preview clips. Next to the float progress the engine emits typed
+   stage events (`StageEvent`: preparing, scanning, refining, verifying, finalizing); the worker records them with
+   the backend's own `finalizing` (candidate rows) and `clips` stages in `processing_jobs.stages_json`, in the same
+   fenced commit as the progress write (at most about once a second, always at a stage change), so a cancel still
+   surfaces through the progress checkpoint. Engine stage events are emitted outside any retry loop, never from
+   the model backend.
 4. Search state aggregates child jobs; partial failures are reported per video (NFR-9).
 5. The client polls `GET /api/searches/{id}`.
 

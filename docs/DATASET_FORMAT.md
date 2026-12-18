@@ -200,3 +200,24 @@ the dataset so the rules cannot be lost.
 Adding fields is backward-compatible; changing units, precedence, clip semantics or the `verdict` domain requires a new
 `schema_version` (`1.2`: frame fields `video.frame_count`, `final.start_frame`/`end_frame`, CSV `start_frame`/`end_frame`, OpenLABEL `frame_intervals`, and frame-exact clips for frame-accurate videos; `1.1`: `clip` is cut at `final` and carries its own window; `1.0` clips were the review preview). Planned additions: model confidence calibration, and an optional
 COCO/ActivityNet adapter (Q-04).
+
+## 2026-12-18 Phase 4 additions — optional standard formats and polarity
+
+The default ZIP remains the OpenLABEL 1.0.0 bundle (`manifest.json`, `labels.csv`, `openlabel.json`,
+`README.txt`, `clips/`). Selecting `format: "activitynet"` or `format: "thumos"` in
+`POST /api/v1/datasets/{id}/exports` (or `/projects/{id}/exports`) adds one optional file to the same ZIP:
+
+- **`activitynet.json`** — ActivityNet-localization-style JSON: `database` maps `video_<id>` to
+  `{video_id, video_name, duration, fps, frame_count, checksum_sha256, annotations[]}`. Each annotation has
+  `label` and `action_name` (the same canonical label as every other file), `prompt` (the detector instruction,
+  kept separate), `segment: [final_start_seconds, final_end_seconds]`, `score`, `label_polarity`,
+  `candidate_id`, `annotation_count`, `clip`, `mock`, `reviewed_at`, and frame bounds when applicable.
+- **`thumos.csv`** — THUMOS-style flat detection CSV with columns
+  `video_id,video_filename,label,action_name,start,end,score,label_polarity,candidate_id,annotation_count,prompt,clip_file,mock,reviewed_at,start_frame,end_frame`.
+  `label` and `action_name` are the canonical label; `prompt` is separate; filenames/prompts are CSV-formula
+  neutralised.
+
+Every manifest item, `labels.csv` row (new `label_polarity` column), OpenLABEL action and optional format row
+carries `label_polarity`: `positive` (`true_positive`), `negative` (`false_positive`) or `unreviewed`.
+Rejected candidates stay in the export with their clips as negative examples. No format contains reviewer ids or
+names. Existing readers keep working: the OpenLABEL bundle files and columns remain primary.

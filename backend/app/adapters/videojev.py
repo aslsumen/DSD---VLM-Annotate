@@ -32,6 +32,7 @@ class VideoJevAdapter:
     requires_gpu = True
     # Returns every event the engine finds; zero events is a valid answer, not a failure.
     exhaustive = True
+    staged = True  # emits engine stage events through ProposalRequest.on_stage
 
     def __init__(self, config_path: str | None = None) -> None:
         self._config_path = config_path
@@ -81,6 +82,7 @@ class VideoJevAdapter:
                 "backend": backend,
                 "keep_loaded": True,
                 "progress": request.progress,
+                "on_stage": request.on_stage,
             }
             result = None
             if (work_dir / "job.sqlite").exists():

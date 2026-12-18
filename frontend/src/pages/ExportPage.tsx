@@ -10,6 +10,7 @@ import { api, downloadExport, toApiError, type ApiError } from "../lib/api";
 import { formatBytes, formatDateTime } from "../lib/format";
 import { useApiData, useStatusPolling } from "../lib/hooks";
 import { MOCK_ADAPTER_LABEL } from "../lib/mockLabel";
+import { EXPORT_FORMATS, EXPORT_FORMAT_LABEL, exportFormatHint, type ExportFormat } from "../lib/exportFormats";
 import type { DatasetExport } from "../types";
 
 const EXPORT_LABEL: Record<DatasetExport["status"], string> = {
@@ -23,6 +24,7 @@ export function ExportPage({ initialDatasetId }: { initialDatasetId: number | nu
   const datasets = useApiData((signal) => api.listDatasets(signal), []);
   const [datasetId, setDatasetId] = useState<number | null>(initialDatasetId);
   const [includeUnreviewed, setIncludeUnreviewed] = useState(false);
+  const [format, setFormat] = useState<ExportFormat>("openlabel");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
   const mounted = useRef(true);
@@ -51,7 +53,7 @@ export function ExportPage({ initialDatasetId }: { initialDatasetId: number | nu
     setError(null);
     try {
       // The list polls while an export is queued or running, so no job loop is needed here.
-      await api.createExport(datasetId, includeUnreviewed);
+      await api.createExport(datasetId, includeUnreviewed, format);
     } catch (failure) {
       setError(toApiError(failure));
     } finally {
@@ -85,7 +87,7 @@ export function ExportPage({ initialDatasetId }: { initialDatasetId: number | nu
       <PageHeader
         kicker="Export"
         title="Export dataset"
-        subtitle="One ZIP with every search in the dataset: manifest.json, labels.csv, openlabel.json and clips cut at each final interval."
+        subtitle="One ZIP with every search in the dataset: OpenLABEL 1.0.0 bundle (manifest.json, labels.csv, openlabel.json, clips at each final interval), optionally with activitynet.json or thumos.csv."
         back={{ href: "#/", label: "Datasets" }}
       />
       {datasets.error ? <ErrorNotice error={datasets.error} onRetry={datasets.reload} /> : null}
@@ -116,6 +118,28 @@ export function ExportPage({ initialDatasetId }: { initialDatasetId: number | nu
                   ))}
                 </div>
               </div>
+              <div className="stack-sm">
+                <span className="label">Export format</span>
+                <div className="radio-list" role="radiogroup" aria-label="Export format">
+                  {EXPORT_FORMATS.map((option) => (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={format === option.value}
+                      className={format === option.value ? "radio-item is-on" : "radio-item"}
+                      onClick={() => setFormat(option.value)}
+                      title={option.hint}
+                    >
+                      <span className="radio-item__dot" />
+                      <span className="radio-item__label">{option.label}</span>
+                    </button>
+                  ))}
+                </div>
+                <p className="muted small">
+                  {exportFormatHint(format)}
+                </p>
+              </div>
               <label className="check small">
                 <input
                   type="checkbox"
@@ -124,6 +148,11 @@ export function ExportPage({ initialDatasetId }: { initialDatasetId: number | nu
                 />
                 Include unreviewed candidates
               </label>
+              <p className="muted small">
+                Rejected candidates stay in every export with <code>label_polarity: &quot;negative&quot;</code>{" "}
+                and their clips, so they can be reused as negative examples. Accepted candidates are{" "}
+                <code>positive</code>; unreviewed rows are <code>unreviewed</code>.
+              </p>
               <Notice tone="warning" title="Mock items in exports">
                 If a search used the mock adapter, its exported items are labelled{" "}
                 <strong>{MOCK_ADAPTER_LABEL}.</strong> No video pixels were analysed for those items;
@@ -168,6 +197,7 @@ export function ExportPage({ initialDatasetId }: { initialDatasetId: number | nu
                       <tr key={item.id}>
                         <td className="tabular">
                           #{item.id}
+                          <span className="muted small"> · {EXPORT_FORMAT_LABEL[item.format] ?? item.format}</span>
                           {item.include_unreviewed ? <span className="muted small"> · with unreviewed</span> : null}
                         </td>
                         <td>
