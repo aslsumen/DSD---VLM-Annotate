@@ -4,13 +4,13 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { User, UserRole } from "../types";
 import {
   adoptTokenRotation, api, beginTokenRotation, getStoredExpiry, getStoredToken, prepareUploads, setWorkspaceSession,
-  storeToken, TOKEN_STORAGE_KEY, toApiError, watchSessionUnauthorized, type ApiError, type SessionGrant,
+  storeToken, TOKEN_STORAGE_KEY, toApiError, watchSessionUnauthorized, ApiError, type SessionGrant,
 } from "./api";
 import { canManage } from "./search";
 import { resetWorkspaceRoute } from "./router";
 import { endSession, monitorSession, resolveSession, SESSION_ENDED, type SessionSnapshot } from "./sessionLifecycle";
 import {
-  isRotationOf, recordRotation, refreshBeforeUpload, refreshDue, refreshRetryable, uploadInProgress, withRefreshLock,
+  ACTIVITY_WINDOW_MS, isRotationOf, recordRotation, refreshBeforeUpload, refreshDue, refreshRetryable, uploadInProgress, withRefreshLock,
 } from "./sessionRefresh";
 import { ReviewDrafts } from "./reviewDrafts";
 
@@ -110,12 +110,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     knownToken.current = getStoredToken();
   }, []);
 
+  const lastActivity = useRef(Date.now());
   // Assigned below: refreshes a refused workspace token, and signs out only if that fails.
   const recoverRef = useRef<(token: string) => void>(() => undefined);
 
   const observe = useCallback((token: string, signal: AbortSignal, result: SessionSnapshot) => {
     if (signal.aborted || getStoredToken() !== token) return;
     if (token && result.mode === "signed-out" && workspace.current?.token === token) {
+      if (Date.now() - lastActivity.current > ACTIVITY_WINDOW_MS) {
+        show({ mode: "unavailable", error: new ApiError(401, "SESSION_IDLE", "Your session expired while idle. Try again to resume.") });
+        return;
+      }
       recoverRef.current(token);
       return;
     }
@@ -143,13 +148,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return true;
   }, [begin, show, watch]);
 
-  const retrySession = useCallback(() => {
+  const retrySession = useCallback(function retry() {
     const signal = begin();
     const token = getStoredToken();
     knownToken.current = token;
     show({ mode: "loading" });
     void resolveSession(signal, token).then(async (result) => {
-      if (signal.aborted || getStoredToken() !== token) return;
+      if (signal.aborted) return;
+      // A renewal in this tab changes storage without dispatching a storage event here.
+      if (getStoredToken() !== token) return retry();
       if (token && result.mode === "signed-out") {
         // The stored session may have expired while no tab was open: try the server's grace period.
         // Under the lock, so tabs opening together do not revoke each other's refresh.
@@ -169,8 +176,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           storeToken(response.access_token, response.localExpiresAt);
           return response;
         }).catch(() => null);
-        // Another tab changed the session meanwhile: its storage event takes over.
-        if (signal.aborted || (getStoredToken() !== token && !renewed)) return;
+        if (signal.aborted) return;
+        if (getStoredToken() !== token && !renewed) return retry();
         if (!renewed && attempt.failure && refreshRetryable(attempt.failure.status)) {
           // The server may still accept this session: keep it and offer a retry.
           show({ mode: "unavailable", error: attempt.failure });
@@ -352,19 +359,19 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const signedIn = snapshot.mode === "signed-in";
   useEffect(() => {
     if (!signedIn) return;
-    let lastActivity = Date.now();
+    lastActivity.current = Date.now();
     let lastCheck = 0;
     const check = () => {
       const token = workspace.current?.token;
-      if (!token || !refreshDue(Date.now(), getStoredExpiry(), lastActivity)) return;
+      if (!token || !refreshDue(Date.now(), getStoredExpiry(), lastActivity.current)) return;
       void refreshSession({ proactive: true }).then((outcome) => {
         if (outcome === "ended") endExpired(token);
       });
     };
     const active = () => {
-      lastActivity = Date.now();
-      if (lastActivity - lastCheck < 60_000) return;
-      lastCheck = lastActivity;
+      lastActivity.current = Date.now();
+      if (lastActivity.current - lastCheck < 60_000) return;
+      lastCheck = lastActivity.current;
       check();
     };
     const visible = () => {
@@ -391,6 +398,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const token = workspace.current?.token;
     if (!token || !refreshBeforeUpload(Date.now(), getStoredExpiry())) return;
     const outcome = await refreshSession({ proactive: true });
+    if (outcome === "failed") {
+      throw new ApiError(refreshFailure.current?.status ?? 0, "UPLOAD_REFRESH_FAILED", "Could not renew your session. Try uploading the file again.");
+    }
     if (outcome !== "ended") return;
     endExpired(token);
     // Do not send the file at all: it would be refused only after its whole body.

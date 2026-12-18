@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { Brand } from "../components/Shell";
 import { ErrorNotice, Frame, Icon } from "../components/ui";
 import { api, toApiError } from "../lib/api";
-import { newPasswordProblem, PASSWORD_MIN_LENGTH, passwordPolicyMessage } from "../lib/passwordPolicy";
+import { newPasswordProblem, PASSWORD_MIN_LENGTH } from "../lib/passwordPolicy";
 import { navigate } from "../lib/router";
 import { useSession } from "../lib/session";
 
@@ -200,8 +200,7 @@ export function ForgotPasswordPage() {
             It can be used once and expires after {RESET_LINK_MINUTES} minutes.
           </p>
           <p className="muted">
-            Email delivery is not available on every installation. If no link reaches you, ask your
-            administrator for one.
+            This version does not deliver reset links by email or through an administrator.
           </p>
           <button
             type="button"
@@ -284,7 +283,7 @@ export function ResetPasswordPage({ token }: { token: string }) {
       if (controller.signal.aborted) return;
       const apiError = toApiError(failure);
       if (apiError.code === "INVALID_RESET_TOKEN") setState("invalid");
-      else setError(passwordPolicyMessage(apiError.code, apiError.message));
+      else setError(apiError.message);
     } finally {
       request.current = null;
       if (!controller.signal.aborted) setBusy(false);
@@ -400,7 +399,7 @@ export function AcceptInvitePage({ token }: { token: string }) {
       if (apiError.code === "INVITATION_EXPIRED") setInvalid("expired");
       else if (apiError.code === "INVITATION_ALREADY_USED") setInvalid("used");
       else if (apiError.code === "INVITATION_INVALID") setInvalid("invalid");
-      else setError(passwordPolicyMessage(apiError.code, apiError.message));
+      else setError(apiError.message);
     } finally {
       request.current = null;
       if (!controller.signal.aborted) setBusy(false);

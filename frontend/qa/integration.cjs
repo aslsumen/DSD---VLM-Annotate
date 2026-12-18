@@ -429,6 +429,13 @@ async function sessionRefresh(s, fixture) {
     assert.ok(await sameShell(p), 'workspace closed during the idle wait');
     assert.deepEqual(refreshes, []);
     assert.equal(await storedToken(p), token);
+    await expireWithinGrace(s, token);
+    await p.evaluate(() => document.dispatchEvent(new Event('resume')));
+    await unavailable(p).waitFor();
+    assert.deepEqual(refreshes, []);
+    await p.getByRole('button', {name:'Try again'}).click();
+    await rotatedFrom(s, p, token);
+
   });
   console.log('PASS idle session not refreshed');
 
@@ -496,13 +503,33 @@ async function sessionRefresh(s, fixture) {
   });
   console.log('PASS upload close to expiry refreshes the session first');
 
+  await context(s, async (_,p) => {
+    const token = await login(s);
+    await open(s,p,fixture.hash,token);
+    await head(p,'Videos').waitFor();
+    await expiresIn(p, 30);
+    let uploads = 0;
+    p.on('request', r => { if (r.method() === 'POST' && r.url().endsWith('/videos')) uploads++; });
+    await p.route('**/auth/refresh', route => route.fulfill({status:503, json:{}}), {times:1});
+    await p.locator('input[type=file]').setInputFiles(fixture.mp4);
+    await p.getByText(/Could not renew your session/).first().waitFor();
+    assert.equal(uploads, 0);
+    assert.equal(await storedToken(p), token);
+    const uploaded = p.waitForResponse(r => r.url().endsWith('/videos') && r.request().method() === 'POST');
+    await p.locator('input[type=file]').setInputFiles(fixture.mp4);
+    assert.equal((await uploaded).status(), 201);
+  });
+  console.log('PASS failed pre-upload renewal keeps the session and allows retry');
+
   // A workspace that closes while an upload is being prepared cancels it, even once Try again
   // reopens a workspace with the same session: the upload's page and progress are gone.
   // The refresh before the upload answers either after Try again (a 503), or while the workspace is
   // closed (a real rotation, which must survive for Try again instead of being revoked).
-  for (const refreshAnswers of ['after reopening (503)', 'while closed (rotated)']) {
+  for (const refreshAnswers of ['after reopening (503)', 'while closed (rotated)', 'during retry (rotated)']) {
     await context(s, async (_,p) => {
-      const rotatedWhileClosed = refreshAnswers.startsWith('while');
+      const duringRetry = refreshAnswers.startsWith('during');
+      const rotatedWhileClosed = refreshAnswers.endsWith('(rotated)');
+      const retryStarted = defer(), releaseRetry = defer();
       const token = await login(s);
       await open(s,p,fixture.hash,token);
       await head(p,'Videos').waitFor();
@@ -523,8 +550,14 @@ async function sessionRefresh(s, fixture) {
       });
       // A temporary failure of the session check closes the workspace; Try again reopens it.
       let failCheck = false;
-      await p.route('**/auth/me', route => {
+      await p.route('**/auth/me', async route => {
         checks += 1;
+        if (duringRetry && checks === 2) {
+          const response = await route.fetch();
+          retryStarted.resolve();
+          await releaseRetry.promise;
+          return route.fulfill({response});
+        }
         if (!failCheck) return route.continue();
         failCheck = false;
         return route.fulfill({status: 503, json: {}});
@@ -536,11 +569,17 @@ async function sessionRefresh(s, fixture) {
       await p.evaluate(() => document.dispatchEvent(new Event('resume')));
       await unavailable(p).waitFor();
       let fresh = token;
-      if (rotatedWhileClosed) {
+      if (rotatedWhileClosed && !duringRetry) {
         gate.resolve();
         fresh = await rotatedFrom(s, p, token);
       }
       await p.getByRole('button', {name: 'Try again'}).click();
+      if (duringRetry) {
+        await within(retryStarted.promise);
+        gate.resolve();
+        fresh = await rotatedFrom(s, p, token);
+        releaseRetry.resolve();
+      }
       await head(p,'Videos').waitFor();
       assert.equal(await storedToken(p), fresh);
       if (!rotatedWhileClosed) {
@@ -630,9 +669,14 @@ async function passwordReset(s) {
     await fill(p, newPassword, newPassword + 'x');
     await p.getByRole('alert').getByText('The two passwords are different.').waitFor();
     assert.deepEqual(confirms, []);
+    await p.route('**/password-reset/confirm', route => route.fulfill({
+      status:422, json:{code:'PASSWORD_TOO_SHORT', message:'password must be at least 12 characters'},
+    }), {times:1});
+    await fill(p, 'abcdefghij');
+    await p.getByRole('alert').getByText('password must be at least 12 characters').waitFor();
     await fill(p, newPassword);
     await head(p,'Password changed').waitFor();
-    assert.deepEqual(confirms, ['POST']);
+    assert.deepEqual(confirms, ['POST', 'POST']);
     await s.call('get','/auth/me',401,{headers:auth(session)});
     await s.call('post','/auth/login',401,{data:{email,password:secret}});
     await s.call('post','/auth/login',200,{data:{email,password:newPassword}});

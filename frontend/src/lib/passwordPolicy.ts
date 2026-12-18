@@ -22,10 +22,3 @@ export function newPasswordProblem(password: string, confirm: string): string {
   if (password !== confirm) return "The two passwords are different.";
   return "";
 }
-
-/** The message for the API's own password refusals, in the same words as the client checks. */
-export function passwordPolicyMessage(code: string, fallback: string): string {
-  if (code === "PASSWORD_TOO_SHORT") return `The password must have at least ${PASSWORD_MIN_LENGTH} characters.`;
-  if (code === "PASSWORD_TOO_LONG") return `The password must have at most ${PASSWORD_MAX_LENGTH} characters.`;
-  return fallback;
-}

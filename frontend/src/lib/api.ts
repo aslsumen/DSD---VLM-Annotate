@@ -637,7 +637,8 @@ export const api = {
     // the upload is cancelled: its page and progress are gone, so it must not run unseen.
     const opened = workspace?.controller.signal;
     const upload = () => whileUploading(() => uploadWithProgress(datasetId, file, onProgress, opened));
-    return (uploadPreparation ? uploadPreparation().then(upload) : upload()).catch(cancelledUpload);
+    return (uploadPreparation ? uploadPreparation().then(upload) : upload()).catch((error: unknown) =>
+      cancelledUpload(opened?.aborted ? opened.reason : error));
   },
 
   getJob: (id: number, signal?: AbortSignal) => request<Job>(`/jobs/${id}`, { signal }),
