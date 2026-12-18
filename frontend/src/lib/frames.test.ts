@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  frameAt, frameCountLabel, frameEdge, frameInterval, frameKeyAction, frameModeOf, frameOfMediaTime, frameRange,
+  boundsTexts, frameAt, frameCountLabel, frameEdge, frameInterval, frameKeyAction, frameModeOf, frameOfMediaTime, frameRange,
   frameShown, moveFrameBound, parseFrame, rangeSeconds, seekTimeOf,
 } from "./frames";
 
@@ -147,5 +147,22 @@ describe("frame keys", () => {
     for (const [code, key] of [["KeyA", "a"], ["KeyR", "r"], ["Space", " "], ["ArrowDown", "ArrowDown"]]) {
       expect(press(code, key)).toBeNull();
     }
+  });
+});
+
+describe("switching the bounds unit", () => {
+  const m = { fps: 25, count: 1000 };
+  it("carries an edit across without moving a bound", () => {
+    const frames = boundsTexts("frames", { start: 0.5, end: 1.9 }, m);
+    expect(frames).toEqual({ startText: "13", endText: "47" });
+    const seconds = boundsTexts("seconds", rangeSeconds({ first: 13, last: 47 }, m), m);
+    expect(seconds).toEqual({ startText: "0.52", endText: "1.92" });
+    expect(boundsTexts("frames", { start: 0.52, end: 1.92 }, m)).toEqual(frames);
+  });
+  it("an untouched proposal keeps its frames in both units", () => {
+    const proposal = { start: 62.5, end: 64.5 };
+    const before = frameRange(proposal.start, proposal.end, m);
+    const texts = boundsTexts("seconds", proposal, m);
+    expect(frameRange(Number(texts.startText), Number(texts.endText), m)).toEqual(before);
   });
 });

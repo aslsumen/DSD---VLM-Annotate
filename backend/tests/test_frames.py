@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 from app.frames import (
     frame_at,
-    frame_cut_window,
     frame_edge,
+    frame_select_window,
     frame_span,
     last_included_frame,
     snap_to_frames,
@@ -60,11 +60,13 @@ def test_last_included_frame_and_span() -> None:
 
 
 @pytest.mark.parametrize("fps", FPS_VALUES)
-def test_cut_window_keeps_both_ends_inside_a_frame(fps: float) -> None:
+def test_select_window_sits_half_a_frame_outside_the_cut_frames(fps: float) -> None:
     for first, last in [(0, 0), (0, 9), (5, 17), (1234, 1234), (1234, 4000)]:
-        start, end = frame_cut_window(first, last, fps)
-        assert 0 <= start <= first / fps - 0.0005 or first == 0
-        assert (first - 1) / fps < start  # previous frame stays out
-        # A frame is kept when its timestamp is in [start, end): first..last, no more.
-        assert last / fps < end < (last + 1) / fps
-        assert end - last / fps == pytest.approx(0.5 / fps)
+        start, end = frame_select_window(first, last, fps)
+        # Frame i is kept when its timestamp is in [start, end): first..last and no more,
+        # even if it is stamped up to 0.5 frame off its slot i / fps.
+        assert start == pytest.approx((first - 0.5) / fps)
+        assert end == pytest.approx((last + 0.5) / fps)
+        for deviation in (-0.49, 0.0, 0.49):
+            kept = [i for i in range(first - 2, last + 3) if start <= (i + deviation) / fps < end]
+            assert kept == [i for i in range(first - 2, last + 3) if first <= i <= last]

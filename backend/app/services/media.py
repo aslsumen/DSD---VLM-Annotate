@@ -15,9 +15,11 @@ import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import Protocol
 
+from ..frames import frame_select_window
 from ..validation import round_seconds
 from .frame_index import FRAME_ACCURATE_EXTENSIONS, FrameIndex, analyse_frame_index, parse_framemd5
 
@@ -51,6 +53,12 @@ class MediaProbe(Protocol):
 
 class ClipExtractor(Protocol):
     def extract(self, source: Path, destination: Path, start: float, end: float) -> None: ...
+
+    def extract_frames(
+        self, source: Path, destination: Path, first: int, last: int, fps: float
+    ) -> None:
+        """Cut exactly source frames ``first..last`` (inclusive) of a frame-accurate video."""
+        ...
 
 
 class FrameExtractor(Protocol):
@@ -202,6 +210,51 @@ class FFmpegClipExtractor:
             "+faststart",
             str(destination),
         ]
+        self._run(command, destination)
+
+    def extract_frames(
+        self, source: Path, destination: Path, first: int, last: int, fps: float
+    ) -> None:
+        """Cut exactly frames ``first..last`` (inclusive) of a frame-accurate video.
+
+        Frames are chosen by their *original* timestamps, so the result does not depend
+        on how precisely ``-ss`` seeks (that differs between ffmpeg versions and loses a
+        frame when the millisecond-rounded value lands past it):
+
+        * ``-copyts`` keeps source timestamps, ``-ss``/``-t`` before ``-i`` only narrow what is read
+          (one second of slack each side, so seek precision cannot matter);
+        * ``select`` keeps frames with ``start <= t < end`` where the bounds sit half a
+          frame outside the first and last frame (``frames.frame_select_window``);
+        * ``setpts=N/fps/TB`` restamps the kept frames on the exact frame grid, so source
+          jitter cannot make the encoder duplicate or drop one;
+        * audio is trimmed to the same frame edges and restarted at zero.
+
+        Uses only options present in ffmpeg 4.4 through 9 (no ``-vsync`` / ``-fps_mode``).
+        """
+        if last < first or first < 0 or fps <= 0:
+            raise MediaError("INVALID_CLIP_INTERVAL", f"invalid frame range {first}-{last}")
+        begin, end = frame_select_window(first, last, fps)
+        rate = Fraction(fps).limit_denominator(100000)
+        rate_text = f"{rate.numerator}/{rate.denominator}"
+        read_from = max(0.0, begin - 1.0)
+        read_for = end - read_from + 1.0
+        command = [
+            resolve_ffmpeg_binary(self._ffmpeg), "-hide_banner", "-loglevel", "error", "-y",
+            "-copyts", "-ss", f"{read_from:.3f}", "-t", f"{read_for:.3f}",
+            "-i", str(source),
+            "-vf",
+            f"select='gte(t,{begin:.6f})*lt(t,{end:.6f})',setpts=N/({rate_text})/TB,"
+            "scale='min(1280,iw)':-2",
+            "-af", f"atrim=start={first / fps:.6f}:end={(last + 1) / fps:.6f},asetpts=PTS-STARTPTS",
+            "-r", rate_text,
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
+            "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",
+            str(destination),
+        ]  # fmt: skip
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        self._run(command, destination)
+
+    def _run(self, command: list[str], destination: Path) -> None:
         try:
             result = subprocess.run(
                 command, capture_output=True, text=True, timeout=self._timeout, check=False
@@ -253,9 +306,7 @@ class FFmpegClipExtractor:
             raise MediaError("FFMPEG_NOT_FOUND", f"could not start ffmpeg: {exc}") from exc
         if result.returncode != 0 or not destination.exists():
             tail = (result.stderr or "").strip().splitlines()[-3:]
-            raise MediaError(
-                "THUMBNAIL_EXTRACTION_FAILED", "ffmpeg failed: " + " | ".join(tail)
-            )
+            raise MediaError("THUMBNAIL_EXTRACTION_FAILED", "ffmpeg failed: " + " | ".join(tail))
 
 
 class UnavailableMediaProbe:

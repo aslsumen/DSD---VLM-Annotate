@@ -634,6 +634,58 @@ async function frameReview(s, p, project) {
 }
 
 // Videos without a frame index (webm) keep the seconds interface unchanged.
+// Frames | Seconds toggle on a frame-accurate video: the readouts switch, the choice sticks, and a save
+// made in seconds still lands on whole frames (the server snaps it).
+async function unitToggle(s, p, project) {
+  const token = await login(s);
+  await review(s, p, project, token);
+  await readout(p).waitFor();
+  const unit = name => p.locator('#unit-' + name);
+  assert.equal(await unit('frames').getAttribute('aria-pressed'), 'true', 'frames is the default');
+  const frames = [await field(p,'start').inputValue(), await field(p,'end').inputValue()];
+
+  await unit('seconds').click();
+  await readout(p).waitFor({state:'detached'});
+  assert.equal(await p.locator('label[for=bound-start]').innerText(), 'Start (s)');
+  assert.equal(await p.getByRole('button',{name:'start plus half a second'}).count(), 1);
+  assert.equal(await p.locator('#set-start-frame').count(), 0);
+  // Switching alone changes nothing: no draft, nothing adjusted, no Reset.
+  assert.equal(await p.getByRole('button',{name:'Reset',exact:true}).count(), 0);
+  assert.equal(await p.getByText(/Unsaved annotation/).count(), 0);
+  // Frame keys do nothing in seconds mode.
+  const before = [await field(p,'start').inputValue(), await field(p,'end').inputValue()];
+  for (const key of [',', '.', '[', ']']) await p.keyboard.press(key);
+  assert.deepEqual([await field(p,'start').inputValue(), await field(p,'end').inputValue()], before);
+  // The choice is kept for the next visit.
+  await p.reload();
+  await showReview(p);
+  assert.equal(await unit('seconds').getAttribute('aria-pressed'), 'true');
+  await p.waitForFunction(() => Number(document.querySelector('#bound-end')?.value) > 0);
+
+  // Save 0.5 .. 1.9 typed in seconds: stored as the frames it names (13..47 at 25 fps).
+  await field(p,'start').fill('0.5');
+  await field(p,'end').fill('1.9');
+  const sent = p.waitForRequest(annotation);
+  await accept(p).click();
+  const body = (await sent).postDataJSON();
+  assert.deepEqual([body.corrected_start_seconds, body.corrected_end_seconds], [0.5, 1.9]);
+  await p.getByText('Candidate accepted.',{exact:true}).waitFor({state:'attached'});
+  const saved = (await s.json('get','/searches/' + project.searchId + '/candidates',200,{headers:auth(token)}))
+    .find(c => c.annotation?.corrected_start_seconds != null);
+  assert.deepEqual([saved.annotation.corrected_start_seconds, saved.annotation.corrected_end_seconds], [0.52, 1.92]);
+  await p.reload();
+  await showReview(p);
+  await reviewRows(p).first().click();
+  await p.waitForFunction(() => Number(document.querySelector('#bound-end')?.value) > 0);
+  assert.equal(await unit('seconds').getAttribute('aria-pressed'), 'true');
+  assert.deepEqual([await field(p,'start').inputValue(), await field(p,'end').inputValue()], ['0.52', '1.92']);
+  assert.equal(await p.getByText(/Unsaved annotation/).count(), 0);
+  await unit('frames').click();
+  await readout(p).waitFor();
+  assert.deepEqual([await field(p,'start').inputValue(), await field(p,'end').inputValue()], ['13', '47']);
+  assert.equal(await p.getByText(/Unsaved annotation/).count(), 0);
+  console.log('PASS Frames | Seconds toggle: readouts, persistence, and a seconds save snapped to frames', JSON.stringify({typed:[0.5,1.9], stored:[0.52,1.92], frames:[13,47], before:frames}));
+}
 async function secondsReview(s, p, project) {
   const token = await login(s);
   await review(s, p, project, token);
@@ -1383,7 +1435,8 @@ async function annotatorAccess(s,p,fixture) {
       }
       if (process.argv.includes('--frame-review')) {
         await context(s, async (_,p)=>frameReview(s,p,await makeFixtures(s,'blocks')));
-        await context(s, async (_,p)=>secondsReview(s,p,await makeFixtures(s,'webm')));
+        await context(s, async (_,p)=>unitToggle(s,p,await makeFixtures(s,'blocks')));
+      await context(s, async (_,p)=>secondsReview(s,p,await makeFixtures(s,'webm')));
         return;
       }
       if (process.argv.includes('--review-ux')) {
@@ -1391,7 +1444,8 @@ async function annotatorAccess(s,p,fixture) {
         await context(s, (_,p)=>checkTimestamp(s,p,exportFixture));
         console.log('PASS authenticated dataset export ZIP and timestamp recovery');
         await context(s, async (_,p)=>frameReview(s,p,await makeFixtures(s,'blocks')));
-        await context(s, async (_,p)=>secondsReview(s,p,await makeFixtures(s,'webm')));
+        await context(s, async (_,p)=>unitToggle(s,p,await makeFixtures(s,'blocks')));
+      await context(s, async (_,p)=>secondsReview(s,p,await makeFixtures(s,'webm')));
         await context(s, (ctx,p)=>reviewCache(s,ctx,p,project));
         await context(s, (ctx,p)=>tabDrafts(s,ctx,p,project));
         await context(s, (_,p)=>pendingUpload(s,p,project));
@@ -1416,6 +1470,7 @@ async function annotatorAccess(s,p,fixture) {
       await context(s, (_,p)=>checkTimestamp(s,p,project));
       console.log('PASS reauthentication, pending save, SQLite and OpenLABEL');
       await context(s, async (_,p)=>frameReview(s,p,await makeFixtures(s,'blocks')));
+      await context(s, async (_,p)=>unitToggle(s,p,await makeFixtures(s,'blocks')));
       await context(s, async (_,p)=>secondsReview(s,p,await makeFixtures(s,'webm')));
       await context(s, (ctx,p)=>tabDrafts(s,ctx,p,project));
       await context(s, (_,p)=>pendingUpload(s,p,project));

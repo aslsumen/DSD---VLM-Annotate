@@ -12,7 +12,7 @@ from app.reprobe_frames import reprobe
 from app.services.frame_index import analyse_frame_index, parse_framemd5
 from app.services.media import FFmpegMediaProbe
 from app.services.storage import LocalStorage
-from tests.frame_media import _run, frame_source
+from tests.frame_media import _run, _run_vfr, frame_source, jittered_source
 
 PROBE = FFmpegMediaProbe()
 
@@ -49,6 +49,34 @@ def test_only_mp4_family_containers_qualify(extension: str) -> None:
     assert analyse_frame_index(extension, Fraction(1, 24000), [0, 1001, 2002]) is None
 
 
+def test_encoder_jitter_and_drift_count_as_frame_accurate() -> None:
+    # The lecture video of the demo: 30 fps in a 1/30000 time base, deltas of 1000 with
+    # some 999 and 1001, so the stamps drift by up to 84 ticks (0.08 frame) by the end.
+    deltas = ([1000] * 5 + [999]) * 140 + ([1000] * 5 + [1001]) * 56
+    pts = [0]
+    for delta in deltas:
+        pts.append(pts[-1] + delta)
+    index = analyse_frame_index(".mp4", Fraction(1, 30000), pts)
+    assert index is not None and index.frame_count == len(pts)
+    assert index.fps_exact == 30
+
+
+def test_deviation_limit_is_a_quarter_of_a_frame() -> None:
+    tb = Fraction(1, 1000)  # 25 fps: a frame is 40 ticks, a quarter 10 ticks
+
+    def stamps(extra: int) -> list[int]:
+        # One stray frame in the middle of a long, otherwise regular run.
+        return [40 * i + (extra if i == 50 else 0) for i in range(100)]
+
+    assert analyse_frame_index(".mp4", tb, stamps(10)) is not None
+    assert analyse_frame_index(".mp4", tb, stamps(-10)) is not None
+    assert analyse_frame_index(".mp4", tb, stamps(11)) is None
+    # The start counts too: 10 ticks late is fine, 11 is not, and early is never.
+    assert analyse_frame_index(".mp4", tb, [10, 50, 90, 130]) is not None
+    assert analyse_frame_index(".mp4", tb, [11, 51, 91, 131]) is None
+    assert analyse_frame_index(".mp4", tb, [-1, 39, 79, 119]) is None
+
+
 def test_irregular_or_offset_timestamps_are_rejected() -> None:
     tb = Fraction(1, 1000)
     assert analyse_frame_index(".mp4", tb, [0, 40, 80, 120]) is not None
@@ -79,10 +107,24 @@ def test_real_cfr_mp4_gets_exact_fps_and_count(tmp_path: Path, rate, fps, frames
 def test_vfr_mp4_is_not_frame_accurate(tmp_path: Path) -> None:
     source = frame_source(tmp_path / "src.mp4", "30", 90)
     vfr = tmp_path / "vfr.mp4"
-    _run(["-i", str(source), "-vf", "setpts='PTS+0.03*sin(N)/TB'", "-vsync", "vfr",
-          "-c:v", "libx264", "-qp", "20", str(vfr)])  # fmt: skip
+    # +-0.03 s is about one frame at 30 fps: far outside the quarter frame that is accepted.
+    _run_vfr(["-i", str(source), "-vf", "setpts='PTS+0.03*sin(N)/TB'",
+              "-c:v", "libx264", "-qp", "20"], vfr)  # fmt: skip
     metadata = PROBE.probe(vfr)
     assert metadata.frame_count is None and metadata.fps  # falls back to seconds mode
+
+
+@pytest.mark.parametrize(("rate", "fps"), [("24000/1001", 24000 / 1001), ("30", 30.0)])
+def test_real_encoder_jitter_is_accepted(tmp_path: Path, rate: str, fps: float) -> None:
+    path = jittered_source(tmp_path / "j.mp4", rate, 240, jitter=0.2, drift=0.04, audio=False)
+    metadata = PROBE.probe(path)
+    assert metadata.frame_count == 240
+    assert metadata.fps == fps
+
+
+def test_jitter_past_the_limit_is_rejected(tmp_path: Path) -> None:
+    path = jittered_source(tmp_path / "w.mp4", "30", 240, jitter=0.3, drift=0.1, audio=False)
+    assert PROBE.probe(path).frame_count is None
 
 
 @pytest.mark.parametrize("extension", ["mkv", "webm"])

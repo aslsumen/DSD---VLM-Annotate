@@ -118,6 +118,7 @@ def test_export_carries_frame_numbers(frame_video, client, worker, extractor) ->
     first = candidates[0]
     _put(client, first["id"], frame_edge(1000, FPS), frame_edge(1122, FPS))
     extractor.calls.clear()
+    extractor.frames_calls.clear()
     with _export_archive(client, worker, dataset["id"], include_unreviewed=True) as archive:
         manifest = json.loads(archive.read("manifest.json"))
         rows = list(csv.DictReader(io.StringIO(archive.read("labels.csv").decode())))
@@ -129,9 +130,7 @@ def test_export_carries_frame_numbers(frame_video, client, worker, extractor) ->
     assert edited["video"]["fps"] == FPS and edited["video"]["frame_count"] == FRAME_COUNT
     assert edited["corrected"] is not None
     # The clip is cut with the frame window, not the stored seconds.
-    from app.frames import frame_cut_window
-
-    assert frame_cut_window(1000, 1121, FPS) in extractor.calls
+    assert (1000, 1121, FPS) in extractor.frames_calls
     # An untouched item reports the frames of its proposal and no correction.
     other = by_id[candidates[1]["id"]]
     assert other["corrected"] is None

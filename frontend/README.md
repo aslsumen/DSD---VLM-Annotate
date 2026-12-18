@@ -143,7 +143,7 @@ Legacy project links and pre-cutover dataset/search bookmarks open the dataset l
   step), the length reads `122 frames · 4.07 s`, and **Set start / Set end** copy the frame on
   screen. Frames are numbered from 0. An untouched candidate is not marked adjusted and sends no
   corrected bounds; the Proposal preview has no frame numbers, so a frame key or Set start/end
-  first switches to the full video at the same moment. Other videos (WebM/MKV, variable frame
+  first switches to the full video at the same moment. A **Frames | Seconds** control (frame-accurate videos only, remembered in `localStorage`) switches the editor to the old seconds fields and ±0.5 s steppers; the server still snaps the saved interval to frames, so the values shown after saving are the snapped ones, and the frame keys work only in Frames. Other videos (WebM/MKV, variable frame
   rate, a late first frame, or uploaded before the index existed until `python -m
   app.reprobe_frames` runs) keep the seconds UI with ±0.5 s steppers.
 - **Accept / Reject** are equal-size buttons. Reviewers can change or clear their decisions. Unsaved edits are labeled until a verdict is saved.

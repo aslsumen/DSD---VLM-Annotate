@@ -127,3 +127,20 @@ export function frameKeyAction(
   if (onVideo && event.key === "ArrowRight") return { kind: "step", delta: big };
   return null;
 }
+
+export type BoundsUnit = "frames" | "seconds";
+
+/**
+ * Draft texts for a bounds editor switched to `unit`, from a valid interval: whole frame
+ * numbers (end = last included frame) or the interval's seconds. The frames come from the
+ * server's snapping rule, so a round trip through seconds never moves a bound.
+ */
+export function boundsTexts(
+  unit: BoundsUnit,
+  interval: { start: number; end: number },
+  mode: FrameMode,
+): { startText: string; endText: string } {
+  if (unit === "seconds") return { startText: String(interval.start), endText: String(interval.end) };
+  const range = frameRange(interval.start, interval.end, mode);
+  return { startText: String(range.first), endText: String(range.last) };
+}

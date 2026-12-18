@@ -59,6 +59,7 @@ class FakeExtractor:
     def __init__(self) -> None:
         self.calls: list[tuple[float, float]] = []
         self.frame_calls: list[float] = []
+        self.frames_calls: list[tuple[int, int, float]] = []
         self.fail = False
         self.fail_frame = False
         self.fail_on: set[tuple[float, float]] = set()
@@ -66,6 +67,15 @@ class FakeExtractor:
     def extract(self, source: Path, destination: Path, start: float, end: float) -> None:
         self.calls.append((start, end))
         if self.fail or (start, end) in self.fail_on:
+            raise MediaError("CLIP_EXTRACTION_FAILED", "synthetic extractor failure")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"fake-clip" * 16)
+
+    def extract_frames(
+        self, source: Path, destination: Path, first: int, last: int, fps: float
+    ) -> None:
+        self.frames_calls.append((first, last, fps))
+        if self.fail:
             raise MediaError("CLIP_EXTRACTION_FAILED", "synthetic extractor failure")
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"fake-clip" * 16)

@@ -28,7 +28,7 @@ from ..adapters import (
 )
 from ..config import Settings
 from ..errors import ApiError
-from ..frames import frame_cut_window, frame_edge, frame_span
+from ..frames import frame_edge, frame_span
 from ..models import (
     ActionDefinition,
     Annotation,
@@ -942,11 +942,13 @@ def _cut_export_clip(
         source_key = source_keys[item["candidate_id"]]
         if not storage.exists(source_key):
             raise MediaError("CLIP_EXTRACTION_FAILED", "source video file is missing")
-        cut_start, cut_end = clip["start_seconds"], clip["end_seconds"]
         final, fps = item["final"], item["video"]["fps"]
+        source = storage.path_for(source_key)
         if final["start_frame"] is not None and fps:
-            cut_start, cut_end = frame_cut_window(final["start_frame"], final["end_frame"], fps)
-        extractor.extract(storage.path_for(source_key), cut, cut_start, cut_end)
+            # Frame-accurate video: pick the frames by number, not by a seek time.
+            extractor.extract_frames(source, cut, final["start_frame"], final["end_frame"], fps)
+        else:
+            extractor.extract(source, cut, clip["start_seconds"], clip["end_seconds"])
         # H.264 does not compress further; skip the deflate pass.
         archive.write(cut, arcname=name, compress_type=zipfile.ZIP_STORED)
         clip["file"], clip["status"] = name, "ready"

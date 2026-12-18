@@ -47,7 +47,7 @@ import {
   type SavedReview,
 } from "../lib/search";
 import {
-  clampFrame, frameAt, frameCountLabel, frameEdge, frameInterval, frameModeOf, frameOfMediaTime,
+  boundsTexts, clampFrame, frameAt, frameCountLabel, frameEdge, frameInterval, frameModeOf, frameOfMediaTime,
   frameKeyAction, frameRange, frameShown, moveFrameBound, parseFrame, rangeSeconds, seekTimeOf,
   type FrameAction, type FrameRange,
 } from "../lib/frames";
@@ -207,8 +207,12 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   const selected = row && (snapshot?.candidate ?? row);
   const selectedVideo = selected ? videoById.get(selected.video_id) ?? null : null;
   const duration = selectedVideo?.duration_seconds ?? (selected ? selected.preview_end_seconds : 0);
-  // Frame mode: the video has an exact frame index; otherwise everything stays in seconds.
-  const fm = frameModeOf(selectedVideo);
+  // A video with an exact frame index can be reviewed in frames or in seconds (the choice is kept
+  // per browser). Either way the server snaps a saved interval to frames, so "adjusted" and
+  // "unsaved" always compare frames. Other videos only have seconds.
+  const capable = frameModeOf(selectedVideo);
+  const [unitChoice, setUnitChoice] = useStoredString("vlm-annotate.bounds-unit", "frames");
+  const fm = capable && unitChoice !== "seconds" ? capable : null;
 
   const mediaPath = selected ? (view === "full" ? videoStreamUrl(selected.video_id) : candidateClipUrl(selected.id)) : null;
   const protectedMedia = Boolean(getStoredToken());
@@ -283,15 +287,23 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   const unavailable = !snapshot || missingTag || Boolean(detailError);
 
   const bounds = selected ? finalBounds(selected) : { start: 0, end: 0 };
-  const boundsFrames = fm ? frameRange(bounds.start, bounds.end, fm) : null;
-  const proposalFrames = fm && selected ? frameRange(selected.start_seconds, selected.end_seconds, fm) : null;
+  const boundsFrames = capable ? frameRange(bounds.start, bounds.end, capable) : null;
+  const proposalFrames = capable && selected ? frameRange(selected.start_seconds, selected.end_seconds, capable) : null;
   // Draft text is in the unit of the mode that wrote it; text from the other unit is not reused.
   const unit: "frames" | "seconds" = fm ? "frames" : "seconds";
   const draftText = draft && (draft.unit ?? "seconds") === unit ? draft : undefined;
-  const startText = draftText?.startText ?? String(boundsFrames ? boundsFrames.first : bounds.start);
-  const endText = draftText?.endText ?? String(boundsFrames ? boundsFrames.last : bounds.end);
+  const startText = draftText?.startText ?? String(fm && boundsFrames ? boundsFrames.first : bounds.start);
+  const endText = draftText?.endText ?? String(fm && boundsFrames ? boundsFrames.last : bounds.end);
   const interval = ((): { start: number; end: number; range?: FrameRange } | { error: string } => {
-    if (!fm) return reviewInterval(startText, endText, duration);
+    if (!fm) {
+      const typedSeconds = reviewInterval(startText, endText, duration);
+      if ("error" in typedSeconds || !capable) return typedSeconds;
+      // The server snaps to frames: an interval with no whole frame in it would be refused.
+      if (frameAt(typedSeconds.end, capable.fps) - 1 < frameAt(typedSeconds.start, capable.fps)) {
+        return { error: "The interval must contain at least one whole frame." };
+      }
+      return { ...typedSeconds, range: frameRange(typedSeconds.start, typedSeconds.end, capable) };
+    }
     const typed = frameInterval(startText, endText, fm);
     return "error" in typed ? typed : { ...rangeSeconds(typed, fm), range: typed };
   })();
@@ -305,6 +317,8 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   const curRange: FrameRange | null = fm && boundsFrames
     ? { first: parseFrame(startText, fm) ?? boundsFrames.first, last: parseFrame(endText, fm) ?? boundsFrames.last }
     : null;
+  // The frames of whatever is typed, in either unit, for comparisons with the proposal.
+  const shownRange: FrameRange | null = curRange ?? (!("error" in interval) ? interval.range ?? null : null);
   const startValue = fm && curRange ? frameEdge(curRange.first, fm.fps) : reviewSeconds(startText) ?? bounds.start;
   const endValue = fm && curRange ? frameEdge(curRange.last + 1, fm.fps) : reviewSeconds(endText) ?? bounds.end;
   const pending = selectedId !== null && drafts.isSaving(draftKey(selectedId));
@@ -461,6 +475,17 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
       setLive(`${kind === "setStart" ? "Start" : "End"} set to frame ${at}.`);
     }
   };
+
+  /** Switch the bounds editor between frames and seconds, carrying an edit across. */
+  function chooseUnit(next: "frames" | "seconds") {
+    if (!capable || next === unit) return;
+    if (draft && selected && !("error" in interval)) {
+      const converted = boundsTexts(next, interval, capable);
+      drafts.set(draftKey(selected.id), { ...draft, ...converted, unit: next });
+    }
+    setUnitChoice(next);
+    setLive(next === "frames" ? "Bounds are shown in frames." : "Bounds are shown in seconds.");
+  }
 
   function moveBound(which: "start" | "end", seconds: number) {
     const value = moveReviewBound(seconds, duration);
@@ -694,8 +719,8 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   const sameVideo = selected ? candidates.filter((candidate) => candidate.video_id === selected.video_id) : [];
   const adjusted =
     selected &&
-    (curRange && proposalFrames
-      ? curRange.first !== proposalFrames.first || curRange.last !== proposalFrames.last
+    (shownRange && proposalFrames
+      ? shownRange.first !== proposalFrames.first || shownRange.last !== proposalFrames.last
       : startValue !== selected.start_seconds || endValue !== selected.end_seconds);
   const position = selected ? visible.findIndex((candidate) => candidate.id === selected.id) + 1 : 0;
 
@@ -1029,12 +1054,28 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                 </ul>
                 <div className="row-between small muted">
                   <span>{readOnly ? "Start and end" : "Adjust start and end — drag the handles"}</span>
+                  {capable ? (
+                    <span className="seg-mini" role="group" aria-label="Bounds unit">
+                      {(["frames", "seconds"] as const).map((value) => (
+                        <button
+                          key={value}
+                          type="button"
+                          id={`unit-${value}`}
+                          className={unit === value ? "is-on" : ""}
+                          aria-pressed={unit === value}
+                          onClick={() => chooseUnit(value)}
+                        >
+                          {value === "frames" ? "Frames" : "Seconds"}
+                        </button>
+                      ))}
+                    </span>
+                  ) : null}
                   {adjusted && !readOnly && (
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
                       disabled={editingDisabled}
-                      onClick={() => editDraft(proposalFrames
+                      onClick={() => editDraft(fm && proposalFrames
                         ? { startText: String(proposalFrames.first), endText: String(proposalFrames.last) }
                         : { startText: String(selected.start_seconds), endText: String(selected.end_seconds) })}
                     >

@@ -26,6 +26,46 @@ def _run(args: list[str]) -> None:
     assert result.returncode == 0, result.stderr
 
 
+def _run_vfr(args: list[str], output: str) -> None:
+    """Run ffmpeg keeping the filter-set timestamps (``-fps_mode`` on new, ``-vsync`` on old ffmpeg)."""
+    try:
+        _run([*args, "-fps_mode", "vfr", output])
+    except AssertionError:
+        _run([*args, "-vsync", "vfr", output])
+
+
+def jittered_source(
+    path: Path,
+    rate: str,
+    frames: int,
+    *,
+    jitter: float = 0.2,
+    drift: float = 0.04,
+    audio: bool = True,
+) -> Path:
+    """Like :func:`frame_source`, but frame ``i`` is stamped ``i/rate`` plus a deviation.
+
+    The deviation is ``jitter`` frames of sine noise plus a slow drift reaching ``drift``
+    frames at the last frame, the way real encoders stamp frames (a lecture recording
+    drifts 0.08 frame in two hours).  Pixels are lossless, so a cut can be checked frame
+    by frame.  ``audio`` adds a tone so the cut's audio path runs too.
+    """
+    base = frame_source(path.with_name(path.stem + "_base.mp4"), rate, frames)
+    stamp = f"setpts='(N+{jitter}*sin(N*2.3)+{drift}*N/{frames})/({rate})/TB'"
+    inputs = ["-i", str(base)]
+    if audio:
+        inputs += ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100"]
+    _run_vfr(
+        [
+            *inputs, "-map", "0:v:0", *(["-map", "1:a:0", "-shortest"] if audio else []),
+            "-vf", stamp, "-c:v", "libx264", "-qp", "0", "-bf", "2", "-pix_fmt", "yuv420p",
+            "-enc_time_base", "1/90000", "-video_track_timescale", "90000", *(["-c:a", "aac"] if audio else []),
+        ],
+        str(path),
+    )  # fmt: skip
+    return path
+
+
 def frame_source(path: Path, rate: str, frames: int, extra: list[str] | None = None) -> Path:
     """Lossless H.264 (with B-frames, so decode order differs from display order)."""
     _run(

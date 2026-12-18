@@ -57,23 +57,13 @@ def snap_to_frames(
     return frame_edge(first, fps), frame_edge(end_exclusive, fps)
 
 
-def frame_cut_window(first: int, last: int, fps: float) -> tuple[float, float]:
-    """``(start, end)`` seconds for a clip holding exactly frames ``first..last`` (inclusive).
+def frame_select_window(first: int, last: int, fps: float) -> tuple[float, float]:
+    """``(start, end)`` in source time that selects exactly frames ``first..last`` (inclusive).
 
-    The extractor rounds both arguments to milliseconds and ffmpeg re-times the kept
-    frames onto a constant-frame-rate grid relative to ``-ss``, so neither end may sit
-    on a frame edge or half a frame from one (measured on ffmpeg 9.0 at 23.976 fps:
-    ``-ss`` exactly on frame n's timestamp rounded up by 0.5 ms drops that frame, and a
-    first frame landing 0.5 frame after ``-ss`` makes the clip length depend on the
-    frame number):
-
-    * start = 1-2 ms before frame ``first``: far enough that the ms rounding cannot
-      push ``-ss`` past it, far closer than a frame so the previous frame stays out and
-      the first kept frame lands in output slot 0;
-    * end = half a frame after frame ``last``: the next frame starts a full frame later
-      and the ms rounding of ``-t`` is two orders of magnitude smaller than the margin.
+    The export picks frames by their original timestamps rather than relying on how
+    precisely ``-ss`` seeks: a frame is kept when ``start <= t < end``.  The boundaries
+    sit half a frame outside the first and last frame, so a frame stamped anywhere
+    within +-0.5 frame of its slot (the review accepts 0.25) is on the right side, and
+    the neighbours (a full frame further out) are on the wrong side.
     """
-    count = last - first + 1
-    edge = first / fps
-    start = max(0.0, math.floor(edge * 1000) / 1000 - 0.001)
-    return start, edge + (count - 0.5) / fps
+    return (first - 0.5) / fps, (last + 0.5) / fps
