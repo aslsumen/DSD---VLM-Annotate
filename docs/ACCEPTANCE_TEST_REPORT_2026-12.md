@@ -175,7 +175,7 @@ Reading notes: `cold_load_seconds` is measured per CLI process by the engine (`m
 
 ## 6. Feasibility, hardware and what was not run
 
-- Host GPU: NVIDIA GeForce RTX 4060 Laptop GPU, 8,188 MiB, driver 621.01; WSL Ubuntu engine venv Python 3.12.3 + torch 2.8.0+cu128; weights `/home/buuuu/models/VideoJev-4B` (8.4 GB, native WSL; not committed). Windows root `.venv` (Python 3.14.4, no torch) is used for the app, Gemini API, tests and KPI scoring.
+- Host GPU: NVIDIA GeForce RTX 4060 Laptop GPU, 8,188 MiB, driver 621.01; WSL Ubuntu engine venv Python 3.12.3 + torch 2.8.0+cu128; weights `<HOME>/models/VideoJev-4B` (8.4 GB, native WSL; not committed). Windows root `.venv` (Python 3.14.4, no torch) is used for the app, Gemini API, tests and KPI scoring.
 - One measured 15-frame coarse window (30 s at 1 fps) took **73.8 s** inference; the 40 s demo totalled **386 s** end-to-end including 250 s load. A full 325 s held-out video has about 20 coarse windows and 11 prompts (220 query-window calls before refinement), and driving has 7 global prompts at about 395-500 s. Running the full 53-video set or even the 5 full matched videos under this engine would take far beyond the session wall-clock (hours per multi-prompt video). The instrumented run was stopped intentionally and the real feasible matched subset was executed instead: `demo_short` (40 s), a real 20 s cooking clip (`7D4uMKxLDT0` 62-82 s) and a real 30 s driving clip (`2014-06-25-16-45-34_stereo_centre_02` 65-95 s), plus `long_10min` for the API/worker stress. All clips are cut from held-out source videos; GT offsets are recorded. Full-video R@IoU, coverage, CCR and review-load per held-out video are **not** measured in Session 2; the last full-set numbers are the 2026-12-04 reference (coverage 0.903 cooking / 0.895 driving; recall 0.863 / 0.475; CCR 0.79 / 0.87), not re-generated here.
 - Long 20-minute and 30-minute API stress were not run (time); `long_10min` is the mandatory one. `smoke_videojev.py` was rewritten and dry-tested with mock; its real WSL result is recorded in Section 5/`eval_results/demo_bundle/live_short_demo/smoke_result.json`.
 - `docs/REQUIREMENTS.md` still contains historical status markers from earlier sprints; this report is the current acceptance snapshot.
@@ -221,7 +221,7 @@ node frontend\qa\integration.cjs --beta
 node frontend\qa\session2-audit.cjs
 
 # 3. GPU engine (WSL)
-cd /mnt/c/Users/tonig/Desktop/GMIN/CUARTO\ DE\ CARRERA/ERASMUS/DSD
+cd "<repo-root-in-WSL>"
 video_grounding/.venv/bin/python -m pytest -q video_grounding/tests
 # real API/worker recipe: see docs/INSTALLATION_MANUAL.md and eval_results/demo_bundle/README.md
 # full-size rerun (hours; use the held-out selection and checkpoints):

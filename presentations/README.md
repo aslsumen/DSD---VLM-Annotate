@@ -23,7 +23,7 @@ Both are generated from one content model in `content/`, so they cannot drift ap
 
 ```powershell
 # python-pptx is required (the DSH bundled Python already has it)
-C:\Users\tonig\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe presentations\build_decks.py
+<dsh-bundled-python> presentations\build_decks.py
 ```
 
 or, with a project environment that has `python-pptx` installed from `presentations/requirements.txt`:
