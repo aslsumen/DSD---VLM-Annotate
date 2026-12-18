@@ -84,7 +84,7 @@ export function ExportPage({ initialDatasetId }: { initialDatasetId: number | nu
       <PageHeader
         kicker="Export"
         title="Export dataset"
-        subtitle="One ZIP with every search in the dataset: manifest.json, labels.csv, openlabel.json and preview clips."
+        subtitle="One ZIP with every search in the dataset: manifest.json, labels.csv, openlabel.json and clips cut at each final interval."
         back={{ href: "#/", label: "Datasets" }}
       />
       {datasets.error ? <ErrorNotice error={datasets.error} onRetry={datasets.reload} /> : null}

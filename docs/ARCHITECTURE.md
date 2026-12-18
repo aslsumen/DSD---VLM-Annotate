@@ -121,7 +121,7 @@ flowchart LR
   success), resumes from a per-job work dir `data/storage/engine/job-<id>/` on retry, and loads the model once
   per worker. `POST /projects/{id}/actions/{id}/jobs` queues one job per video. It also keeps a per-video
   visual feature cache under `data/storage/engine/features/` (see "Visual feature cache" below).
-- Export is a ZIP with `manifest.json` + `labels.csv` + `openlabel.json` + clips. `openlabel.json` is OpenLABEL 1.0.0 (see [DATASET_FORMAT.md](DATASET_FORMAT.md)); a dataset export covers every search in the dataset (`POST /api/v1/datasets/{id}/exports`, Administrators and Dataset Administrators of that dataset only); the legacy project export (`POST /api/v1/projects/{id}/exports`) is unchanged. `dataset_exports` has exactly one of `project_id` / `dataset_id`.
+- Export is a ZIP with `manifest.json` + `labels.csv` + `openlabel.json` + clips (the export job re-cuts each clip from the source video at the item's final interval, so the clip matches the label; the review-time preview clip is not exported). `openlabel.json` is OpenLABEL 1.0.0 (see [DATASET_FORMAT.md](DATASET_FORMAT.md)); a dataset export covers every search in the dataset (`POST /api/v1/datasets/{id}/exports`, Administrators and Dataset Administrators of that dataset only); the legacy project export (`POST /api/v1/projects/{id}/exports`) is unchanged. `dataset_exports` has exactly one of `project_id` / `dataset_id`.
 
 ### Visual feature cache
 
@@ -196,8 +196,9 @@ time; raw proposal values are never overwritten.
 
 ### 5.3 Export
 
-`POST /api/exports` → `202`; worker collects accepted (and optionally rejected) annotations, re-cuts adjusted
-clips, writes JSON (schema in Design §9) to object storage; `GET /api/exports/{id}` exposes status + signed
+`POST /api/exports` → `202`; worker collects accepted (and optionally rejected) annotations, re-cuts each clip at
+its final interval (corrected bounds, else proposal; no padding, no length cap; a failed cut leaves that item
+without a clip and does not fail the export), writes JSON (schema in Design §9) to object storage; `GET /api/exports/{id}` exposes status + signed
 download URL.
 
 ## 6. Failure handling

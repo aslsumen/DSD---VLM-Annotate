@@ -54,7 +54,7 @@ from .storage_gc import flush_pending_deletions, record_deletions
 
 logger = logging.getLogger(__name__)
 
-EXPORT_SCHEMA_VERSION = "1.0"
+EXPORT_SCHEMA_VERSION = "1.1"
 
 
 # --------------------------------------------------------------------------- #
@@ -405,7 +405,9 @@ def execute_job(
                     settings=settings,
                 )
             elif job.kind == JobKind.dataset_export:
-                _run_export_job(session, job, storage=storage, settings=settings)
+                _run_export_job(
+                    session, job, storage=storage, settings=settings, extractor=extractor
+                )
             else:  # pragma: no cover - enum guard
                 raise ApiError(500, "UNKNOWN_JOB_KIND", f"unknown job kind {job.kind}")
             # Job and child row land in the SAME transaction: a crash between the
@@ -729,7 +731,12 @@ def _run_candidate_job(
 
 
 def _run_export_job(
-    session: Session, job: ProcessingJob, *, storage: LocalStorage, settings: Settings
+    session: Session,
+    job: ProcessingJob,
+    *,
+    storage: LocalStorage,
+    settings: Settings,
+    extractor: ClipExtractor,
 ) -> None:
     export = session.get(DatasetExport, job.export_id) if job.export_id else None
     if export is None:
@@ -758,7 +765,7 @@ def _run_export_job(
         .order_by(Video.id, Candidate.start_seconds, Candidate.rank)
     ).all()
 
-    clip_keys = {candidate.id: candidate.clip_storage_key for candidate, *_ in rows}
+    source_keys: dict[int, str] = {}
     items: list[dict[str, Any]] = []
     for candidate, annotation, video, action, source_job, search in rows:
         if annotation is None and not export.include_unreviewed:
@@ -774,9 +781,7 @@ def _run_export_job(
                 annotation.corrected_start_seconds,
                 annotation.corrected_end_seconds,
             )
-        clip_name = None
-        if candidate.clip_storage_key and storage.exists(candidate.clip_storage_key):
-            clip_name = f"clips/candidate_{candidate.id:05d}.mp4"
+        source_keys[candidate.id] = video.storage_key
         items.append(
             {
                 "candidate_id": candidate.id,
@@ -819,9 +824,12 @@ def _run_export_job(
                 },
                 "corrected": corrected,
                 "final": {"start_seconds": final_start, "end_seconds": final_end},
+                # Filled in by the cutting loop below: the clip is cut at `final`.
                 "clip": {
-                    "file": clip_name,
-                    "status": candidate.clip_status.value,
+                    "file": None,
+                    "status": "failed",
+                    "start_seconds": final_start,
+                    "end_seconds": final_end,
                 },
                 "note": annotation.note if annotation else "",
                 "reviewed_at": annotation.updated_at.isoformat() if annotation else None,
@@ -834,25 +842,31 @@ def _run_export_job(
             }
         )
 
-    exported_at = _now().isoformat()
-    manifest = {
-        "schema_version": EXPORT_SCHEMA_VERSION,
-        "exported_at": exported_at,
-        **(
-            {"dataset": {"id": scope.id, "name": scope.name}}
-            if export.dataset_id is not None
-            else {"project": {"id": scope.id, "name": scope.name}}
-        ),
-        "units": "seconds, source-video-relative, half-open [start, end)",
-        "include_unreviewed": export.include_unreviewed,
-        "item_count": len(items),
-        "items": items,
-    }
-
     with tempfile.TemporaryDirectory(dir=storage.root) as tmp:
         tmp_path = Path(tmp)
         archive_path = tmp_path / "dataset.zip"
         with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            # Cut each clip at its final interval (no padding, no preview cap) and move it
+            # into the archive straight away, so at most one clip sits in the temp dir.
+            for index, item in enumerate(items):
+                _set_progress(session, job, 0.1 + 0.7 * index / len(items))
+                _cut_export_clip(item, archive, tmp_path, storage, extractor, source_keys)
+
+            exported_at = _now().isoformat()
+            manifest = {
+                "schema_version": EXPORT_SCHEMA_VERSION,
+                "exported_at": exported_at,
+                **(
+                    {"dataset": {"id": scope.id, "name": scope.name}}
+                    if export.dataset_id is not None
+                    else {"project": {"id": scope.id, "name": scope.name}}
+                ),
+                "units": "seconds, source-video-relative, half-open [start, end)",
+                "include_unreviewed": export.include_unreviewed,
+                "item_count": len(items),
+                "items": items,
+            }
+
             archive.writestr("manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False))
             archive.writestr("labels.csv", _labels_csv(items))
             archive.writestr(
@@ -862,13 +876,6 @@ def _run_export_job(
                 ),
             )
             archive.writestr("README.txt", _export_readme(scope, items))
-            for item in items:
-                clip = item["clip"]["file"]
-                if not clip:
-                    continue
-                source_key = clip_keys.get(item["candidate_id"])
-                if source_key and storage.exists(source_key):
-                    archive.write(storage.path_for(source_key), arcname=clip)
             _set_progress(session, job, 0.8)
         with archive_path.open("rb") as stream:
             stored = storage.save_stream(
@@ -881,6 +888,41 @@ def _run_export_job(
     export.status = ExportStatus.ready
     export.finished_at = _now()
     _set_progress(session, job, 1.0)
+
+
+def _cut_export_clip(
+    item: dict[str, Any],
+    archive: zipfile.ZipFile,
+    tmp_path: Path,
+    storage: LocalStorage,
+    extractor: ClipExtractor,
+    source_keys: dict[int, str],
+) -> None:
+    """Cut one item's clip at its final interval and add it to the archive.
+
+    A media or storage failure leaves ``clip`` as ``{file: None, status: "failed"}``
+    and the export carries on: the label is still valid without its clip. The
+    temp cut is always removed, so a failed or interrupted cut leaves nothing behind.
+    """
+    clip = item["clip"]
+    name = f"clips/candidate_{item['candidate_id']:05d}.mp4"
+    cut = tmp_path / f"cut_{item['candidate_id']}.mp4"
+    try:
+        if clip["end_seconds"] <= clip["start_seconds"]:
+            raise MediaError("CLIP_EXTRACTION_FAILED", "empty final interval")
+        source_key = source_keys[item["candidate_id"]]
+        if not storage.exists(source_key):
+            raise MediaError("CLIP_EXTRACTION_FAILED", "source video file is missing")
+        extractor.extract(
+            storage.path_for(source_key), cut, clip["start_seconds"], clip["end_seconds"]
+        )
+        # H.264 does not compress further; skip the deflate pass.
+        archive.write(cut, arcname=name, compress_type=zipfile.ZIP_STORED)
+        clip["file"], clip["status"] = name, "ready"
+    except (MediaError, StorageError) as exc:
+        logger.warning("export clip failed for candidate %s: %s", item["candidate_id"], exc)
+    finally:
+        cut.unlink(missing_ok=True)
 
 
 def _csv_safe(value: Any) -> Any:
@@ -1035,11 +1077,12 @@ def _export_readme(project: Project | Dataset, items: list[dict[str, Any]]) -> s
         f"schema_version={EXPORT_SCHEMA_VERSION}\n\n"
         "UNITS: all times are seconds relative to the SOURCE video, half-open [start, end).\n"
         "final.start_seconds/final.end_seconds use the human correction when present,\n"
-        "otherwise the model proposal. proposal/preview/corrected are preserved separately.\n\n"
+        "otherwise the model proposal; clips are cut at that interval. proposal/preview/corrected\n"
+        "are preserved separately (preview = review-time window, not exported).\n\n"
         "manifest.json  full provenance per item\n"
         "labels.csv     flat label table for training/evaluation scripts\n"
         "openlabel.json the same labels as OpenLABEL 1.0.0 (one action per item)\n"
-        "clips/         one H.264/AAC preview clip per item when extraction succeeded\n\n"
+        "clips/         one H.264/AAC clip per item, cut at its final interval\n\n"
         f"Items: {len(items)}; items produced by the MOCK adapter: {mock_items}.\n"
         "Mock items are NOT model predictions and must be labelled as such in any report.\n"
     )
