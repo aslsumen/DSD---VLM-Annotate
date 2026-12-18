@@ -9,7 +9,7 @@ import logging
 import re
 import tempfile
 import zipfile
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -182,8 +182,12 @@ def enqueue_export_job(
 # --------------------------------------------------------------------------- #
 
 
-def claim_next_job(session: Session, now: datetime | None = None) -> ProcessingJob | None:
-    """Atomically move one due job from queued to running.
+def claim_next_job(
+    session: Session,
+    now: datetime | None = None,
+    kinds: Collection[JobKind] | None = None,
+) -> ProcessingJob | None:
+    """Atomically move one due job (of ``kinds``, default any) from queued to running.
 
     The conditional UPDATE is the concurrency guard: two workers racing on the
     same row produce a rowcount of 0 for the loser.  On PostgreSQL this can be
@@ -195,6 +199,7 @@ def claim_next_job(session: Session, now: datetime | None = None) -> ProcessingJ
         .where(
             ProcessingJob.status == JobStatus.queued,
             ProcessingJob.available_at <= moment,
+            *([ProcessingJob.kind.in_(list(kinds))] if kinds is not None else []),
         )
         .order_by(ProcessingJob.available_at, ProcessingJob.id)
         .limit(1)

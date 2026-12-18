@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from datetime import timedelta
 
@@ -282,3 +283,211 @@ def test_engine_owns_most_of_the_progress_bar(client, worker, monkeypatch) -> No
     assert worker.run_once() is True
     assert seen == [0.05, 0.45, 0.85]  # engine: 0.05 -> 0.85; clips and rows share the rest
     assert _row(job_id).progress == 1.0
+
+
+def _queued_export(client) -> int:
+    project_id = create_project(client)["id"]
+    with db.SessionLocal() as session:
+        export = DatasetExport(project_id=project_id, status=ExportStatus.queued)
+        session.add(export)
+        session.flush()
+        job = ProcessingJob(
+            kind=JobKind.dataset_export,
+            project_id=project_id,
+            export_id=export.id,
+            available_at=_now(),
+        )
+        session.add(job)
+        session.commit()
+        return job.id
+
+
+def test_export_lane_claims_export_while_proposal_runs(client, worker) -> None:
+    from app.worker import CPU_LANE_KINDS, GPU_LANE_KINDS, JobWorker
+
+    proposal_id = _queued_job(client)  # queued first: FIFO alone would hand it out first
+    export_job_id = _queued_export(client)
+
+    with db.SessionLocal() as session:
+        assert claim_next_job(session, kinds=GPU_LANE_KINDS).id == proposal_id  # GPU lane busy now
+        assert claim_next_job(session, kinds=GPU_LANE_KINDS) is None  # never takes the export
+
+    cpu = JobWorker(
+        worker.settings,
+        storage=worker.storage,
+        probe=worker.probe,
+        extractor=worker.extractor,
+        kinds=CPU_LANE_KINDS,
+    )
+    assert cpu.run_once() is True
+    # It ran: with no reviewed items it may fail, but it is no longer waiting.
+    assert _row(export_job_id).status != JobStatus.queued
+    assert _row(proposal_id).status == JobStatus.running
+    assert cpu.run_once() is False  # nothing else for the CPU lane
+
+
+def test_lane_kinds_partition_every_job_kind() -> None:
+    from app.worker import CPU_LANE_KINDS, GPU_LANE_KINDS
+
+    assert set(JobKind) == CPU_LANE_KINDS | GPU_LANE_KINDS
+    assert not CPU_LANE_KINDS & GPU_LANE_KINDS
+    assert JobKind.candidate_proposal in GPU_LANE_KINDS  # the model never runs in the CPU lane
+
+
+def test_claim_without_kinds_is_unchanged_and_empty_kinds_claim_nothing(client) -> None:
+    proposal_id = _queued_job(client)
+    with db.SessionLocal() as session:
+        assert claim_next_job(session, kinds=[]) is None
+        assert claim_next_job(session).id == proposal_id
+
+
+def test_cpu_lane_heartbeats_and_fences_its_own_job(
+    client, settings, app, probe, extractor, monkeypatch
+) -> None:
+    from app import worker as worker_module
+
+    export_job_id = _queued_export(client)
+    fast = settings.model_copy(update={"worker_heartbeat_seconds": 0.05})
+    cpu = worker_module.JobWorker(
+        fast,
+        storage=app.state.storage,
+        probe=probe,
+        extractor=extractor,
+        kinds=worker_module.CPU_LANE_KINDS,
+    )
+    reaped: list[int] = []
+
+    def silent_export(session, job_id, **_kwargs) -> None:
+        for _ in range(10):  # 10x the stale window with no progress ticks
+            time.sleep(0.05)
+            with db.SessionLocal() as other:
+                reaped.append(reap_stale_jobs(other, stale_after_seconds=0.15))
+        _patch(job_id, status=JobStatus.succeeded)
+
+    monkeypatch.setattr(worker_module, "execute_job", silent_export)
+    assert cpu.run_once() is True
+    assert reaped == [0] * 10  # the CPU lane's beat thread kept the lease alive
+    assert _row(export_job_id).status == JobStatus.succeeded
+
+
+def test_upkeep_runs_in_one_lane_at_a_time(client, worker, monkeypatch) -> None:
+    from app import worker as worker_module
+
+    active = 0
+    peak = 0
+    calls = 0
+    guard = threading.Lock()
+
+    def slow_upkeep(self, session) -> None:
+        nonlocal active, peak, calls
+        with guard:
+            active += 1
+            calls += 1
+            peak = max(peak, active)
+        time.sleep(0.1)
+        with guard:
+            active -= 1
+
+    monkeypatch.setattr(worker_module.JobWorker, "_upkeep", slow_upkeep)
+    lanes = [
+        worker_module.JobWorker(worker.settings, kinds=worker_module.CPU_LANE_KINDS),
+        worker_module.JobWorker(worker.settings, kinds=worker_module.GPU_LANE_KINDS),
+    ]
+    threads = [threading.Thread(target=lane.run_once) for lane in lanes]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+    assert peak == 1  # the second lane skipped the tick instead of overlapping
+    assert calls == 1
+
+    # A lane that skips upkeep still claims work.
+    proposal_id = _queued_job(client)
+    with worker_module._upkeep_lock:
+        assert lanes[1].run_once() is True
+    assert calls == 1
+    assert _row(proposal_id).status != JobStatus.queued
+
+
+def _wait_for(predicate, timeout: float = 10.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def test_loop_runs_export_while_gpu_job_is_busy_and_stops_cleanly(
+    client, settings, monkeypatch
+) -> None:
+    from app import worker as worker_module
+
+    first = _queued_job(client)
+    second = _queued_job(client)
+    export_job_id = _queued_export(client)
+    release = threading.Event()
+    gpu_busy = threading.Event()
+    lock = threading.Lock()
+    running_gpu = 0
+    peak_gpu = 0
+    lanes_seen: dict[int, str] = {}
+
+    def fake_execute(session, job_id, **_kwargs) -> None:
+        nonlocal running_gpu, peak_gpu
+        kind = session.get(ProcessingJob, job_id).kind
+        lanes_seen[job_id] = threading.current_thread().name
+        if kind == JobKind.candidate_proposal:
+            with lock:
+                running_gpu += 1
+                peak_gpu = max(peak_gpu, running_gpu)
+            gpu_busy.set()
+            try:
+                assert release.wait(10)
+            finally:
+                with lock:
+                    running_gpu -= 1
+        _patch(job_id, status=JobStatus.succeeded)
+
+    monkeypatch.setattr(worker_module, "execute_job", fake_execute)
+    fast = settings.model_copy(update={"worker_poll_interval_seconds": 0.02})
+    stop = threading.Event()
+    loop = threading.Thread(target=worker_module.run_lanes, args=(fast, stop))
+    loop.start()
+    try:
+        assert gpu_busy.wait(10)
+        # The GPU lane is parked inside the first proposal; the export still completes.
+        assert _wait_for(lambda: _row(export_job_id).status == JobStatus.succeeded)
+        assert _row(second).status == JobStatus.queued  # one GPU job at a time
+        assert lanes_seen[export_job_id] == "worker-cpu-lane"
+        assert lanes_seen[first] != "worker-cpu-lane"
+    finally:
+        release.set()
+    assert _wait_for(lambda: _row(second).status == JobStatus.succeeded)
+    assert peak_gpu == 1
+    assert lanes_seen[second] != "worker-cpu-lane"  # the CPU lane never took a proposal
+
+    stop.set()
+    loop.join(10)
+    assert not loop.is_alive()
+    assert not any(t.name == "worker-cpu-lane" for t in threading.enumerate())
+
+
+def test_loop_stops_cpu_lane_when_gpu_lane_dies(client, settings, monkeypatch) -> None:
+    import pytest
+    from app import worker as worker_module
+
+    original = worker_module.JobWorker.run_forever
+
+    def run_forever(self, stop) -> None:
+        if self.kinds == worker_module.GPU_LANE_KINDS:
+            raise RuntimeError("gpu lane crashed")
+        original(self, stop)
+
+    monkeypatch.setattr(worker_module.JobWorker, "run_forever", run_forever)
+    stop = threading.Event()
+    fast = settings.model_copy(update={"worker_poll_interval_seconds": 0.02})
+    with pytest.raises(RuntimeError, match="gpu lane crashed"):
+        worker_module.run_lanes(fast, stop)
+    assert stop.is_set()
+    assert not any(t.name == "worker-cpu-lane" for t in threading.enumerate())
