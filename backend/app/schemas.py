@@ -483,3 +483,25 @@ class PasswordResetRequest(BaseModel):
 class PasswordResetConfirm(BaseModel):
     token: str = Field(min_length=1)
     new_password: str = Field(min_length=1)
+
+
+class PasswordResetLinkCreate(BaseModel):
+    """Administrative single-use reset link target (exactly one selector)."""
+
+    user_id: int | None = Field(default=None, ge=1)
+    email: str | None = Field(default=None, min_length=3, max_length=320)
+
+    @model_validator(mode="after")
+    def _one_target(self) -> PasswordResetLinkCreate:
+        if (self.user_id is None) == (self.email is None):
+            raise ValueError("provide exactly one of user_id or email")
+        return self
+
+
+class PasswordResetLinkOut(BaseModel):
+    id: int
+    user_id: int
+    email: str
+    expires_at: datetime
+    #: Shown once to the administrator, like an invitation token.
+    token: str

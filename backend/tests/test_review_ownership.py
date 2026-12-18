@@ -121,7 +121,7 @@ def test_the_request_body_cannot_choose_the_reviewer(auth_client) -> None:
     assert annotation["reviewer_user_id"] == people["annotator"]["user_id"]
 
 
-def test_another_annotator_cannot_change_or_delete_the_decision(auth_client) -> None:
+def test_another_annotator_gets_an_independent_decision(auth_client) -> None:
     admin, dataset, people, candidates = _dataset_review(auth_client)
     candidate_id = candidates[0]
     saved = _put(auth_client, candidate_id, _headers(people, "annotator"))
@@ -129,21 +129,51 @@ def test_another_annotator_cannot_change_or_delete_the_decision(auth_client) -> 
     second = _second_annotator(auth_client, admin, dataset["id"])
     headers = auth_header(second["token"])
 
-    refused = _put(auth_client, candidate_id, headers, verdict="false_positive")
-    assert refused.status_code == 403
-    assert refused.json()["code"] == "REVIEW_FORBIDDEN"
-    assert refused.json()["details"]["owner"] == "Ana Annotator"
+    # Before reviewing, the second annotator sees the candidate as unreviewed
+    # and cannot see the first annotator's verdict.
+    before = auth_client.get(f"/api/v1/candidates/{candidate_id}", headers=headers)
+    assert before.status_code == 200
+    assert before.json()["review_state"] == "unreviewed"
+    assert before.json()["annotation"] is None
+    assert "ETag" not in before.headers
 
-    refused_delete = auth_client.delete(
+    own = _put(auth_client, candidate_id, headers, verdict="false_positive", note="B's view")
+    assert own.status_code == 200, own.text
+    assert own.json()["annotation"]["reviewer_user_id"] == second["user_id"]
+    assert own.json()["annotation"]["verdict"] == "false_positive"
+    assert own.json()["review_version"] == 1
+
+    # Both rows coexist; each caller still sees only their own decision.
+    with db.SessionLocal() as session:
+        rows = list(
+            session.scalars(select(Annotation).where(Annotation.candidate_id == candidate_id))
+        )
+        assert len(rows) == 2
+        assert {row.reviewer_user_id for row in rows} == {
+            people["annotator"]["user_id"],
+            second["user_id"],
+        }
+    mine = auth_client.get(
+        f"/api/v1/candidates/{candidate_id}", headers=_headers(people, "annotator")
+    )
+    assert mine.json()["annotation"]["verdict"] == "true_positive"
+    assert mine.json()["annotation"]["reviewer_user_id"] == people["annotator"]["user_id"]
+
+    # Clearing B's decision never removes A's row.
+    cleared = auth_client.delete(
         f"/api/v1/candidates/{candidate_id}/annotation", headers=headers
     )
-    assert refused_delete.status_code == 403
-    still = auth_client.get(f"/api/v1/candidates/{candidate_id}", headers=headers)
-    assert still.json()["review_state"] == "reviewed"
-    assert still.json()["annotation"]["reviewer"] == "Ana Annotator"
+    assert cleared.status_code == 204
+    after_clear = auth_client.get(f"/api/v1/candidates/{candidate_id}", headers=headers)
+    assert after_clear.json()["review_state"] == "unreviewed"
+    assert after_clear.json()["annotation"] is None
+    a_still = auth_client.get(
+        f"/api/v1/candidates/{candidate_id}", headers=_headers(people, "annotator")
+    )
+    assert a_still.json()["annotation"]["verdict"] == "true_positive"
 
 
-def test_dataset_admin_override_is_recorded_as_the_new_owner(auth_client) -> None:
+def test_dataset_admin_reviews_independently_not_by_overwriting(auth_client) -> None:
     _, _, people, candidates = _dataset_review(auth_client)
     candidate_id = candidates[0]
     _put(auth_client, candidate_id, _headers(people, "annotator"))
@@ -160,9 +190,20 @@ def test_dataset_admin_override_is_recorded_as_the_new_owner(auth_client) -> Non
     assert annotation["reviewer"] == "Dana Dataset"
     assert annotation["reviewer_user_id"] == people["dataset_admin"]["user_id"]
 
-    # The decision now belongs to the administrator who saved it last.
-    again = _put(auth_client, candidate_id, _headers(people, "annotator"))
-    assert again.status_code == 403
+    # The annotator's own decision is untouched and still editable.
+    again = _put(
+        auth_client,
+        candidate_id,
+        _headers(people, "annotator"),
+        verdict="true_positive",
+        note="Ana keeps editing her own row",
+    )
+    assert again.status_code == 200, again.text
+    assert again.json()["annotation"]["reviewer_user_id"] == people["annotator"]["user_id"]
+    admin_view = auth_client.get(
+        f"/api/v1/candidates/{candidate_id}", headers=_headers(people, "dataset_admin")
+    )
+    assert admin_view.json()["annotation"]["verdict"] == "false_positive"
 
 
 def test_administrator_may_override_any_decision(auth_client) -> None:
@@ -175,7 +216,7 @@ def test_administrator_may_override_any_decision(auth_client) -> None:
     assert override.json()["annotation"]["reviewer"] == "Admin"
 
 
-def test_annotator_cannot_touch_an_unowned_legacy_decision(auth_client) -> None:
+def test_annotator_gets_own_row_beside_an_unowned_legacy_decision(auth_client) -> None:
     _, _, people, candidates = _dataset_review(auth_client)
     candidate_id = candidates[1]
     with db.SessionLocal() as session:
@@ -189,13 +230,22 @@ def test_annotator_cannot_touch_an_unowned_legacy_decision(auth_client) -> None:
         )
         session.commit()
 
-    refused = _put(auth_client, candidate_id, _headers(people, "annotator"))
-    assert refused.status_code == 403
-    assert refused.json()["code"] == "REVIEW_FORBIDDEN"
+    before = auth_client.get(
+        f"/api/v1/candidates/{candidate_id}", headers=_headers(people, "annotator")
+    )
+    assert before.json()["review_state"] == "unreviewed"
+    assert before.json()["annotation"] is None
 
-    override = _put(auth_client, candidate_id, _headers(people, "dataset_admin"))
-    assert override.status_code == 200, override.text
-    assert override.json()["annotation"]["reviewer_user_id"] == people["dataset_admin"]["user_id"]
+    own = _put(auth_client, candidate_id, _headers(people, "annotator"))
+    assert own.status_code == 200, own.text
+    assert own.json()["annotation"]["reviewer_user_id"] == people["annotator"]["user_id"]
+    with db.SessionLocal() as session:
+        rows = list(
+            session.scalars(select(Annotation).where(Annotation.candidate_id == candidate_id))
+        )
+        assert len(rows) == 2
+        legacy = [row for row in rows if row.reviewer_user_id is None]
+        assert len(legacy) == 1 and legacy[0].reviewer == "Old Reviewer"
 
 
 def test_development_mode_keeps_the_existing_behaviour(client) -> None:
@@ -554,139 +604,146 @@ def test_review_response_reads_one_version(auth_client, method):
 
 
 @pytest.mark.parametrize("method", ["PUT", "DELETE"])
-def test_candidate_scoped_mutation_rolls_back_after_row_id_reuse(auth_client, method):
+def test_mutating_one_candidate_leaves_other_pair_versions_intact(auth_client, method):
+    """The per-reviewer clock is scoped to one candidate; other candidates never move."""
     _, _, people, candidates = _dataset_review(auth_client)
     candidate_id, other_id = candidates[:2]
     headers = _headers(people, "annotator")
-    path = f"/api/v1/candidates/{candidate_id}"
-    saved = _put(auth_client, candidate_id, headers)
+    saved = _put(auth_client, candidate_id, headers, note="first")
     assert saved.status_code == 200
-    with db.SessionLocal() as session:
-        original_id = session.scalar(
-            select(Annotation.id).where(Annotation.candidate_id == candidate_id)
-        )
-
-    paused, resume = Event(), Event()
-
-    def before_execute(conn, clause, multiparams, params, options):
-        if not (clause.is_update or clause.is_delete):
-            return
-        if clause.table.name == "annotations":
-            # Never execute an unscoped mutation, even against this fixture.
-            assert "annotations.candidate_id =" in str(clause.whereclause)
-        if clause.table.name == "candidates" and not paused.is_set():
-            paused.set()
-            assert resume.wait(10)
-
-    event.listen(db.engine, "before_execute", before_execute)
-    try:
-        with ThreadPoolExecutor(1) as pool:
-            if method == "PUT":
-                pending = pool.submit(_put, auth_client, candidate_id, headers, note="draft")
-            else:
-                pending = pool.submit(auth_client.delete, path + "/annotation", headers=headers)
-            try:
-                assert paused.wait(10)
-                assert auth_client.delete(path + "/annotation", headers=headers).status_code == 204
-                other = _put(auth_client, other_id, headers, note="other candidate")
-                assert other.status_code == 200
-                with db.SessionLocal() as session:
-                    reused_id = session.scalar(
-                        select(Annotation.id).where(Annotation.candidate_id == other_id)
-                    )
-                assert reused_id == original_id
-            finally:
-                resume.set()
-            response = pending.result()
-    finally:
-        event.remove(db.engine, "before_execute", before_execute)
+    other = _put(auth_client, other_id, headers, note="other candidate")
+    assert other.status_code == 200
+    other_etag = other.headers["ETag"]
 
     if method == "PUT":
-        assert response.status_code == 409
-        assert response.json()["code"] == "REVIEW_CONFLICT"
+        response = _put(auth_client, candidate_id, headers, note="edited")
+        assert response.status_code == 200
+        expected_version = saved.json()["review_version"] + 1
     else:
+        response = auth_client.delete(
+            f"/api/v1/candidates/{candidate_id}/annotation", headers=headers
+        )
         assert response.status_code == 204
-    cleared = auth_client.get(path, headers=headers).json()
-    assert cleared["annotation"] is None
-    assert cleared["review_version"] == saved.json()["review_version"] + 1
-    kept = auth_client.get(f"/api/v1/candidates/{other_id}", headers=headers).json()
-    assert kept["review_version"] == other.json()["review_version"]
-    assert kept["annotation"] == other.json()["annotation"]
+        expected_version = saved.json()["review_version"] + 1
+
+    changed = auth_client.get(f"/api/v1/candidates/{candidate_id}", headers=headers).json()
+    if method == "PUT":
+        assert changed["annotation"]["note"] == "edited"
+    else:
+        assert changed["annotation"] is None
+    assert changed["review_version"] == expected_version
+    kept = auth_client.get(f"/api/v1/candidates/{other_id}", headers=headers)
+    assert kept.headers["ETag"] == other_etag
+    assert kept.json()["review_version"] == other.json()["review_version"]
+    assert kept.json()["annotation"]["note"] == "other candidate"
+
+
+def test_independent_annotators_create_same_candidate_without_collision(auth_client) -> None:
+    """Create-only on candidate C for reviewer B is not blocked by reviewer A."""
+    admin, dataset, people, candidates = _dataset_review(auth_client)
+    second = _second_annotator(auth_client, admin, dataset["id"])
+    candidate_id = candidates[0]
+    path = f"/api/v1/candidates/{candidate_id}"
+    first = _put(
+        auth_client,
+        candidate_id,
+        {**_headers(people, "annotator"), "If-None-Match": "*"},
+        note="A winner",
+    )
+    other = _put(
+        auth_client,
+        candidate_id,
+        {**auth_header(second["token"]), "If-None-Match": "*"},
+        verdict="false_positive",
+        note="B winner",
+    )
+    assert first.status_code == 200, first.text
+    assert other.status_code == 200, other.text
+    assert first.json()["review_version"] == 1
+    assert other.json()["review_version"] == 1
+    assert first.headers["ETag"] == other.headers["ETag"] == '"1"'
+    assert first.json()["annotation"]["reviewer_user_id"] == people["annotator"]["user_id"]
+    assert other.json()["annotation"]["reviewer_user_id"] == second["user_id"]
+    with db.SessionLocal() as session:
+        assert len(
+            list(
+                session.scalars(select(Annotation).where(Annotation.candidate_id == candidate_id))
+            )
+        ) == 2
+    assert auth_client.get(path, headers=auth_header(second["token"])).json()["annotation"]["note"] == "B winner"
 
 
 @pytest.mark.parametrize(
-    ("overlap", "create_only", "loser", "status"),
-    [
-        (False, True, "dataset_admin", 412),
-        (True, True, "dataset_admin", 412),
-        (True, False, "dataset_admin", 409),
-        (True, True, "second_annotator", 403),
-    ],
-    ids=["delayed", "overlapping", "headerless-race", "two-annotators"],
+    ("create_only", "status", "code"),
+    [(True, 412, "REVIEW_STALE_WRITE"), (False, 409, "REVIEW_CONFLICT")],
+    ids=["overlapping-create-only", "headerless-race"],
 )
-def test_create_only_preserves_first_decision(auth_client, monkeypatch, overlap, create_only, loser, status):
+def test_same_reviewer_first_save_race_keeps_one_row(
+    auth_client, monkeypatch, create_only, status, code
+) -> None:
+    """Two first saves by the *same* reviewer cannot overwrite one another silently."""
     from app.api import candidates as candidates_api
 
-    admin, dataset, people, candidates = _dataset_review(auth_client)
-    if loser == "second_annotator":
-        people[loser] = _second_annotator(auth_client, admin, dataset["id"])
+    _, _, people, candidates = _dataset_review(auth_client)
     candidate_id = candidates[0]
-    path = f"/api/v1/candidates/{candidate_id}"
-    first = {**_headers(people, "annotator"), "If-None-Match": "*"}
-    second = {**_headers(people, loser), "If-None-Match": "*"}
-    if not create_only:
-        del second["If-None-Match"]
-    for headers in (first, second):
-        assert auth_client.get(path, headers=headers).json()["annotation"] is None
-
-    selected, resume = Event(), Event()
+    headers = _headers(people, "annotator")
+    request_headers = {**headers, "If-None-Match": "*"} if create_only else dict(headers)
     original = candidates_api._enforce_review_ownership
 
-    def pause_after_read(session, principal, candidate, annotation):
+    def inject_winner(session, principal, candidate, annotation):
         original(session, principal, candidate, annotation)
-        if overlap and annotation is None and principal.user.id == people[loser]["user_id"]:
-            selected.set()
-            assert resume.wait(10)
+        if annotation is None and principal.user is not None:
+            # A racing first save from the same reviewer lands between this
+            # request's read and its write.  It uses the same session so the
+            # SQLite snapshot is refreshed and our insert really hits the
+            # composite unique constraint.
+            now = datetime.now(UTC)
+            session.add(
+                Annotation(
+                    candidate_id=candidate.id,
+                    reviewer_user_id=principal.user.id,
+                    reviewer=principal.user.full_name,
+                    verdict=Verdict.true_positive,
+                    note="winner",
+                    review_version=1,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            session.commit()
 
-    monkeypatch.setattr(candidates_api, "_enforce_review_ownership", pause_after_read)
-    with ThreadPoolExecutor(1) as pool:
-        if overlap:
-            pending = pool.submit(_put, auth_client, candidate_id, second, note="late")
-        try:
-            if overlap:
-                assert selected.wait(10)
-            saved = _put(auth_client, candidate_id, first, note="winner")
-            assert saved.status_code == 200, saved.text
-        finally:
-            resume.set()
-        refused = pending.result() if overlap else _put(auth_client, candidate_id, second, note="late")
+    monkeypatch.setattr(candidates_api, "_enforce_review_ownership", inject_winner)
+    refused = _put(auth_client, candidate_id, request_headers, note="late")
 
     assert refused.status_code == status, refused.text
-    winner = saved.json()["annotation"]
-    assert winner["reviewer_user_id"] == people["annotator"]["user_id"]
-    if status == 403:
-        assert refused.json()["code"] == "REVIEW_FORBIDDEN"
-        assert refused.json()["details"] == {"owner": winner["reviewer"]}
-    else:
-        assert refused.json()["code"] == ("REVIEW_STALE_WRITE" if create_only else "REVIEW_CONFLICT")
-        assert refused.json()["details"]["current"] == winner
-    kept = auth_client.get(path, headers=first)
-    assert kept.json()["annotation"] == winner
-    assert kept.json()["review_version"] == saved.json()["review_version"]
-    assert kept.headers["etag"] == saved.headers["etag"]
-    assert "X-Review-Precondition" not in saved.headers
+    assert refused.json()["code"] == code
+    current = refused.json()["details"]["current"]
+    assert current["note"] == "winner"
+    assert current["reviewer_user_id"] == people["annotator"]["user_id"]
+    with db.SessionLocal() as session:
+        rows = list(
+            session.scalars(select(Annotation).where(Annotation.candidate_id == candidate_id))
+        )
+        assert len(rows) == 1 and rows[0].note == "winner"
+        assert rows[0].review_version == 1
 
 
 def test_create_only_respects_dataset_authorization(auth_client):
     _, _, people, candidates = _dataset_review(auth_client)
     saved = _put(auth_client, candidates[0], _headers(people, "dataset_admin"))
     assert saved.status_code == 200
-    for role, status in [("annotator", 403), ("outsider", 404)]:
-        refused = _put(auth_client, candidates[0], {
-            **_headers(people, role), "If-None-Match": "*",
-        })
-        assert refused.status_code == status
-        assert "current" not in (refused.json()["details"] or {})
+    # Another member reviews independently (200 with their own row); an
+    # outsider still fails closed before any annotation is read or written.
+    annotator = _put(auth_client, candidates[0], {
+        **_headers(people, "annotator"), "If-None-Match": "*",
+    })
+    assert annotator.status_code == 200, annotator.text
+    assert annotator.json()["annotation"]["reviewer_user_id"] == people["annotator"]["user_id"]
+    refused = _put(auth_client, candidates[0], {
+        **_headers(people, "outsider"), "If-None-Match": "*",
+    })
+    assert refused.status_code == 404
+    assert "current" not in (refused.json()["details"] or {})
 
 
 def test_create_only_legacy_and_invalid_headers(client):

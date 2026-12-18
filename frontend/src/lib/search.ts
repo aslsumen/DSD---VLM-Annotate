@@ -153,7 +153,9 @@ export function finalBounds(candidate: Candidate): { start: number; end: number 
 }
 
 export function canReview(candidate: Candidate, user: { id: number; role: UserRole } | null): boolean {
-  return !candidate.annotation || !user || canManage(user.role) || candidate.annotation.reviewer_user_id === user.id;
+  // Independent annotations: the API projects only this caller's decision, and
+  // even an Administrator/Dataset Admin cannot overwrite somebody else's row.
+  return !candidate.annotation || !user || candidate.annotation.reviewer_user_id === user.id;
 }
 
 export function canManage(role: UserRole): boolean {

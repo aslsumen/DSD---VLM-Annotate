@@ -51,6 +51,10 @@ class Settings(BaseSettings):
     # One-time bootstrap secret for the first administrator (POST /auth/bootstrap).
     bootstrap_token: str | None = None
     auth_session_hours: int = 12
+    # Sliding inactivity timeout (seconds).  Every authenticated request is
+    # activity; a session idle longer than this answers 401 with
+    # SESSION_INACTIVITY_EXPIRED and is revoked.  0 disables the check.
+    session_inactivity_timeout_seconds: float = 7200.0
     auth_invitation_hours: int = 48
     auth_max_failed_logins: int = 5
     auth_lockout_minutes: int = 15

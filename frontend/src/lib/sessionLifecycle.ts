@@ -2,7 +2,15 @@ import type { User } from "../types";
 import { api, getStoredToken, toApiError, type ApiError } from "./api";
 
 export const SESSION_ENDED = "Your session ended. Sign in again to continue.";
+export const SESSION_INACTIVITY_EXPIRED = "SESSION_INACTIVITY_EXPIRED";
+export const SESSION_INACTIVITY_NOTICE =
+  "You were signed out after 2 hours of inactivity. Sign in again to continue.";
 const SESSION_CHECK_INTERVAL = 30_000;
+
+/** Session termination notice; inactivity has a dedicated, actionable message. */
+export function sessionEndedNotice(code?: string): string {
+  return code === SESSION_INACTIVITY_EXPIRED ? SESSION_INACTIVITY_NOTICE : SESSION_ENDED;
+}
 
 export type SessionSnapshot =
   | { mode: "loading" | "open" }
@@ -32,7 +40,7 @@ export async function resolveSession(
     signal.throwIfAborted();
     const error = toApiError(failure);
     return error.status === 401
-      ? { mode: "signed-out", notice: SESSION_ENDED }
+      ? { mode: "signed-out", notice: sessionEndedNotice(error.code) }
       : { mode: "unavailable", error };
   }
 }

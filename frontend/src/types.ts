@@ -244,6 +244,15 @@ export interface InvitationCreated {
   token: string;
 }
 
+/** `POST /auth/password-reset/links` (Administrator only; shown once). */
+export interface PasswordResetLink {
+  id: number;
+  user_id: number;
+  email: string;
+  expires_at: string;
+  token: string;
+}
+
 // --------------------------------------------------------------------------- //
 // Prompt refinement (`POST /prompts/refine`)
 // --------------------------------------------------------------------------- //

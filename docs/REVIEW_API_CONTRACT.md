@@ -1,5 +1,25 @@
 # Review decision contract (Beta)
 
+> **2026-12-18 — Post-Beta Phase 3 update (authoritative; supersedes the ownership parts of §4, §5, §6, §9, §10 below).**
+> Annotations are now **independent per reviewer account**, unique on `(candidate_id, reviewer_user_id)`.
+> `CandidateOut.annotation`, `review_state` and `review_version` (and `ETag`) are always projected for the **caller only**:
+> a signed-in reviewer who has not saved on that candidate sees `unreviewed` with `annotation: null`, even when another
+> reviewer has. Another reviewer's row is never returned by candidate GET/list/job-candidate routes and cannot be changed
+> or deleted through them; there is no cross-user override, and Administrators/Dataset Administrators also review
+> independently. Legacy anonymous/development rows (`reviewer_user_id IS NULL`) are the development principal's own row.
+> `ETag`/`If-Match` is scoped to `(candidate_id, reviewer_user_id)`. The monotonic version lives on
+> `annotation_clocks` (and mirrors on the annotation row): every save and every clear advances it, so clearing deletes
+> only the caller's annotation but a stale tab from before a clear/recreate still receives `412 REVIEW_STALE_WRITE`.
+> Two first saves by *different* reviewers succeed independently; two first saves by the *same* reviewer race on the
+> composite unique key (create-only loser `412`, headerless loser `409 REVIEW_CONFLICT`). `403 REVIEW_FORBIDDEN` is no
+> longer emitted for another reviewer's saved decision. Exports select the **latest saved annotation per candidate**
+> by `reviewed_at` (`annotations.updated_at`), deterministic tie-break highest annotation `id`, and include
+> `annotation_count` (manifest item + OpenLABEL `action_data.num`) with no reviewer identity or name. Search
+> `reviewed_total` is likewise the caller's own count.
+>
+> The historical D2/D4 override and single-annotation concurrency rules below are retained for traceability only;
+> where they conflict with this block, this block and the implementation/tests win.
+
 **Status:** D1–D5 and REV-5 formally confirmed by Judith (Product Owner) on 10 Dec 2026; phases 1 and 2 implemented
 **Date:** 2026-12-10 · **Owner:** Lluís (review integrity, #68)
 **Refs:** #68 · REV-3 / REV-5 · reversible review (5 Dec 2026) · `docs/QA_FRONTEND_DATASET_SEARCH_BETA.md`
@@ -99,7 +119,7 @@ already-cleared candidate returns `204`.
 
 ---
 
-## 4. Authorization matrix
+## 4. Authorization matrix (historical; superseded by the 2026-12-18 update)
 
 `A` = `administrator`, `D` = `dataset_admin` with membership, `N` = `annotator` with membership.
 A signed-in user without membership always gets `404` (existence is not revealed).
@@ -195,7 +215,7 @@ Mandatory update preconditions remain a post-Beta change.
 
 ---
 
-## 6. Error contract
+## 6. Error contract (historical; `REVIEW_FORBIDDEN` is no longer emitted for another reviewer's decision)
 
 All errors use the existing envelope: `{"code", "message", "details"}`.
 
@@ -247,7 +267,7 @@ The following rules define the confirmed export contract:
 
 ---
 
-## 9. Product Owner decisions (confirmed)
+## 9. Product Owner decisions (historical; D2/D4 ownership overrides were replaced by independent per-reviewer annotations in Phase 3)
 
 | ID | Confirmed position | Contract behaviour |
 |---|---|---|

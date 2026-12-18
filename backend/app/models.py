@@ -350,13 +350,11 @@ class Candidate(Base):
     job: Mapped[ProcessingJob] = relationship(back_populates="candidates")
     video: Mapped[Video] = relationship()
     action: Mapped[ActionDefinition | None] = relationship()
-    annotation: Mapped[Annotation | None] = relationship(
-        back_populates="candidate", cascade="all, delete-orphan", uselist=False
+    # A candidate has one independent decision per reviewer account.  API
+    # responses project only the caller's own decision as ``annotation``.
+    annotations: Mapped[list[Annotation]] = relationship(
+        back_populates="candidate", cascade="all, delete-orphan", passive_deletes=True
     )
-
-    @property
-    def review_state(self) -> str:
-        return "reviewed" if self.annotation is not None else "unreviewed"
 
 
 class Annotation(Base):
@@ -364,6 +362,9 @@ class Annotation(Base):
 
     __tablename__ = "annotations"
     __table_args__ = (
+        UniqueConstraint(
+            "candidate_id", "reviewer_user_id", name="uq_annotation_candidate_reviewer"
+        ),
         CheckConstraint(
             "verdict in ('true_positive', 'false_positive')", name="ck_verdict_allowed"
         ),
@@ -380,7 +381,7 @@ class Annotation(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     candidate_id: Mapped[int] = mapped_column(
-        ForeignKey("candidates.id", ondelete="CASCADE"), nullable=False, unique=True
+        ForeignKey("candidates.id", ondelete="CASCADE"), nullable=False
     )
     verdict: Mapped[Verdict] = mapped_column(_enum(Verdict, "verdict"), nullable=False)
     corrected_start_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
@@ -399,8 +400,14 @@ class Annotation(Base):
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime, default=utcnow, onupdate=utcnow, nullable=False
     )
+    #: Per-(candidate, reviewer) validator.  An annotator's stale tab can only
+    #: collide with that same annotator's newer save; another reviewer writes a
+    #: different row and never changes this counter.
+    review_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
 
-    candidate: Mapped[Candidate] = relationship(back_populates="annotation")
+    candidate: Mapped[Candidate] = relationship(back_populates="annotations")
 
 
 class DatasetExport(Base):
@@ -435,6 +442,31 @@ class DatasetExport(Base):
     finished_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
 
     job: Mapped[ProcessingJob | None] = relationship(back_populates="export", uselist=False)
+
+
+class AnnotationClock(Base):
+    """Monotonic review version per (candidate, reviewer) pair.
+
+    Keeping the counter independent of the annotation row preserves optimistic
+    concurrency across clear + recreate (no ABA): clearing deletes the row but
+    advances the clock, so a stale tab holding an older ETag still gets 412.
+    """
+
+    __tablename__ = "annotation_clocks"
+    __table_args__ = (
+        UniqueConstraint("candidate_id", "reviewer_user_id", name="uq_annotation_clock_pair"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    candidate_id: Mapped[int] = mapped_column(
+        ForeignKey("candidates.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    reviewer_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    review_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
 
 
 class PendingDeletion(Base):
@@ -523,6 +555,10 @@ class UserSession(Base):
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     last_seen_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    #: Last authenticated request/refresh; drives the sliding inactivity timeout.
+    last_activity_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=utcnow, nullable=False
+    )
 
 
 class Dataset(Base):

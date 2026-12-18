@@ -50,6 +50,7 @@ from ..models import (
 )
 from ..validation import clamp_to_duration, preview_window
 from .media import ClipExtractor, MediaError, MediaProbe
+from .review import latest_annotations_by_candidate
 from .storage import LocalStorage, StorageError
 from .storage_gc import flush_pending_deletions, record_deletions
 
@@ -142,7 +143,7 @@ def enqueue_export_job(
 
     reviewed_count = (
         session.scalar(
-            select(func.count(Annotation.id))
+            select(func.count(func.distinct(Annotation.candidate_id)))
             .join(Candidate, Annotation.candidate_id == Candidate.id)
             .join(Video, Candidate.video_id == Video.id)
             .where(scope)
@@ -756,20 +757,26 @@ def _run_export_job(
     export.status = ExportStatus.running
     _set_progress(session, job, 0.1)
 
-    rows = session.execute(
-        select(Candidate, Annotation, Video, ActionDefinition, ProcessingJob, Search)
+    candidate_rows = session.execute(
+        select(Candidate, Video, ActionDefinition, ProcessingJob, Search)
         .join(Video, Candidate.video_id == Video.id)
         .join(ProcessingJob, Candidate.job_id == ProcessingJob.id)
         .outerjoin(ActionDefinition, Candidate.action_id == ActionDefinition.id)
         .outerjoin(Search, Candidate.search_id == Search.id)
-        .outerjoin(Annotation, Annotation.candidate_id == Candidate.id)
         .where(scope_filter)
-        .order_by(Video.id, Candidate.start_seconds, Candidate.rank)
+        .order_by(Video.id, Candidate.start_seconds, Candidate.rank, Candidate.id)
     ).all()
+    # Independent reviewers may each have a row for one candidate.  Consolidate
+    # once: latest saved decision (reviewed_at = Annotation.updated_at), ties on
+    # highest annotation id; carry the count without any reviewer identity.
+    annotation_summary = latest_annotations_by_candidate(
+        session, (row[0].id for row in candidate_rows)
+    )
 
     source_keys: dict[int, str] = {}
     items: list[dict[str, Any]] = []
-    for candidate, annotation, video, action, source_job, search in rows:
+    for candidate, video, action, source_job, search in candidate_rows:
+        annotation, annotation_count = annotation_summary.get(candidate.id, (None, 0))
         if annotation is None and not export.include_unreviewed:
             continue
         corrected = None
@@ -809,7 +816,10 @@ def _run_export_job(
             {
                 "candidate_id": candidate.id,
                 "verdict": annotation.verdict.value if annotation else "unreviewed",
-                "review_state": candidate.review_state,
+                "review_state": "reviewed" if annotation is not None else "unreviewed",
+                # Number of independent reviewer decisions on this candidate.
+                # It is a count only: reviewer ids/names are never exported.
+                "annotation_count": annotation_count,
                 "video": {
                     "id": video.id,
                     "original_filename": video.original_filename,
@@ -888,6 +898,10 @@ def _run_export_job(
                 ),
                 "units": "seconds, source-video-relative, half-open [start, end)",
                 "include_unreviewed": export.include_unreviewed,
+                "annotation_policy": (
+                    "latest saved annotation per candidate by reviewed_at "
+                    "(tie-break highest annotation id); annotation_count is per item"
+                ),
                 "item_count": len(items),
                 "items": items,
             }
@@ -1121,6 +1135,10 @@ def _openlabel_document(
             {"name": "original_t_start_s", "val": item["proposal"]["start_seconds"]},
             {"name": "original_t_end_s", "val": item["proposal"]["end_seconds"]},
             {"name": "score", "val": item["proposal"]["score"]},
+            {
+                "name": "annotation_count",
+                "val": int(item.get("annotation_count", 0)),
+            },
         ]
         text = [
             {"name": "stream", "val": stream_key},
@@ -1193,6 +1211,9 @@ def _export_readme(project: Project | Dataset, items: list[dict[str, Any]]) -> s
         "action_name is the single canonical action label in every file (manifest.json item\n"
         "action_name, labels.csv action_name, openlabel.json actions.<id>.type).  The prompt\n"
         "is kept separately as the detector instruction; reviewer identity is never exported.\n\n"
+        "annotation_count is the number of independent reviewer decisions on this candidate.\n"
+        "Verdict, note and bounds come from the latest reviewed_at (updated_at), ties on the\n"
+        "highest annotation id.  Counts only; reviewer ids and names are never exported.\n\n"
         f"Items: {len(items)}; items produced by the MOCK adapter: {mock_items}.\n"
         "MOCK items: random synthetic intervals for UI/workflow testing — not real AI detection.\n"
         "Mock items are NOT model predictions and must be labelled as such in any report.\n"

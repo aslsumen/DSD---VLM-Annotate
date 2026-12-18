@@ -8,7 +8,10 @@ import {
 } from "./api";
 import { canManage } from "./search";
 import { resetWorkspaceRoute } from "./router";
-import { endSession, monitorSession, resolveSession, SESSION_ENDED, type SessionSnapshot } from "./sessionLifecycle";
+import {
+  endSession, monitorSession, resolveSession, sessionEndedNotice,
+  type SessionSnapshot,
+} from "./sessionLifecycle";
 import { ReviewDrafts } from "./reviewDrafts";
 
 export interface SessionState {
@@ -125,11 +128,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setWorkspaceSession(null);
     const lifetime = new AbortController();
     logoutLifetime.current = lifetime;
-    const expire = watchSessionUnauthorized((token) => {
+    const expire = watchSessionUnauthorized((token, code) => {
       if (workspace.current?.token !== token || getStoredToken() !== token) return;
       begin();
       clearToken();
-      show({ mode: "signed-out", notice: SESSION_ENDED });
+      show({ mode: "signed-out", notice: sessionEndedNotice(code) });
     });
     const sync = (event: StorageEvent) => {
       if (event.key !== null && event.key !== TOKEN_STORAGE_KEY && event.key !== LOGOUT_KEY) return;

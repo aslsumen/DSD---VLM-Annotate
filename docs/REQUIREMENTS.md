@@ -102,7 +102,7 @@ Status column: **I** implemented in the current repository · **P** partial · *
 | REV-2 | Adjust start/end timestamps | Must | CM | **I** (corrected boundaries) |
 | REV-3 | Accept or reject each candidate. The decision is **reversible**: it can be changed, or cleared to return the candidate to unreviewed (a cleared candidate is not a rejection) | Must | CP/CM/CM3 | **I** (as true/false positive; vocabulary alignment pending) |
 | REV-4 | Show reviewed/remaining counts | Should | T | **I** |
-| REV-5 | **Candidate-level ownership.** Different users may review different candidates of the same video. A saved decision belongs to the user who saved it; only that user, an Administrator, or a Dataset Administrator of that dataset may change or clear it. An override makes the overriding user the owner. Decisions with no recorded owner can be changed only by an Administrator or that Dataset Administrator. Concurrent edits must not silently overwrite each other | Must | CM3/T | **I** (backend enforces candidate ownership and overrides; the review UI sends `If-Match`/`If-None-Match` and recovers `412` stale writes) |
+| REV-5 | **Independent per-reviewer annotations.** Every reviewer (including Administrators and Dataset Administrators) has a separate decision per candidate and sees/edits/clears only their own; another reviewer's verdict is never projected to them and never blocks them. Concurrent same-reviewer edits must not silently overwrite each other (ETag/If-Match scoped to candidate+reviewer and monotonic across clear/recreate); exports take the latest reviewed decision per candidate. | Must | CM3/T | **I** (Phase 3 2026-12-18: composite unique, annotation clocks, caller-scoped projection; tests updated) |
 
 ### 3.5 Export and video metadata (EXP)
 

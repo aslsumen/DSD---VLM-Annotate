@@ -12,7 +12,6 @@ from ..deps import get_db, get_project_or_404, get_video_or_404, settings_dep, s
 from ..errors import ApiError
 from ..models import (
     ActionDefinition,
-    Annotation,
     Candidate,
     DatasetExport,
     ExportStatus,
@@ -40,6 +39,7 @@ from ..services.pipeline import (
     enqueue_candidate_job,
     feature_cache_key,
 )
+from ..services.review import latest_annotations_by_candidate
 from ..services.storage import LocalStorage
 from ..services.storage_gc import flush_pending_deletions, record_deletions
 
@@ -154,23 +154,26 @@ def project_stats(project_id: int, session: Session = Depends(get_db)) -> Projec
             statement = statement.where(condition)  # type: ignore[arg-type]
         return scalar(statement)
 
-    reviewed_total = scalar(
-        select(func.count(Annotation.id))
-        .join(Candidate, Annotation.candidate_id == Candidate.id)
-        .join(Video, Candidate.video_id == Video.id)
-        .where(Video.project_id == project_id)
+    project_candidate_ids = list(
+        session.scalars(
+            select(Candidate.id)
+            .join(Video, Candidate.video_id == Video.id)
+            .where(Video.project_id == project_id)
+        )
     )
-    true_positive = scalar(
-        select(func.count(Annotation.id))
-        .join(Candidate, Annotation.candidate_id == Candidate.id)
-        .join(Video, Candidate.video_id == Video.id)
-        .where(Video.project_id == project_id, Annotation.verdict == Verdict.true_positive)
+    latest_decisions = [
+        annotation
+        for annotation, _count in latest_annotations_by_candidate(
+            session, project_candidate_ids
+        ).values()
+        if annotation is not None
+    ]
+    reviewed_total = len(latest_decisions)
+    true_positive = sum(
+        1 for annotation in latest_decisions if annotation.verdict == Verdict.true_positive
     )
-    false_positive = scalar(
-        select(func.count(Annotation.id))
-        .join(Candidate, Annotation.candidate_id == Candidate.id)
-        .join(Video, Candidate.video_id == Video.id)
-        .where(Video.project_id == project_id, Annotation.verdict == Verdict.false_positive)
+    false_positive = sum(
+        1 for annotation in latest_decisions if annotation.verdict == Verdict.false_positive
     )
     total_candidates = candidate_count()
     jobs_running = int(

@@ -275,3 +275,11 @@ post-delete preview clip, the grace period, engine directories kept by ownership
 delete; extended 2026-12-08 with the sweep's in-use checks). The migration head `f3c8b1a6d4e2` is covered
 by the suite only indirectly — the fixtures build the schema with `Base.metadata.create_all` — so applying it to a
 database that predates it remains an explicit `alembic upgrade head`.
+
+
+## 2026-12-18 update — independent annotations, clocks and session activity
+
+- `annotations`: unique key is now `(candidate_id, reviewer_user_id)` (`uq_annotation_candidate_reviewer`); `review_version` per row. Existing rows are preserved; `reviewer_user_id IS NULL` remains the anonymous/development row.
+- `annotation_clocks`: `(candidate_id, reviewer_user_id, review_version)` monotonic per-pair counter, preserved across clear/recreate so stale `If-Match` validators cannot alias a new decision. `candidates.review_version` remains a legacy column and is no longer the review validator.
+- `user_sessions.last_activity_at`: backfilled from `last_seen_at`; authenticated requests update it on a throttled interval. A session idle beyond `VLM_SESSION_INACTIVITY_TIMEOUT_SECONDS` (default 7200) is revoked on the next request with 401 `SESSION_INACTIVITY_EXPIRED`.
+- Search `reviewed_total` and candidate `review_state`/filters are caller-scoped. Exports consolidate the latest annotation per candidate by `reviewed_at` and include `annotation_count` with no reviewer PII.

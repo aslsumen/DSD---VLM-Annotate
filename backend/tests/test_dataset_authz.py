@@ -491,13 +491,31 @@ def test_candidate_access_and_annotation_rights(auth_client) -> None:
     assert refused_delete.status_code == 404
     assert _annotation_count(first) == 1
 
-    # A member dataset administrator can.
+    # A member dataset administrator reviews independently; deleting their own
+    # (absent) decision is idempotent and must not remove Ana's row.
     deleted = auth_client.delete(
         f"/api/v1/candidates/{first}/annotation", headers=_headers(people, "dataset_admin")
     )
     assert deleted.status_code == 204, deleted.text
-    assert _annotation_count(first) == 0
+    assert _annotation_count(first) == 1
     assert _annotation_count(second) == 0
+    admin_view = auth_client.get(
+        f"/api/v1/candidates/{first}", headers=_headers(people, "dataset_admin")
+    )
+    assert admin_view.json()["review_state"] == "unreviewed"
+    assert admin_view.json()["annotation"] is None
+    own = auth_client.put(
+        f"/api/v1/candidates/{first}/annotation",
+        json={"verdict": "false_positive"},
+        headers=_headers(people, "dataset_admin"),
+    )
+    assert own.status_code == 200, own.text
+    assert own.json()["annotation"]["reviewer_user_id"] == people["dataset_admin"]["user_id"]
+    assert _annotation_count(first) == 2
+    ana_view = auth_client.get(
+        f"/api/v1/candidates/{first}", headers=_headers(people, "annotator")
+    )
+    assert ana_view.json()["annotation"]["verdict"] == "true_positive"
 
 
 def test_search_candidate_listing_is_not_reachable_through_the_project_route(
@@ -794,9 +812,18 @@ def test_remove_member_keeps_the_annotations(auth_client) -> None:
         f"/api/v1/candidates/{candidate_id}", headers=_headers(people, "dataset_admin")
     )
     assert kept.status_code == 200
-    annotation = kept.json()["annotation"]
-    # The reviewer is the authenticated user, and the decision keeps its owner
-    # even after the membership is revoked (docs/REVIEW_API_CONTRACT.md §3.1).
-    assert annotation["reviewer"] == "Ana Annotator"
-    assert annotation["reviewer_user_id"] == people["annotator"]["user_id"]
-
+    # The decision keeps its owner after membership revocation, but a different
+    # reviewer (the dataset administrator) does not get Ana's verdict projected.
+    assert kept.json()["review_state"] == "unreviewed"
+    assert kept.json()["annotation"] is None
+    with db.SessionLocal() as session:
+        stored = session.scalar(
+            select(Annotation).where(Annotation.candidate_id == candidate_id)
+        )
+        assert stored is not None
+        assert stored.reviewer == "Ana Annotator"
+        assert stored.reviewer_user_id == people["annotator"]["user_id"]
+    removed_reviewer = auth_client.get(
+        f"/api/v1/candidates/{candidate_id}", headers=_headers(people, "annotator")
+    )
+    assert removed_reviewer.status_code == 404

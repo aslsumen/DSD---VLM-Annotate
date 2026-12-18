@@ -140,7 +140,7 @@ describe("review helpers", () => {
     ).toEqual({ start: 11, end: 14 });
   });
 
-  it("authorizes by candidate owner id and role", () => {
+  it("authorizes only the reviewer who saved the decision (independent rows)", () => {
     const member = { id: 2, role: "annotator" as const };
     const saved = candidate({ annotation: annotation({ reviewer_user_id: 1 }) });
     expect(canReview(candidate({}), member)).toBe(true);
@@ -148,7 +148,9 @@ describe("review helpers", () => {
     expect(canReview(saved, { ...member, id: 1 })).toBe(true);
     expect(canReview(saved, null)).toBe(true);
     for (const role of ["dataset_admin", "administrator"] as const) {
-      expect(canReview(saved, { ...member, role })).toBe(true);
+      // Managers also review independently; another account's row is read-only.
+      expect(canReview(saved, { ...member, role })).toBe(false);
+      expect(canReview(saved, { ...member, id: 1, role })).toBe(true);
     }
     expect(canReview(candidate({ annotation: annotation({ reviewer_user_id: null }) }), member)).toBe(false);
   });
