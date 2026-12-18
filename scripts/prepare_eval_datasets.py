@@ -339,5 +339,3 @@ if __name__ == "__main__":
     longs = mk_long()
     mk_manifest(demo, longs)
     print("DONE in", round(time.time() - t0, 1), "s", flush=True)
-
-

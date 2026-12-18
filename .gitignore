@@ -45,6 +45,10 @@ video_grounding/.venv/
 # Never commit third-party videos, ground-truth dumps or benchmark reports.
 eval_datasets/
 eval_results/
+*.mp4
+*.webm
+*.srt
+qa_frames/
 
 # ---- Internal planning material (not part of the deliverable) ----
 VLM_Annotate_Weekly_Prompts_UPDATED/

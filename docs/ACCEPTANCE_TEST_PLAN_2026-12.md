@@ -1,6 +1,6 @@
 ﻿# Acceptance Test Plan — VLM Annotate (December 2026)
 
-**Status:** planned / ready for execution · **Audience:** DSD team, Antonio, Gordan, Judith · **Meeting:** Monday 21 December 2026, 10:30–11:30 (upload by 25 December)  
+**Status:** planned / ready for execution · **Audience:** DSD team, Antonio, Gordan, Judith · **Meeting:** Monday 21 December 2026, 10:30–11:30 (upload by 25 December)
 **Distinct from:** `docs/ACCEPTANCE_TEST_REPORT_2026-12.md` — the executed acceptance report for the 4 January review, with real measured evidence and PASS/PARTIAL/BLOCKED statuses.
 
 ## 1. Purpose and scope
@@ -139,7 +139,7 @@ node frontend\qa\session2-audit.cjs
 
 ```bash
 # WSL2 engine tests
-cd "/mnt/c/Users/tonig/Desktop/GMIN/CUARTO DE CARRERA/ERASMUS/DSD"
+cd "<repo-root-in-WSL>"
 video_grounding/.venv/bin/python -m pytest -q video_grounding/tests
 ```
 

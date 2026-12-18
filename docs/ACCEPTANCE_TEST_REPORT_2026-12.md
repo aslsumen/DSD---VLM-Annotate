@@ -1,9 +1,9 @@
 ﻿# Acceptance Test Report - VLM Annotate (DSD) - 18 December 2026
 
-**Verdict:** CONDITIONAL PASS for the tested RC scope: all fast/UI/security gates pass; migration verified on a copy; real sample evidence is real and traceable. Full 53-video held-out GPU rerun and long 20/30-minute runs are NOT done (Section 6); long_10min real API stress and smoke are PASS.  
-**Branch:** `feat/post-beta-rc1` (not pushed, not merged) - base local `main` at `4d5f62c` (unmodified)  
-**Build under test:** `63b5b20` plus the documentation commit that contains this report (see commit log in Section 2)  
-**Test date:** 2026-12-18 (Europe/Madrid)  
+**Verdict:** CONDITIONAL PASS for the tested RC scope: all fast/UI/security gates pass; migration verified on a copy and then on the real local DB; real sample evidence is real and traceable. Full 53-video held-out GPU rerun and long 20/30-minute runs are NOT done (Section 6); long_10min real API stress and smoke are PASS. **Session-3 release update:** Admin Benchmarks, Verifier placeholder, pre-video visual audit and the subtitled demo video are delivered and verified; `feat/post-beta-rc1` is merged into `main` (merge SHA and CI run links are in the final GitHub release report).
+**Release:** `feat/post-beta-rc1` merged into `main` via no-ff release merge; original base `main` at `4d5f62c`; pre-release branch history is in Section 2 and the final Session-3 release record is Section 10.
+**Build under test:** `63b5b20` + Session-3 commits `29eb007`, `36318a2`, `be5be78` and the final docs/evidence commit (HEAD).
+**Test date:** 2026-12-18 (Europe/Madrid); Session-3 completion same evening.
 **Scope:** zero-trust audit of the post-beta RC on the native dataset/search workspace, existing-DB migration, live Gemini model audit, real cached prompt refinement, real GPU VideoJev and live Gemini samples, long-video API stress, demo bundle, and full fast regression sweep.
 
 This is a **zero-trust** report: every number below comes from a stored command output, pytest run, browser assertion or JSON evidence file. Measurements that were not made are marked **BLOCKED** or **PARTIAL** and are not replaced with estimates. The 2026-12-04 53-video benchmark remains the prior held-out reference; the full 53-video GPU rerun was not possible in this session (feasibility numbers in Section 6).
@@ -62,7 +62,7 @@ Session-1 zero-trust fixes carried into this build and re-verified here: indepen
 
 ## 3. Existing-DB migration evidence
 
-The real personal DB `data/vlm_annotate.db` was **not modified** (still reports revision `f2a7b3c9d1e4`; operator must run Alembic explicitly). Its copy was migrated in `.audit-tmp/upgrade-audit/vlm-upgrade-test.db` by `alembic upgrade head` (exit 0, chain `f2a7b3c9d1e4 -> ... -> a3d5c7e9b1f2`).
+During Sessions 1-2 the real personal DB `data/vlm_annotate.db` was deliberately left untouched (`f2a7b3c9d1e4`) while a copy was migrated first. **In Session-3 Phase D it was backed up to `data/backups/vlm_annotate.pre-rc1-20261218.db` and upgraded in place through `f2a7b3c9d1e4 -> a1c5e9b7d3f4 -> b9e4d2c6a7f1 -> a3d5c7e9b1f2` (head).** Post-upgrade live DB: revision `a3d5c7e9b1f2`, `integrity_check = ok`, FK violations 0, and row counts identical to the backup (users 3, datasets 3, dataset_memberships 2, videos 4, searches 5, search_videos 7, processing_jobs 8, candidates 36, annotations 8, dataset_exports 1, user_sessions 8, password_reset_tokens 0); `alembic heads` = single head `a3d5c7e9b1f2`, `alembic check` = "No new upgrade operations detected." The copy test evidence remains at `docs/evidence/db-migration-upgrade-20261218.txt`; the live upgrade verification is `docs/evidence/local-db-upgrade-20261218.txt`.
 
 | Check | Before/after evidence |
 |---|---|
@@ -71,7 +71,7 @@ The real personal DB `data/vlm_annotate.db` was **not modified** (still reports 
 | Column/table additions | `annotations.review_version` added; `annotation_clocks` seeded for all 8 annotations; `user_sessions.last_activity_at` backfilled; `processing_jobs.stages_json` added |
 | Annotation ownership/verdicts | Existing annotation rows, `reviewer_user_id`, verdicts and text preserved; clocks match `candidate.review_version` (e.g. annotation 1 -> clock 1, annotation 2 -> clock 3) |
 
-Full machine-readable copy: `docs/evidence/db-migration-upgrade-20261218.txt`. Re-run the operator command in Section 8 on the real DB after taking a backup.
+Full machine-readable copy-test evidence: `docs/evidence/db-migration-upgrade-20261218.txt`; live upgrade evidence: `docs/evidence/local-db-upgrade-20261218.txt`.
 
 ## 4. Acceptance matrix (Dec 25 sign-off scope)
 
@@ -228,14 +228,44 @@ video_grounding/.venv/bin/python -m pytest -q video_grounding/tests
 video_grounding/.venv/bin/python scripts/benchmark_kpis.py --model videojev --dataset cooking --prompt-mode raw --algorithm-mode improved --run
 video_grounding/.venv/bin/python scripts/benchmark_kpis.py --model videojev --dataset driving --prompt-mode raw --algorithm-mode improved --run
 
-# 4. Push / merge (NOT executed in this session)
+# 4. Push / merge — executed in Session-3 Phase D (exact SHAs / CI links in final release report)
 git status
 git push -u origin feat/post-beta-rc1
-# after review and approval only:
 git switch main; git pull --ff-only; git merge --no-ff feat/post-beta-rc1; git push origin main
 ```
 
-Before Dec 25 sign-off: run Alembic on the real DB (Section 3); confirm the 20/30-minute long runs and full held-out GPU benchmark if required by the reviewer; push branch and obtain merge approval. Jan 8 check-in with Gordan: use the bullets in [KPI_AND_PIPELINE_SLIDES_JAN8.md](KPI_AND_PIPELINE_SLIDES_JAN8.md).
+Before Dec 25 sign-off: local DB migration is complete; confirm with the reviewer whether the 20/30-minute long runs and full held-out GPU benchmark are required. Jan 8 check-in with Gordan: use the bullets in [KPI_AND_PIPELINE_SLIDES_JAN8.md](KPI_AND_PIPELINE_SLIDES_JAN8.md).
+
+## 10. Session-3 final release record (18 December 2026, late evening)
+
+### 10.1 Final zero-regression gates
+
+- **Backend (Windows root `.venv`, Python 3.14.4, torch absent):** ruff `All checks passed!`; full `pytest -q` **501 passed, 9 skipped** in 175.45 s (skips: 4 opt-in live Gemini + 5 symlink host limits). Evidence `docs/evidence/session3-final-zero-regression.txt`.
+- **Frontend:** `npm test` **27 files / 323 tests passed**; `npm run build` (`tsc --noEmit && vite build`) passed (1.36 s). No frontend source changed after the browser QA/preflight evidence below.
+- **Engine (WSL Ubuntu `video_grounding/.venv`, torch 2.8.0+cu128):** `pytest -q video_grounding/tests` **97 passed in 44.41 s**. Evidence `docs/evidence/engine-wsl-pytest-20261218.txt`.
+- **`scripts/smoke_e2e.py`:** **26/26 passed** (real ffmpeg, mock detector); final evidence `docs/evidence/smoke-e2e-20261218-225350.json`.
+- **Browser QA (installed Chromium 160.0.8195.19 auto-detected):** `integration.cjs --beta` RC 0; `--review-integrity` RC 0; `--review-ux` RC 0; `session2-audit.cjs` RC 0 (**15/15**). Evidence `docs/evidence/session3-browser-qa.txt`.
+- **Visual preflight:** `frontend/qa/session3_preflight.cjs` **14/14 checks, 25 screenshots**, zero page/console/unexpected HTTP errors, zero horizontal overflow, zero broken images across login/inactivity, Users/reset/invite, Admin Benchmarks desktop+mobile, Dataset/New Search, running+canceled search, Review desktop 1280×720, stale 412, Bruno independent, mobile 390×844, Export. Evidence `docs/evidence/session3-preflight-visual-qa.json`; ignored `eval_results/preflight_visual_qa/`.
+- **Alembic / local DB:** single head `a3d5c7e9b1f2`; `alembic check` clean; real DB backed up and upgraded with preserved counts and integrity `ok` (Section 3; `docs/evidence/local-db-upgrade-20261218.txt`).
+
+### 10.2 Subtitled demo video (reusable scripts committed; binaries ignored)
+
+- **Outputs** in gitignored `eval_results/demo_video/`:
+  - `vlm_annotate_full_demo_subtitled.mp4` — 1280×720, H.264 High, yuv420p, 30 fps, **258.80 s (4:18.8)**, **18.69 MB**;
+  - `vlm_annotate_full_demo_clean.mp4` — same geometry/duration, no burned captions, **17.45 MB**;
+  - `vlm_annotate_full_demo_whatsapp.mp4` — same geometry/duration, burned captions, **6.86 MB (≤15 MB)**;
+  - `vlm_annotate_full_demo.srt` — **60 cues**, max **2 lines/cue**, max **18.9 chars/s**; millisecond sync to recorded timeline events; bottom translucent caption band for legibility.
+- **Content:** 7 scenes from the storyboard; **99.3 s = 38.4%** dedicated AI/algorithm/adapter/Auto-Refine/real-timings/Benchmarks evidence; explicit mock disclaimer; real cached Session-2 Gemini rewrite labeled as cached; real GPU/live-API measurements and export ZIP facts from Session-2 evidence; honest not-executed boundary. 10 separate Playwright contexts/frames sets; mobile captured at 390×844 and framed inside 1280×720.
+- **QA:** 16 scene frames + 3 format checks in ignored `eval_results/demo_video/qa_frames/`, inspected (subtitles readable, context banners, click rings, loaded video frame, sensible 72-frame/2.40 s annotation bounds, rejected Bruno state saved, clean variant has no captions, WhatsApp frame readable). Independent WSL `ffprobe` and SHA-256 in `docs/evidence/session3-demo-video-ffprobe.txt`; manifest in `docs/evidence/session3-demo-video-manifest.json`.
+- **Scripts:** `frontend/qa/record_demo_video.cjs`, `frontend/qa/render_demo_cards.cjs`, `scripts/build_demo_video.py`; script/storyboard `docs/FINAL_DEMO_VIDEO_SCRIPT.md`. One-line regeneration: `node frontend/qa/record_demo_video.cjs && .venv\Scripts\python.exe scripts\build_demo_video.py`.
+- **Defect caught and fixed during video audit:** initial recording collapsed Set Start and Set End onto one frame (1-frame annotation) → recording now seeks to 4.67 s / 7.10 s and yields frames 142–213 (2.40 s); initial subtitle style rendered oversized bold text → replaced by compact caption band at FontSize 14, max 2 lines; initial timing card repeated 334.9 s for cancel/retry → corrected to measured **10.8 s**. Final build verified.
+
+### 10.3 Security, secret & hygiene scan
+
+- Scanned the current tree, `git diff`/history `main..HEAD`, all commits and blobs: **0** Google API keys (`AIza…`), **0** GitHub tokens (`gho_…`), **0** `GEMINI_API_KEY=` assignments, **0** private keys, **0** OpenAI-style keys; **0** tracked large files >1.5 MB in history; **0** tracked `.mp4/.webm/.srt/.db/.sqlite/.zip/.png/.jpg/.safetensors/.pt/.pth/.bin/.gguf/.ckpt`; only `.env.example` among `.env*`; `.env` ignored/not committed; weights, datasets, benchmark outputs, `data/`, `eval_results/`, `frontend/dist/`, `qa_frames/`, video binaries all ignored (`.gitignore` updated with `*.mp4`, `*.webm`, `*.srt`, `qa_frames/`).
+- Personal path strings remain only in operator documentation/evidence logs (never application source or default config); the new benchmark snapshot has no paths/secrets, and `scripts/build_demo_video.py` contains no personal path. No mock or secret credential was printed or committed.
+- Cleanup: `.audit-tmp/`, recording scratch dirs under `tmp/`, `/tmp/videojev-*`, and `%TEMP%/vlm-preflight-qa*` removed; only ignored evidence under `eval_results/` (demo bundle, demo video, preflight screenshots) remains locally. Working tree clean after the final docs/evidence commit.
+
 
 ## 9. Evidence index (ignored local artifacts)
 
@@ -249,6 +279,9 @@ Before Dec 25 sign-off: run Alembic on the real DB (Section 3); confirm the 20/3
 | Migration evidence copy | `docs/evidence/db-migration-upgrade-20261218.txt` |
 | Browser QA evidence | `docs/evidence/session2-browser-qa-20261218.txt`, `docs/evidence/smoke-e2e-20261218-200833.json` |
 | Matched subset GT/manifest | `eval_results/matched_subset/` |
+| Session-3 visual preflight | `docs/evidence/session3-preflight-visual-qa.json`, `eval_results/preflight_visual_qa/` |
+| Session-3 demo video | `eval_results/demo_video/` (3 MP4 + SRT + `qa_frames/`), `docs/evidence/session3-demo-video-*.txt/json` |
+| Session-3 final gates / DB | `docs/evidence/session3-final-zero-regression.txt`, `docs/evidence/local-db-upgrade-20261218.txt`, `docs/evidence/engine-wsl-pytest-20261218.txt` |
 
 
 Reference: [Final MVP Scope and Future Work](FINAL_MVP_SCOPE_AND_FUTURE_WORK.md).

@@ -1,6 +1,6 @@
 ﻿# Final MVP Scope and Future Work
 
-**Status:** final scope for the January 2026 review · **Owner:** Antonio / DSD team · **For:** Judith (update Requirements & Design documents and send the final scope email to Gordan), Gordan and the client evaluators.  
+**Status:** final scope for the January 2026 review · **Owner:** Antonio / DSD team · **For:** Judith (update Requirements & Design documents and send the final scope email to Gordan), Gordan and the client evaluators.
 **Release:** `main` after merge of `feat/post-beta-rc1` (Session 3).
 
 ## 1. Delivered Final MVP

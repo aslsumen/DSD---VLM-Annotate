@@ -1,6 +1,6 @@
 ﻿# Plug-and-Play Adapter Evaluation Contract
 
-**Audience:** customer/ML engineers adding a future model; DSD team maintaining benchmarks.  
+**Audience:** customer/ML engineers adding a future model; DSD team maintaining benchmarks.
 **Status:** stable MVP contract; current `--model` choices are `videojev` (local GPU) and `gemini` (live API). Adding a new model is an integration task (adapter + runner branch), never a spreadsheet exercise.
 
 ## 1. Adapter interface
