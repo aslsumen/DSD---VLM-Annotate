@@ -74,12 +74,23 @@ flowchart LR
 ```
 
 - One API process + one worker process; queue in the database (`UPDATE … WHERE status='queued'`), no Redis.
+- **Two lanes in the one worker process** (`python -m app.worker --loop`). Dataset exports never touch the
+  model (CPU and disk only, seconds long), so they run on their own thread (`CPU_LANE_KINDS`) and never wait behind a
+  proposal job that can occupy the GPU for an hour. Every other job kind (`GPU_LANE_KINDS`, i.e. all kinds not
+  listed as CPU, so a new kind defaults to the GPU lane) runs on the main thread, one job at a time, so the
+  model is never loaded twice. A lane claims only its own kinds (`claim_next_job(kinds=…)`, still one
+  atomic conditional `UPDATE`, so no job can be claimed twice) and each lane has its own claim, heartbeat
+  thread and fencing token. Reaping, search-state reconciliation and the storage sweep run on whichever
+  lane gets a non-blocking lock first and are skipped by the other lane for that tick; they are safe next to a
+  running job (conditional updates, ownership- and age-gated sweep). On SIGINT/SIGTERM both lanes finish their
+  current job and exit; if the GPU lane dies, the CPU lane is stopped too. `--once` and `--drain` ignore lanes
+  and take any kind.
 - **Heartbeat lease** (ADR-0001 amendment). A worker owns a job while `status='running' AND attempts=<value it
   claimed with>` (`attempts` is the fencing token). Every commit of a job (progress, finish, failure) first runs
   a conditional `UPDATE … SET updated_at` on that predicate; zero rows means the job was canceled or reclaimed,
   so the worker rolls back, drops its result and moves on. A daemon thread in the worker also touches
   `updated_at` every `VLM_WORKER_HEARTBEAT_SECONDS`, because the VLM engine can be silent for minutes (model
-  load, offloaded windows). Before each claim the worker **reaps** running jobs whose `updated_at` is older
+  load, offloaded windows). Before each claim (on the lane that holds the upkeep lock) the worker **reaps** running jobs whose `updated_at` is older
   than 3 beats: requeued with `error_code=WORKER_LOST`, or failed (export included) when attempts are
   exhausted, so a job that kills the worker every time cannot loop forever. The `videojev` adapter then
   resumes from its per-job engine dir.

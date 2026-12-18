@@ -7,6 +7,13 @@ Run with::
 
 The worker is a separate OS process from the API, which is what keeps the HTTP
 request that starts a job fast: the API only inserts a row and returns 202.
+
+``--loop`` runs two lanes in the one process.  Dataset exports (CPU and disk only,
+seconds long) get their own thread, so an export never waits behind a GPU proposal
+job that can run for an hour; every other kind runs on the main thread, still one
+job at a time, which is what keeps a single job on the GPU.  Each lane is a full
+:class:`JobWorker`: it claims atomically, heart-beats and fences its own job, and
+stops on the shared stop event once its current job has finished.
 """
 
 from __future__ import annotations
@@ -40,6 +47,19 @@ from .services.storage_gc import purge_storage
 
 logger = logging.getLogger("vlm_annotate.worker")
 
+# Kinds that never touch the model get their own lane in --loop; everything else
+# (the GPU lane) runs one job at a time.  A new JobKind lands in the GPU lane
+# unless it is listed here, which is the safe default for GPU memory.
+CPU_LANE_KINDS: frozenset[JobKind] = frozenset({JobKind.dataset_export})
+GPU_LANE_KINDS: frozenset[JobKind] = frozenset(JobKind) - CPU_LANE_KINDS
+
+# Reaping, reconciling and the storage sweep are shared upkeep.  Each lane would
+# otherwise repeat them on every poll, so only one lane runs them at a time; the
+# other skips the tick instead of queueing behind it.  They stay safe next to a
+# running job (reaper and repaint are conditional UPDATEs, the sweep is
+# ownership- and age-gated), exactly as with a second worker process.
+_upkeep_lock = threading.Lock()
+
 
 class JobWorker:
     def __init__(
@@ -49,33 +69,22 @@ class JobWorker:
         storage: LocalStorage | None = None,
         probe: FFmpegMediaProbe | None = None,
         extractor: FFmpegClipExtractor | None = None,
+        kinds: frozenset[JobKind] | None = None,
     ) -> None:
         self.settings = settings
+        self.kinds = kinds  # None = any kind (--once / --drain)
         self.storage = storage or LocalStorage(settings.storage_root)
         self.probe = probe or FFmpegMediaProbe(settings.ffmpeg_binary)
         self.extractor = extractor or FFmpegClipExtractor(settings.ffmpeg_binary)
 
     def run_once(self) -> bool:
         with SessionLocal() as session:
-            # Stale = 3 missed beats; a requeued job is then claimed like any other.
-            reap_stale_jobs(session, 3 * self.settings.worker_heartbeat_seconds)
-            # Repair any SearchVideo/Search row an older write path (or a hard
-            # kill) left out of step with its job before picking up new work.
-            reconcile_search_state(session)
-            # Drain storage cleanup a killed process left queued, and collect the
-            # two directory kinds a late writer can repopulate after its row died.
-            # Never fatal: a locked file must not stop job processing.
-            try:
-                purge_storage(
-                    session,
-                    self.storage,
-                    grace_seconds=self.settings.storage_gc_grace_seconds,
-                    batch_size=self.settings.storage_gc_batch_size,
-                )
-            except Exception:
-                logger.warning("storage sweep failed", exc_info=True)
-                session.rollback()
-            job = claim_next_job(session)
+            if _upkeep_lock.acquire(blocking=False):
+                try:
+                    self._upkeep(session)
+                finally:
+                    _upkeep_lock.release()
+            job = claim_next_job(session, kinds=self.kinds)
             if job is None:
                 return False
             stop_beat = threading.Event()
@@ -92,6 +101,26 @@ class JobWorker:
                 stop_beat.set()
                 beat.join()
             return True
+
+    def _upkeep(self, session: Session) -> None:
+        # Stale = 3 missed beats; a requeued job is then claimed like any other.
+        reap_stale_jobs(session, 3 * self.settings.worker_heartbeat_seconds)
+        # Repair any SearchVideo/Search row an older write path (or a hard
+        # kill) left out of step with its job before picking up new work.
+        reconcile_search_state(session)
+        # Drain storage cleanup a killed process left queued, and collect the
+        # two directory kinds a late writer can repopulate after its row died.
+        # Never fatal: a locked file must not stop job processing.
+        try:
+            purge_storage(
+                session,
+                self.storage,
+                grace_seconds=self.settings.storage_gc_grace_seconds,
+                batch_size=self.settings.storage_gc_batch_size,
+            )
+        except Exception:
+            logger.warning("storage sweep failed", exc_info=True)
+            session.rollback()
 
     def _run_claimed(self, session: Session, job: ProcessingJob) -> None:
         job_id, kind = job.id, job.kind
@@ -130,7 +159,10 @@ class JobWorker:
                 logger.warning("heartbeat for job %s failed", job_id, exc_info=True)
 
     def run_forever(self, stop: threading.Event) -> None:
-        logger.info("worker started (poll=%ss)", self.settings.worker_poll_interval_seconds)
+        lane = "any" if self.kinds is None else ",".join(sorted(k.value for k in self.kinds))
+        logger.info(
+            "worker lane %s started (poll=%ss)", lane, self.settings.worker_poll_interval_seconds
+        )
         while not stop.is_set():
             try:
                 worked = self.run_once()
@@ -139,7 +171,27 @@ class JobWorker:
                 worked = False
             if not worked:
                 stop.wait(self.settings.worker_poll_interval_seconds)
-        logger.info("worker stopped")
+        logger.info("worker lane %s stopped", lane)
+
+
+def run_lanes(settings: Settings, stop: threading.Event) -> None:
+    """Run the CPU lane on a thread and the GPU lane on the caller's thread until ``stop``.
+
+    If the GPU lane dies for any reason, ``stop`` is set so the CPU lane winds down
+    too: a half-alive worker would keep claiming exports with nothing to supervise
+    it.  The CPU lane is joined before returning, so no job is abandoned mid-run.
+    """
+    cpu_lane = threading.Thread(
+        target=JobWorker(settings, kinds=CPU_LANE_KINDS).run_forever,
+        args=(stop,),
+        name="worker-cpu-lane",
+    )
+    cpu_lane.start()
+    try:
+        JobWorker(settings, kinds=GPU_LANE_KINDS).run_forever(stop)
+    finally:
+        stop.set()
+        cpu_lane.join()
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -159,12 +211,12 @@ def main(argv: list[str] | None = None) -> int:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     settings = get_settings()
-    worker = JobWorker(settings)
 
     if args.once:
-        worker.run_once()
+        JobWorker(settings).run_once()
         return 0
     if args.drain:
+        worker = JobWorker(settings)
         while worker.run_once():
             pass
         return 0
@@ -177,7 +229,7 @@ def main(argv: list[str] | None = None) -> int:
 
     signal.signal(signal.SIGINT, _handle_signal)
     signal.signal(signal.SIGTERM, _handle_signal)
-    worker.run_forever(stop)
+    run_lanes(settings, stop)
     return 0
 
 
