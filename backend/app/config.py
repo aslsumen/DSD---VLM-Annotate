@@ -104,11 +104,14 @@ class Settings(BaseSettings):
         default=None,
         validation_alias=AliasChoices("GEMINI_API_KEY", "VLM_GEMINI_API_KEY"),
     )
+    # Selected by the 2026-12-18 live audit (eval_results/gemini_model_audit.json):
+    # 3.5-flash-lite won detection quality while staying reliable; 3.1-flash-lite is
+    # the audited fallback. Override with VLM_GEMINI_MODEL after rerunning the audit.
     gemini_model: str = "gemini-3.5-flash-lite"
     # Comma-separated fallback models used only when the primary is temporarily
     # unavailable (high demand / quota / 404).  The default action must not fail
     # just because Google's newest lite model is having a demand spike.
-    gemini_fallback_models: str = "gemini-3.1-flash-lite,gemini-flash-lite-latest"
+    gemini_fallback_models: str = "gemini-3.1-flash-lite"
     gemini_refine_timeout_seconds: float = 120.0
     # Frame-sampling strategy for the Gemini grounding adapter (free-tier friendly).
     gemini_timeout_seconds: float = 120.0
