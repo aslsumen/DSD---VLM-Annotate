@@ -1,0 +1,1452 @@
+{
+  "schema": "vlm-demo-video-manifest-v1",
+  "built_at": "2026-12-18T21:50:16+00:00",
+  "target": {
+    "width": 1280,
+    "height": 720,
+    "fps": 30,
+    "codec": "h264",
+    "pix_fmt": "yuv420p"
+  },
+  "total_duration_s": 258.8,
+  "total_duration_ms": 258800,
+  "segments": [
+    {
+      "index": 0,
+      "id": "card_00_title",
+      "kind": "card",
+      "scene": 1,
+      "label": "Title card",
+      "banner": null,
+      "start_ms": 0,
+      "duration_ms": 9500,
+      "end_ms": 9500,
+      "file": "build/seg_00_card_00_title.mp4",
+      "events": [],
+      "frames": 1,
+      "mobile_framed": false
+    },
+    {
+      "index": 1,
+      "id": "card_01_access",
+      "kind": "card",
+      "scene": 1,
+      "label": "Access control & roles",
+      "banner": null,
+      "start_ms": 9500,
+      "duration_ms": 9500,
+      "end_ms": 19000,
+      "file": "build/seg_01_card_01_access.mp4",
+      "events": [],
+      "frames": 1,
+      "mobile_framed": false
+    },
+    {
+      "index": 2,
+      "id": "s1_access",
+      "kind": "seg",
+      "scene": 1,
+      "label": "[ADMIN — Sign in · 3 roles · single-use links]",
+      "banner": "[ADMIN — Sign in · 3 roles · single-use links]",
+      "start_ms": 19000,
+      "duration_ms": 19970,
+      "end_ms": 38970,
+      "file": "build/seg_02_s1_access.mp4",
+      "events": [
+        {
+          "name": "login_filled",
+          "t_ms": 3098
+        },
+        {
+          "name": "signed_in",
+          "t_ms": 4171
+        },
+        {
+          "name": "users_open",
+          "t_ms": 9073
+        },
+        {
+          "name": "reset_modal",
+          "t_ms": 9140
+        },
+        {
+          "name": "invite_dialog",
+          "t_ms": 12980
+        },
+        {
+          "name": "dataset_members",
+          "t_ms": 16293
+        }
+      ],
+      "frames": 104,
+      "mobile_framed": false
+    },
+    {
+      "index": 3,
+      "id": "card_02_pipeline",
+      "kind": "card",
+      "scene": 2,
+      "label": "VLM algorithm pipeline",
+      "banner": null,
+      "start_ms": 38970,
+      "duration_ms": 26000,
+      "end_ms": 64970,
+      "file": "build/seg_03_card_02_pipeline.mp4",
+      "events": [],
+      "frames": 1,
+      "mobile_framed": false
+    },
+    {
+      "index": 4,
+      "id": "card_02_adapters",
+      "kind": "card",
+      "scene": 2,
+      "label": "Adapter interface",
+      "banner": null,
+      "start_ms": 64970,
+      "duration_ms": 15000,
+      "end_ms": 79970,
+      "file": "build/seg_04_card_02_adapters.mp4",
+      "events": [],
+      "frames": 1,
+      "mobile_framed": false
+    },
+    {
+      "index": 5,
+      "id": "s2_new_search",
+      "kind": "seg",
+      "scene": 2,
+      "label": "[ADMIN — Dataset → New Search · explicit mock adapter]",
+      "banner": "[ADMIN — Dataset → New Search · explicit mock adapter]",
+      "start_ms": 79970,
+      "duration_ms": 13170,
+      "end_ms": 93140,
+      "file": "build/seg_05_s2_new_search.mp4",
+      "events": [
+        {
+          "name": "uploaded",
+          "t_ms": 2209
+        },
+        {
+          "name": "new_search",
+          "t_ms": 4393
+        },
+        {
+          "name": "prompt_typed",
+          "t_ms": 6245
+        },
+        {
+          "name": "improve_clicked",
+          "t_ms": 7007
+        },
+        {
+          "name": "refine_preview",
+          "t_ms": 7090
+        },
+        {
+          "name": "refine_applied",
+          "t_ms": 9925
+        }
+      ],
+      "frames": 53,
+      "mobile_framed": false
+    },
+    {
+      "index": 6,
+      "id": "s3_progress",
+      "kind": "seg",
+      "scene": 3,
+      "label": "[ADMIN — Async batch · progressive progress · Cancel → Restart]",
+      "banner": "[ADMIN — Async batch · progressive progress · Cancel → Restart]",
+      "start_ms": 93140,
+      "duration_ms": 13830,
+      "end_ms": 106970,
+      "file": "build/seg_06_s3_progress.mp4",
+      "events": [
+        {
+          "name": "progress_visible",
+          "t_ms": 2606
+        },
+        {
+          "name": "batch_queued",
+          "t_ms": 6022
+        },
+        {
+          "name": "canceled",
+          "t_ms": 6191
+        },
+        {
+          "name": "retried",
+          "t_ms": 10634
+        }
+      ],
+      "frames": 72,
+      "mobile_framed": false
+    },
+    {
+      "index": 7,
+      "id": "card_03_async",
+      "kind": "card",
+      "scene": 3,
+      "label": "Async job contract",
+      "banner": null,
+      "start_ms": 106970,
+      "duration_ms": 13000,
+      "end_ms": 119970,
+      "file": "build/seg_07_card_03_async.mp4",
+      "events": [],
+      "frames": 1,
+      "mobile_framed": false
+    },
+    {
+      "index": 8,
+      "id": "card_03_timings",
+      "kind": "card",
+      "scene": 3,
+      "label": "Real measured timings",
+      "banner": null,
+      "start_ms": 119970,
+      "duration_ms": 17000,
+      "end_ms": 136970,
+      "file": "build/seg_08_card_03_timings.mp4",
+      "events": [],
+      "frames": 1,
+      "mobile_framed": false
+    },
+    {
+      "index": 9,
+      "id": "s4_benchmarks",
+      "kind": "seg",
+      "scene": 4,
+      "label": "[ADMIN — Admin → Benchmarks · verified real evidence, read-only]",
+      "banner": "[ADMIN — Admin → Benchmarks · verified real evidence, read-only]",
+      "start_ms": 136970,
+      "duration_ms": 28130,
+      "end_ms": 165100,
+      "file": "build/seg_09_s4_benchmarks.mp4",
+      "events": [
+        {
+          "name": "overview",
+          "t_ms": 2811
+        },
+        {
+          "name": "kpi_table",
+          "t_ms": 4671
+        },
+        {
+          "name": "charts",
+          "t_ms": 7027
+        },
+        {
+          "name": "tuning",
+          "t_ms": 9355
+        },
+        {
+          "name": "model_audit",
+          "t_ms": 12589
+        },
+        {
+          "name": "historical",
+          "t_ms": 14909
+        },
+        {
+          "name": "ab_examples",
+          "t_ms": 17748
+        },
+        {
+          "name": "long_stress",
+          "t_ms": 20587
+        },
+        {
+          "name": "contract",
+          "t_ms": 24222
+        },
+        {
+          "name": "contract_schema",
+          "t_ms": 27375
+        }
+      ],
+      "frames": 132,
+      "mobile_framed": false
+    },
+    {
+      "index": 10,
+      "id": "s5a_review",
+      "kind": "seg",
+      "scene": 5,
+      "label": "[ANNA — Tab A · Desktop 1280×720]",
+      "banner": "[ANNA — Tab A · Desktop 1280×720]",
+      "start_ms": 165100,
+      "duration_ms": 15070,
+      "end_ms": 180170,
+      "file": "build/seg_10_s5a_review.mp4",
+      "events": [
+        {
+          "name": "candidate_open",
+          "t_ms": 2029
+        },
+        {
+          "name": "played_interval",
+          "t_ms": 4672
+        },
+        {
+          "name": "played_context",
+          "t_ms": 6411
+        },
+        {
+          "name": "frame_step_set_start",
+          "t_ms": 9017
+        },
+        {
+          "name": "set_end",
+          "t_ms": 10371
+        },
+        {
+          "name": "saved",
+          "t_ms": 12848
+        }
+      ],
+      "frames": 76,
+      "mobile_framed": false
+    },
+    {
+      "index": 11,
+      "id": "s5b_stale",
+      "kind": "seg",
+      "scene": 5,
+      "label": "[ANNA — Tab B (Stale draft)]",
+      "banner": "[ANNA — Tab B (Stale draft)]",
+      "start_ms": 180170,
+      "duration_ms": 6630,
+      "end_ms": 186800,
+      "file": "build/seg_11_s5b_stale.mp4",
+      "events": [
+        {
+          "name": "draft_typed",
+          "t_ms": 1750
+        },
+        {
+          "name": "tab_a_saved",
+          "t_ms": 1778
+        },
+        {
+          "name": "stale_412",
+          "t_ms": 2794
+        }
+      ],
+      "frames": 16,
+      "mobile_framed": false
+    },
+    {
+      "index": 12,
+      "id": "s5c_bruno",
+      "kind": "seg",
+      "scene": 5,
+      "label": "[BRUNO — Separate annotator context]",
+      "banner": "[BRUNO — Separate annotator context]",
+      "start_ms": 186800,
+      "duration_ms": 8830,
+      "end_ms": 195630,
+      "file": "build/seg_12_s5c_bruno.mp4",
+      "events": [
+        {
+          "name": "unreviewed",
+          "t_ms": 1509
+        },
+        {
+          "name": "saved_independent",
+          "t_ms": 5925
+        }
+      ],
+      "frames": 45,
+      "mobile_framed": false
+    },
+    {
+      "index": 13,
+      "id": "s5d_mobile",
+      "kind": "seg",
+      "scene": 5,
+      "label": "[MOBILE — 390×844]",
+      "banner": "[MOBILE — 390×844]",
+      "start_ms": 195630,
+      "duration_ms": 7470,
+      "end_ms": 203100,
+      "file": "build/seg_13_s5d_mobile.mp4",
+      "events": [
+        {
+          "name": "mobile_open",
+          "t_ms": 1333
+        },
+        {
+          "name": "mobile_play",
+          "t_ms": 4565
+        },
+        {
+          "name": "mobile_step",
+          "t_ms": 6010
+        }
+      ],
+      "frames": 39,
+      "mobile_framed": true
+    },
+    {
+      "index": 14,
+      "id": "s5e_inactivity",
+      "kind": "seg",
+      "scene": 5,
+      "label": "[INACTIVITY — 2-hour sliding timeout · real 401 notice]",
+      "banner": "[INACTIVITY — 2-hour sliding timeout · real 401 notice]",
+      "start_ms": 203100,
+      "duration_ms": 8870,
+      "end_ms": 211970,
+      "file": "build/seg_14_s5e_inactivity.mp4",
+      "events": [
+        {
+          "name": "signed_in_idle",
+          "t_ms": 2221
+        },
+        {
+          "name": "notice_visible",
+          "t_ms": 5230
+        }
+      ],
+      "frames": 45,
+      "mobile_framed": false
+    },
+    {
+      "index": 15,
+      "id": "s6_export",
+      "kind": "seg",
+      "scene": 6,
+      "label": "[ADMIN — Export · OpenLABEL / ActivityNet / THUMOS · verifier placeholder]",
+      "banner": "[ADMIN — Export · OpenLABEL / ActivityNet / THUMOS · verifier placeholder]",
+      "start_ms": 211970,
+      "duration_ms": 15830,
+      "end_ms": 227800,
+      "file": "build/seg_15_s6_export.mp4",
+      "events": [
+        {
+          "name": "export_view",
+          "t_ms": 2407
+        },
+        {
+          "name": "format_thumos",
+          "t_ms": 4692
+        },
+        {
+          "name": "export_requested",
+          "t_ms": 4740
+        },
+        {
+          "name": "export_ready",
+          "t_ms": 10870
+        },
+        {
+          "name": "verifier_note",
+          "t_ms": 13529
+        }
+      ],
+      "frames": 82,
+      "mobile_framed": false
+    },
+    {
+      "index": 16,
+      "id": "card_06_zip",
+      "kind": "card",
+      "scene": 6,
+      "label": "Real export verification",
+      "banner": null,
+      "start_ms": 227800,
+      "duration_ms": 15000,
+      "end_ms": 242800,
+      "file": "build/seg_16_card_06_zip.mp4",
+      "events": [],
+      "frames": 1,
+      "mobile_framed": false
+    },
+    {
+      "index": 17,
+      "id": "card_07_closing",
+      "kind": "card",
+      "scene": 7,
+      "label": "Closing summary",
+      "banner": null,
+      "start_ms": 242800,
+      "duration_ms": 16000,
+      "end_ms": 258800,
+      "file": "build/seg_17_card_07_closing.mp4",
+      "events": [],
+      "frames": 1,
+      "mobile_framed": false
+    }
+  ],
+  "scenes": {
+    "1": {
+      "title": "Intro card & access control",
+      "start_ms": 0,
+      "end_ms": 38970,
+      "duration_s": 38.97,
+      "segments": [
+        "card_00_title",
+        "card_01_access",
+        "s1_access"
+      ]
+    },
+    "2": {
+      "title": "AI pipeline, adapters & Auto-Refine Prompt",
+      "start_ms": 38970,
+      "end_ms": 93140,
+      "duration_s": 54.17,
+      "segments": [
+        "card_02_pipeline",
+        "card_02_adapters",
+        "s2_new_search"
+      ]
+    },
+    "3": {
+      "title": "Async queue, progress, cancel/restart & real timings",
+      "start_ms": 93140,
+      "end_ms": 136970,
+      "duration_s": 43.83,
+      "segments": [
+        "s3_progress",
+        "card_03_async",
+        "card_03_timings"
+      ]
+    },
+    "4": {
+      "title": "Admin Benchmarks & real-model evidence",
+      "start_ms": 136970,
+      "end_ms": 165100,
+      "duration_s": 28.13,
+      "segments": [
+        "s4_benchmarks"
+      ]
+    },
+    "5": {
+      "title": "Precision review, multi-tab/multi-user protection & mobile",
+      "start_ms": 165100,
+      "end_ms": 211970,
+      "duration_s": 46.87,
+      "segments": [
+        "s5a_review",
+        "s5b_stale",
+        "s5c_bruno",
+        "s5d_mobile",
+        "s5e_inactivity"
+      ]
+    },
+    "6": {
+      "title": "Exports, ML formats, Verifier placeholder & privacy",
+      "start_ms": 211970,
+      "end_ms": 242800,
+      "duration_s": 30.83,
+      "segments": [
+        "s6_export",
+        "card_06_zip"
+      ]
+    },
+    "7": {
+      "title": "Closing summary",
+      "start_ms": 242800,
+      "end_ms": 258800,
+      "duration_s": 16.0,
+      "segments": [
+        "card_07_closing"
+      ]
+    }
+  },
+  "ai_algorithm_focus": {
+    "seconds": 99.3,
+    "percent_of_runtime": 38.4,
+    "included_segments": [
+      "card_02_adapters",
+      "card_02_pipeline",
+      "card_03_timings",
+      "s2_new_search",
+      "s4_benchmarks"
+    ],
+    "note": "Dedicated AI pipeline, adapter, Auto-Refine, real-model timing/benchmark and export-evidence segments; excludes title/access/review/export-UI interaction."
+  },
+  "videos": {
+    "clean": {
+      "path": "eval_results/demo_video/vlm_annotate_full_demo_clean.mp4",
+      "codec": "h264",
+      "width": 1280,
+      "height": 720,
+      "pix_fmt": "yuv420p",
+      "fps": 30.0,
+      "duration_s": 258.8,
+      "bytes": 18293539,
+      "mb": 17.45,
+      "video_bitrate_kbps": 565.0
+    },
+    "subtitled": {
+      "path": "eval_results/demo_video/vlm_annotate_full_demo_subtitled.mp4",
+      "codec": "h264",
+      "width": 1280,
+      "height": 720,
+      "pix_fmt": "yuv420p",
+      "fps": 30.0,
+      "duration_s": 258.8,
+      "bytes": 19600621,
+      "mb": 18.69,
+      "video_bitrate_kbps": 605.0
+    },
+    "whatsapp": {
+      "path": "eval_results/demo_video/vlm_annotate_full_demo_whatsapp.mp4",
+      "codec": "h264",
+      "width": 1280,
+      "height": 720,
+      "pix_fmt": "yuv420p",
+      "fps": 30.0,
+      "duration_s": 258.8,
+      "bytes": 7198205,
+      "mb": 6.86,
+      "video_bitrate_kbps": 222.0
+    }
+  },
+  "subtitles": {
+    "srt": "eval_results/demo_video/vlm_annotate_full_demo.srt",
+    "cue_count": 60,
+    "max_chars_per_s": 18.9,
+    "max_lines": 2,
+    "style": "FontName=Arial,FontSize=14,PrimaryColour=&H00FFFFFF,OutlineColour=&H00101417,BackColour=&H99000000,BorderStyle=1,Outline=1,Shadow=0,Bold=0,MarginL=34,MarginR=34,MarginV=8,Alignment=2",
+    "cues": [
+      {
+        "index": 1,
+        "seg": "card_00_title",
+        "start_ms": 285,
+        "end_ms": 4560,
+        "text": "VLM Annotate — end-to-end walkthrough.",
+        "lines": [
+          "VLM Annotate — end-to-end walkthrough."
+        ],
+        "chars_per_s": 8.9
+      },
+      {
+        "index": 2,
+        "seg": "card_00_title",
+        "start_ms": 4750,
+        "end_ms": 9215,
+        "text": "Real VLM proposals, human review and privacy-safe exports.",
+        "lines": [
+          "Real VLM proposals, human review and privacy-safe exports."
+        ],
+        "chars_per_s": 13.0
+      },
+      {
+        "index": 3,
+        "seg": "card_01_access",
+        "start_ms": 9785,
+        "end_ms": 14060,
+        "text": "Three global roles; dataset membership scopes what each annotator opens.",
+        "lines": [
+          "Three global roles; dataset membership scopes what each",
+          "annotator opens."
+        ],
+        "chars_per_s": 16.8
+      },
+      {
+        "index": 4,
+        "seg": "card_01_access",
+        "start_ms": 14250,
+        "end_ms": 18715,
+        "text": "Single-use invites and reset links; a 2-hour inactivity timeout signs users out.",
+        "lines": [
+          "Single-use invites and reset links; a 2-hour inactivity",
+          "timeout signs users out."
+        ],
+        "chars_per_s": 17.9
+      },
+      {
+        "index": 5,
+        "seg": "s1_access",
+        "start_ms": 19000,
+        "end_ms": 22098,
+        "text": "Admin signs in with enforced accounts.",
+        "lines": [
+          "Admin signs in with enforced accounts."
+        ],
+        "chars_per_s": 12.3
+      },
+      {
+        "index": 6,
+        "seg": "s1_access",
+        "start_ms": 22138,
+        "end_ms": 28140,
+        "text": "Three global roles: Administrator, Dataset Administrator, Annotator.",
+        "lines": [
+          "Three global roles: Administrator, Dataset Administrator,",
+          "Annotator."
+        ],
+        "chars_per_s": 11.3
+      },
+      {
+        "index": 7,
+        "seg": "s1_access",
+        "start_ms": 28180,
+        "end_ms": 31980,
+        "text": "Reset link: single-use, expires in 30 min, shown once.",
+        "lines": [
+          "Reset link: single-use, expires in 30 min, shown once."
+        ],
+        "chars_per_s": 14.2
+      },
+      {
+        "index": 8,
+        "seg": "s1_access",
+        "start_ms": 32020,
+        "end_ms": 35293,
+        "text": "Invites create Anna and Bruno — independent annotators.",
+        "lines": [
+          "Invites create Anna and Bruno — independent annotators."
+        ],
+        "chars_per_s": 16.8
+      },
+      {
+        "index": 9,
+        "seg": "s1_access",
+        "start_ms": 35333,
+        "end_ms": 38970,
+        "text": "Membership scopes visibility; invite links shared manually.",
+        "lines": [
+          "Membership scopes visibility; invite links shared manually."
+        ],
+        "chars_per_s": 16.2
+      },
+      {
+        "index": 10,
+        "seg": "card_02_pipeline",
+        "start_ms": 39490,
+        "end_ms": 45210,
+        "text": "A prompt becomes temporal candidates: slide 30-second windows every 20 seconds.",
+        "lines": [
+          "A prompt becomes temporal candidates: slide 30-second",
+          "windows every 20 seconds."
+        ],
+        "chars_per_s": 13.8
+      },
+      {
+        "index": 11,
+        "seg": "card_02_pipeline",
+        "start_ms": 45470,
+        "end_ms": 51710,
+        "text": "Sample frames, score each window with a VLM, then fuse overlap onto a 0.5-second grid.",
+        "lines": [
+          "Sample frames, score each window with a VLM, then fuse",
+          "overlap onto a 0.5-second grid."
+        ],
+        "chars_per_s": 13.8
+      },
+      {
+        "index": 12,
+        "seg": "card_02_pipeline",
+        "start_ms": 51970,
+        "end_ms": 58210,
+        "text": "Edge-weighted smoothing plus hysteresis with min_event_score keeps recall-first intervals.",
+        "lines": [
+          "Edge-weighted smoothing plus hysteresis with min_event_score",
+          "keeps recall-first intervals."
+        ],
+        "chars_per_s": 14.4
+      },
+      {
+        "index": 13,
+        "seg": "card_02_pipeline",
+        "start_ms": 58470,
+        "end_ms": 64450,
+        "text": "Boundary refinement turns candidates into frame-accurate clips for human verification.",
+        "lines": [
+          "Boundary refinement turns candidates into frame-accurate",
+          "clips for human verification."
+        ],
+        "chars_per_s": 14.4
+      },
+      {
+        "index": 14,
+        "seg": "card_02_adapters",
+        "start_ms": 65420,
+        "end_ms": 70070,
+        "text": "VideoJev-4B runs locally: probability curves; no video leaves the machine.",
+        "lines": [
+          "VideoJev-4B runs locally: probability curves; no video",
+          "leaves the machine."
+        ],
+        "chars_per_s": 15.9
+      },
+      {
+        "index": 15,
+        "seg": "card_02_adapters",
+        "start_ms": 70220,
+        "end_ms": 75170,
+        "text": "Gemini 3.5-flash-lite uses downscaled frame batches; 3.1-flash-lite is audited fallback.",
+        "lines": [
+          "Gemini 3.5-flash-lite uses downscaled frame batches;",
+          "3.1-flash-lite is audited fallback."
+        ],
+        "chars_per_s": 17.8
+      },
+      {
+        "index": 16,
+        "seg": "card_02_adapters",
+        "start_ms": 75320,
+        "end_ms": 79764,
+        "text": "One VLMAdapter contract: name, version, requires_gpu, is_available(), propose().",
+        "lines": [
+          "One VLMAdapter contract: name, version, requires_gpu,",
+          "is_available(), propose()."
+        ],
+        "chars_per_s": 18.0
+      },
+      {
+        "index": 17,
+        "seg": "s2_new_search",
+        "start_ms": 79970,
+        "end_ms": 84363,
+        "text": "Upload the real 40 s clip — mock detections, clearly labelled.",
+        "lines": [
+          "Upload the real 40 s clip — mock detections, clearly",
+          "labelled."
+        ],
+        "chars_per_s": 14.1
+      },
+      {
+        "index": 18,
+        "seg": "s2_new_search",
+        "start_ms": 84403,
+        "end_ms": 89895,
+        "text": "No Qwen; one click previews a real cached Gemini rewrite.",
+        "lines": [
+          "No Qwen; one click previews a real cached Gemini rewrite."
+        ],
+        "chars_per_s": 10.4
+      },
+      {
+        "index": 19,
+        "seg": "s2_new_search",
+        "start_ms": 89935,
+        "end_ms": 93140,
+        "text": "Apply keeps every ingredient and the mixing action.",
+        "lines": [
+          "Apply keeps every ingredient and the mixing action."
+        ],
+        "chars_per_s": 15.9
+      },
+      {
+        "index": 20,
+        "seg": "s3_progress",
+        "start_ms": 93180,
+        "end_ms": 95746,
+        "text": "Progressive review while the batch still runs.",
+        "lines": [
+          "Progressive review while the batch still runs."
+        ],
+        "chars_per_s": 17.9
+      },
+      {
+        "index": 21,
+        "seg": "s3_progress",
+        "start_ms": 95786,
+        "end_ms": 99291,
+        "text": "Cancel search stops queued work; Canceled shows explicit counts.",
+        "lines": [
+          "Cancel search stops queued work; Canceled shows explicit",
+          "counts."
+        ],
+        "chars_per_s": 18.3
+      },
+      {
+        "index": 22,
+        "seg": "s3_progress",
+        "start_ms": 99331,
+        "end_ms": 103774,
+        "text": "Retry canceled re-queues remaining videos — no stuck jobs.",
+        "lines": [
+          "Retry canceled re-queues remaining videos — no stuck jobs."
+        ],
+        "chars_per_s": 13.1
+      },
+      {
+        "index": 23,
+        "seg": "s3_progress",
+        "start_ms": 103814,
+        "end_ms": 106970,
+        "text": "Reload reconnects; real GPU jobs use the same path.",
+        "lines": [
+          "Reload reconnects; real GPU jobs use the same path."
+        ],
+        "chars_per_s": 16.2
+      },
+      {
+        "index": 24,
+        "seg": "card_03_async",
+        "start_ms": 107230,
+        "end_ms": 110440,
+        "text": "Search returns 202 immediately: one durable job per video.",
+        "lines": [
+          "Search returns 202 immediately: one durable job per video."
+        ],
+        "chars_per_s": 18.1
+      },
+      {
+        "index": 25,
+        "seg": "card_03_async",
+        "start_ms": 110480,
+        "end_ms": 113820,
+        "text": "Lease + heartbeat protect jobs; stages persist on the server.",
+        "lines": [
+          "Lease + heartbeat protect jobs; stages persist on the",
+          "server."
+        ],
+        "chars_per_s": 18.3
+      },
+      {
+        "index": 26,
+        "seg": "card_03_async",
+        "start_ms": 113860,
+        "end_ms": 116860,
+        "text": "Cancel stops queued work; Retry keeps finished videos.",
+        "lines": [
+          "Cancel stops queued work; Retry keeps finished videos."
+        ],
+        "chars_per_s": 18.0
+      },
+      {
+        "index": 27,
+        "seg": "card_03_async",
+        "start_ms": 116980,
+        "end_ms": 119710,
+        "text": "Reload rebuilds progress from the API.",
+        "lines": [
+          "Reload rebuilds progress from the API."
+        ],
+        "chars_per_s": 13.9
+      },
+      {
+        "index": 28,
+        "seg": "card_03_timings",
+        "start_ms": 120310,
+        "end_ms": 124390,
+        "text": "40 s demo: 386 s total, including a 250 s first-process load.",
+        "lines": [
+          "40 s demo: 386 s total, including a 250 s first-process",
+          "load."
+        ],
+        "chars_per_s": 15.0
+      },
+      {
+        "index": 29,
+        "seg": "card_03_timings",
+        "start_ms": 124560,
+        "end_ms": 128810,
+        "text": "Long 10-minute search: 334.9 s, 7,556.76 MB peak, zero OOM.",
+        "lines": [
+          "Long 10-minute search: 334.9 s, 7,556.76 MB peak, zero OOM."
+        ],
+        "chars_per_s": 13.9
+      },
+      {
+        "index": 30,
+        "seg": "card_03_timings",
+        "start_ms": 128980,
+        "end_ms": 132890,
+        "text": "Live Gemini: 5–17 s per clip; no local VRAM, quota-bound.",
+        "lines": [
+          "Live Gemini: 5–17 s per clip; no local VRAM, quota-bound."
+        ],
+        "chars_per_s": 14.6
+      },
+      {
+        "index": 31,
+        "seg": "card_03_timings",
+        "start_ms": 133060,
+        "end_ms": 136630,
+        "text": "53-video rerun and 20/30-minute runs were not executed.",
+        "lines": [
+          "53-video rerun and 20/30-minute runs were not executed."
+        ],
+        "chars_per_s": 15.4
+      },
+      {
+        "index": 32,
+        "seg": "s4_benchmarks",
+        "start_ms": 136970,
+        "end_ms": 141641,
+        "text": "Admin → Benchmarks: read-only, admin-only, served from a committed snapshot.",
+        "lines": [
+          "Admin → Benchmarks: read-only, admin-only, served from a",
+          "committed snapshot."
+        ],
+        "chars_per_s": 16.3
+      },
+      {
+        "index": 33,
+        "seg": "s4_benchmarks",
+        "start_ms": 141681,
+        "end_ms": 146325,
+        "text": "13 real runs: VideoJev baseline/improved/refined and live Gemini raw/refined.",
+        "lines": [
+          "13 real runs: VideoJev baseline/improved/refined and live",
+          "Gemini raw/refined."
+        ],
+        "chars_per_s": 16.6
+      },
+      {
+        "index": 34,
+        "seg": "s4_benchmarks",
+        "start_ms": 146365,
+        "end_ms": 149519,
+        "text": "Baseline matched or beat improved on all three real clips.",
+        "lines": [
+          "Baseline matched or beat improved on all three real clips."
+        ],
+        "chars_per_s": 18.4
+      },
+      {
+        "index": 35,
+        "seg": "s4_benchmarks",
+        "start_ms": 149559,
+        "end_ms": 154718,
+        "text": "34 models audited: 3.5-lite primary, 3.1-lite fallback; 2026-12-04 is historical.",
+        "lines": [
+          "34 models audited: 3.5-lite primary, 3.1-lite fallback;",
+          "2026-12-04 is historical."
+        ],
+        "chars_per_s": 15.7
+      },
+      {
+        "index": 36,
+        "seg": "s4_benchmarks",
+        "start_ms": 154758,
+        "end_ms": 157557,
+        "text": "Raw→refined: demo Gemini +0.690 IoU; clips mixed.",
+        "lines": [
+          "Raw→refined: demo Gemini +0.690 IoU; clips mixed."
+        ],
+        "chars_per_s": 17.5
+      },
+      {
+        "index": 37,
+        "seg": "s4_benchmarks",
+        "start_ms": 157597,
+        "end_ms": 161152,
+        "text": "Long stress: 30 coarse + 7 refine windows, best IoU 0.467, two FPs.",
+        "lines": [
+          "Long stress: 30 coarse + 7 refine windows, best IoU 0.467,",
+          "two FPs."
+        ],
+        "chars_per_s": 18.8
+      },
+      {
+        "index": 38,
+        "seg": "s4_benchmarks",
+        "start_ms": 161192,
+        "end_ms": 165100,
+        "text": "Protocol, benchmark CLI, schema; a new model still needs an adapter.",
+        "lines": [
+          "Protocol, benchmark CLI, schema; a new model still needs an",
+          "adapter."
+        ],
+        "chars_per_s": 17.4
+      },
+      {
+        "index": 39,
+        "seg": "s5a_review",
+        "start_ms": 165140,
+        "end_ms": 169772,
+        "text": "Anna opens her accepted candidate: thumbnails, synced timeline.",
+        "lines": [
+          "Anna opens her accepted candidate: thumbnails, synced",
+          "timeline."
+        ],
+        "chars_per_s": 13.6
+      },
+      {
+        "index": 40,
+        "seg": "s5a_review",
+        "start_ms": 169812,
+        "end_ms": 174117,
+        "text": "Play selected interval is bounded; full context checks surroundings.",
+        "lines": [
+          "Play selected interval is bounded; full context checks",
+          "surroundings."
+        ],
+        "chars_per_s": 15.8
+      },
+      {
+        "index": 41,
+        "seg": "s5a_review",
+        "start_ms": 174157,
+        "end_ms": 177948,
+        "text": "Frame step and Set Start / End snap bounds to real frames.",
+        "lines": [
+          "Frame step and Set Start / End snap bounds to real frames."
+        ],
+        "chars_per_s": 15.3
+      },
+      {
+        "index": 42,
+        "seg": "s5a_review",
+        "start_ms": 177988,
+        "end_ms": 180170,
+        "text": "Note and verdict saved for Anna.",
+        "lines": [
+          "Note and verdict saved for Anna."
+        ],
+        "chars_per_s": 14.7
+      },
+      {
+        "index": 43,
+        "seg": "s5b_stale",
+        "start_ms": 180210,
+        "end_ms": 181920,
+        "text": "Tab B edits a draft note.",
+        "lines": [
+          "Tab B edits a draft note."
+        ],
+        "chars_per_s": 14.6
+      },
+      {
+        "index": 44,
+        "seg": "s5b_stale",
+        "start_ms": 181960,
+        "end_ms": 186800,
+        "text": "Tab A saves first; stale Tab B gets 412 and its draft is preserved.",
+        "lines": [
+          "Tab A saves first; stale Tab B gets 412 and its draft is",
+          "preserved."
+        ],
+        "chars_per_s": 13.8
+      },
+      {
+        "index": 45,
+        "seg": "s5c_bruno",
+        "start_ms": 186840,
+        "end_ms": 192725,
+        "text": "Bruno opens the same candidate as unreviewed — empty note, zero leakage.",
+        "lines": [
+          "Bruno opens the same candidate as unreviewed — empty note,",
+          "zero leakage."
+        ],
+        "chars_per_s": 12.2
+      },
+      {
+        "index": 46,
+        "seg": "s5c_bruno",
+        "start_ms": 192765,
+        "end_ms": 195630,
+        "text": "Independent rejection and note saved.",
+        "lines": [
+          "Independent rejection and note saved."
+        ],
+        "chars_per_s": 12.9
+      },
+      {
+        "index": 47,
+        "seg": "s5d_mobile",
+        "start_ms": 195670,
+        "end_ms": 200195,
+        "text": "Mobile 390×844: same review flow, no overflow, touch targets ≥44 px.",
+        "lines": [
+          "Mobile 390×844: same review flow, no overflow, touch targets",
+          "≥44 px."
+        ],
+        "chars_per_s": 15.0
+      },
+      {
+        "index": 48,
+        "seg": "s5d_mobile",
+        "start_ms": 200235,
+        "end_ms": 203100,
+        "text": "Bounded playback and frame stepping stay usable.",
+        "lines": [
+          "Bounded playback and frame stepping stay usable."
+        ],
+        "chars_per_s": 16.8
+      },
+      {
+        "index": 49,
+        "seg": "s5e_inactivity",
+        "start_ms": 203140,
+        "end_ms": 208330,
+        "text": "Short-timeout sub-run: idle past the test window, next request returns 401.",
+        "lines": [
+          "Short-timeout sub-run: idle past the test window, next",
+          "request returns 401."
+        ],
+        "chars_per_s": 14.5
+      },
+      {
+        "index": 50,
+        "seg": "s5e_inactivity",
+        "start_ms": 208370,
+        "end_ms": 211970,
+        "text": "Readable banner explains the sign-out; sign in again.",
+        "lines": [
+          "Readable banner explains the sign-out; sign in again."
+        ],
+        "chars_per_s": 14.7
+      },
+      {
+        "index": 51,
+        "seg": "s6_export",
+        "start_ms": 212010,
+        "end_ms": 214337,
+        "text": "Export: OpenLABEL plus ActivityNet / THUMOS.",
+        "lines": [
+          "Export: OpenLABEL plus ActivityNet / THUMOS."
+        ],
+        "chars_per_s": 18.9
+      },
+      {
+        "index": 52,
+        "seg": "s6_export",
+        "start_ms": 214377,
+        "end_ms": 222840,
+        "text": "Rejected candidates export as negatives; worker builds the THUMOS ZIP.",
+        "lines": [
+          "Rejected candidates export as negatives; worker builds the",
+          "THUMOS ZIP."
+        ],
+        "chars_per_s": 8.3
+      },
+      {
+        "index": 53,
+        "seg": "s6_export",
+        "start_ms": 222880,
+        "end_ms": 227800,
+        "text": "Read-only Verifier note: latest reviewed_at wins; no verifier workflow ships.",
+        "lines": [
+          "Read-only Verifier note: latest reviewed_at wins; no",
+          "verifier workflow ships."
+        ],
+        "chars_per_s": 15.7
+      },
+      {
+        "index": 54,
+        "seg": "card_06_zip",
+        "start_ms": 228250,
+        "end_ms": 232000,
+        "text": "Real exports: OpenLABEL, ActivityNet and THUMOS ZIPs, 3.39 MB each.",
+        "lines": [
+          "Real exports: OpenLABEL, ActivityNet and THUMOS ZIPs, 3.39",
+          "MB each."
+        ],
+        "chars_per_s": 17.9
+      },
+      {
+        "index": 55,
+        "seg": "card_06_zip",
+        "start_ms": 232150,
+        "end_ms": 235860,
+        "text": "All carry final clips, canonical labels, no duplicate action names.",
+        "lines": [
+          "All carry final clips, canonical labels, no duplicate action",
+          "names."
+        ],
+        "chars_per_s": 18.1
+      },
+      {
+        "index": 56,
+        "seg": "card_06_zip",
+        "start_ms": 235900,
+        "end_ms": 239350,
+        "text": "No account PII; only annotation_count; note policy documented.",
+        "lines": [
+          "No account PII; only annotation_count; note policy",
+          "documented."
+        ],
+        "chars_per_s": 18.0
+      },
+      {
+        "index": 57,
+        "seg": "card_06_zip",
+        "start_ms": 239500,
+        "end_ms": 242500,
+        "text": "Verifier stays a placeholder; latest decision wins.",
+        "lines": [
+          "Verifier stays a placeholder; latest decision wins."
+        ],
+        "chars_per_s": 17.0
+      },
+      {
+        "index": 58,
+        "seg": "card_07_closing",
+        "start_ms": 243120,
+        "end_ms": 248120,
+        "text": "Final MVP: 501 backend, 323 frontend and 97 engine tests pass; zero open critical defects.",
+        "lines": [
+          "Final MVP: 501 backend, 323 frontend and 97 engine tests",
+          "pass; zero open critical defects."
+        ],
+        "chars_per_s": 18.0
+      },
+      {
+        "index": 59,
+        "seg": "card_07_closing",
+        "start_ms": 248240,
+        "end_ms": 253360,
+        "text": "Real evidence is traceable: Admin Benchmarks, real-model smoke and a verified demo bundle.",
+        "lines": [
+          "Real evidence is traceable: Admin Benchmarks, real-model",
+          "smoke and a verified demo bundle."
+        ],
+        "chars_per_s": 17.6
+      },
+      {
+        "index": 60,
+        "seg": "card_07_closing",
+        "start_ms": 253520,
+        "end_ms": 258480,
+        "text": "Run it live, split speaking parts, explain the algorithm — and keep this film as backup.",
+        "lines": [
+          "Run it live, split speaking parts, explain the algorithm —",
+          "and keep this film as backup."
+        ],
+        "chars_per_s": 17.7
+      }
+    ]
+  },
+  "qa_frames": [
+    {
+      "file": "qa_frames/01_scene1_title.png",
+      "scene": 1,
+      "tag": "title",
+      "at_ms": 6982,
+      "segment": "card_00_title",
+      "subtitle": "Real VLM proposals, human review and privacy-safe exports."
+    },
+    {
+      "file": "qa_frames/02_scene2_pipeline.png",
+      "scene": 2,
+      "tag": "pipeline",
+      "at_ms": 55090,
+      "segment": "card_02_pipeline",
+      "subtitle": "Edge-weighted smoothing plus hysteresis with min_event_score keeps recall-first intervals."
+    },
+    {
+      "file": "qa_frames/03_scene2_adapters.png",
+      "scene": 2,
+      "tag": "adapters",
+      "at_ms": 72695,
+      "segment": "card_02_adapters",
+      "subtitle": "Gemini 3.5-flash-lite uses downscaled frame batches; 3.1-flash-lite is audited fallback."
+    },
+    {
+      "file": "qa_frames/04_scene2_new_search.png",
+      "scene": 2,
+      "tag": "new_search",
+      "at_ms": 87149,
+      "segment": "s2_new_search",
+      "subtitle": "No Qwen; one click previews a real cached Gemini rewrite."
+    },
+    {
+      "file": "qa_frames/05_scene3_progress.png",
+      "scene": 3,
+      "tag": "progress",
+      "at_ms": 101552,
+      "segment": "s3_progress",
+      "subtitle": "Retry canceled re-queues remaining videos — no stuck jobs."
+    },
+    {
+      "file": "qa_frames/06_scene3_timings.png",
+      "scene": 3,
+      "tag": "timings",
+      "at_ms": 130935,
+      "segment": "card_03_timings",
+      "subtitle": "Live Gemini: 5–17 s per clip; no local VRAM, quota-bound."
+    },
+    {
+      "file": "qa_frames/07_scene4_benchmarks_audit.png",
+      "scene": 4,
+      "tag": "benchmarks_audit",
+      "at_ms": 152138,
+      "segment": "s4_benchmarks",
+      "subtitle": "34 models audited: 3.5-lite primary, 3.1-lite fallback; 2026-12-04 is historical."
+    },
+    {
+      "file": "qa_frames/08_scene4_benchmarks_contract.png",
+      "scene": 4,
+      "tag": "benchmarks_contract",
+      "at_ms": 163146,
+      "segment": "s4_benchmarks",
+      "subtitle": "Protocol, benchmark CLI, schema; a new model still needs an adapter."
+    },
+    {
+      "file": "qa_frames/09_scene5_review.png",
+      "scene": 5,
+      "tag": "review",
+      "at_ms": 176052,
+      "segment": "s5a_review",
+      "subtitle": "Frame step and Set Start / End snap bounds to real frames."
+    },
+    {
+      "file": "qa_frames/10_scene5_stale_412.png",
+      "scene": 5,
+      "tag": "stale_412",
+      "at_ms": 184380,
+      "segment": "s5b_stale",
+      "subtitle": "Tab A saves first; stale Tab B gets 412 and its draft is preserved."
+    },
+    {
+      "file": "qa_frames/11_scene5_bruno.png",
+      "scene": 5,
+      "tag": "bruno",
+      "at_ms": 194197,
+      "segment": "s5c_bruno",
+      "subtitle": "Independent rejection and note saved."
+    },
+    {
+      "file": "qa_frames/12_scene5_mobile.png",
+      "scene": 5,
+      "tag": "mobile",
+      "at_ms": 201667,
+      "segment": "s5d_mobile",
+      "subtitle": "Bounded playback and frame stepping stay usable."
+    },
+    {
+      "file": "qa_frames/13_scene5_inactivity.png",
+      "scene": 5,
+      "tag": "inactivity",
+      "at_ms": 210170,
+      "segment": "s5e_inactivity",
+      "subtitle": "Readable banner explains the sign-out; sign in again."
+    },
+    {
+      "file": "qa_frames/14_scene6_export.png",
+      "scene": 6,
+      "tag": "export",
+      "at_ms": 218608,
+      "segment": "s6_export",
+      "subtitle": "Rejected candidates export as negatives; worker builds the THUMOS ZIP."
+    },
+    {
+      "file": "qa_frames/15_scene6_zip_evidence.png",
+      "scene": 6,
+      "tag": "zip_evidence",
+      "at_ms": 237625,
+      "segment": "card_06_zip",
+      "subtitle": "No account PII; only annotation_count; note policy documented."
+    },
+    {
+      "file": "qa_frames/16_scene7_closing.png",
+      "scene": 7,
+      "tag": "closing",
+      "at_ms": 250800,
+      "segment": "card_07_closing",
+      "subtitle": "Real evidence is traceable: Admin Benchmarks, real-model smoke and a verified demo bundle."
+    }
+  ],
+  "regenerate": "node frontend/qa/record_demo_video.cjs && .venv\\Scripts\\python.exe scripts\\build_demo_video.py",
+  "honesty": {
+    "ui_detections": "explicit mock adapter (synthetic intervals, never real detection)",
+    "auto_refine": "real cached Session-2 Gemini rewrite for demo_short (no live API call during recording)",
+    "real_evidence": "Admin Benchmarks snapshot, timing card and export ZIP facts reuse Session-2 real GPU / live Gemini measurements",
+    "not_executed": [
+      "full 53-video GPU rerun",
+      "long_20min",
+      "long_30min"
+    ]
+  }
+}
