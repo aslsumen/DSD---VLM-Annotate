@@ -4,6 +4,7 @@
  * Supported URLs (Design Description v1.2, 6.3, adapted to hash routing):
  *   #/                                           datasets list
  *   #/signin, #/forgot-password, #/invite/:token  account pages
+ *   #/reset-password/:token                       choose a new password from a reset link
  *   #/workspace/datasets/:id                               dataset page (videos, searches)
  *   #/workspace/datasets/:id/searches/new                  new search
  *   #/workspace/datasets/:id/searches/:searchId            search status
@@ -26,6 +27,7 @@ export type Route =
   | { name: "signin" }
   | { name: "forgot" }
   | { name: "invite"; token: string }
+  | { name: "reset"; token: string }
   | { name: "dataset"; datasetId: number }
   | { name: "newSearch"; datasetId: number }
   | { name: "search"; datasetId: number; searchId: number }
@@ -80,9 +82,10 @@ export function parseRoute(hash: string): Route {
     return notFound;
   }
 
-  if (head === "invite" && rest.length === 1) {
+  if ((head === "invite" || head === "reset-password") && rest.length === 1) {
     const token = rest[0];
-    return /^[A-Za-z0-9_-]{20,200}$/.test(token) ? { name: "invite", token } : notFound;
+    if (!/^[A-Za-z0-9_-]{20,200}$/.test(token)) return notFound;
+    return head === "invite" ? { name: "invite", token } : { name: "reset", token };
   }
 
   if (head === "datasets" || head === "projects") {
@@ -129,7 +132,7 @@ export function useRoute(): Route {
 /** Reset the current history entry before mounting another user's workspace. */
 export function resetWorkspaceRoute() {
   const route = parseRoute(window.location.hash);
-  if (["signin", "invite", "forgot", "datasets"].includes(route.name)) return;
+  if (["signin", "invite", "forgot", "reset", "datasets"].includes(route.name)) return;
   window.history.replaceState(window.history.state, "", "#/");
   window.dispatchEvent(new Event("hashchange"));
 }

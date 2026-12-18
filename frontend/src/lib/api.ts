@@ -28,11 +28,14 @@ import type {
   Video,
 } from "../types";
 import type { ApiErrorBody } from "../types";
+import { isRotationOf, whileUploading } from "./sessionRefresh";
 
 export const API_BASE = "/api/v1";
 // Holds the session token returned by POST /auth/login (or a deployment-wide
 // VLM_API_TOKEN in older setups). Sent as `Authorization: Bearer <token>`.
 export const TOKEN_STORAGE_KEY = "vlm-annotate.api-token";
+/** `expires_at` of the stored session token (ISO 8601), so expiry survives a reload. */
+export const SESSION_EXPIRY_KEY = "vlm-annotate.session-expires-at";
 /** Largest `limit` accepted by `GET /searches/{id}/candidates`; larger searches are read with `offset`. */
 export const CANDIDATE_PAGE_LIMIT = 1000;
 /** Full reads of a candidate list that keeps changing before the client reports it. */
@@ -81,17 +84,35 @@ export function getStoredToken(): string {
   }
 }
 
-export function storeToken(token: string): void {
+/**
+ * Stores the bearer token and, when known, its expiry. A token stored without
+ * an expiry (or cleared) drops any expiry left by the previous token.
+ */
+export function storeToken(token: string, expiresAt?: string): void {
   const store = localStorageOrNull();
   if (!store) {
     if (token) throw new Error("Browser storage is unavailable. Enable it to sign in.");
     return;
   }
   const trimmed = token.trim();
+  // Write the expiry first: other tabs react to the token key.
+  if (trimmed && expiresAt) store.setItem(SESSION_EXPIRY_KEY, expiresAt);
+  else store.removeItem(SESSION_EXPIRY_KEY);
   if (trimmed) {
     store.setItem(TOKEN_STORAGE_KEY, trimmed);
   } else {
     store.removeItem(TOKEN_STORAGE_KEY);
+  }
+}
+
+/** Expiry of the stored session in epoch milliseconds, or null when unknown. */
+export function getStoredExpiry(): number | null {
+  try {
+    const value = localStorageOrNull()?.getItem(SESSION_EXPIRY_KEY);
+    const time = value ? Date.parse(value) : Number.NaN;
+    return Number.isFinite(time) ? time : null;
+  } catch {
+    return null;
   }
 }
 
@@ -107,6 +128,11 @@ interface RequestOptions {
   /** Explicit authentication for bootstrap, sign-out and anonymous endpoints. */
   token?: string;
   expectedStatus?: number;
+  /** Set on the single retry after a token rotation. */
+  rotated?: boolean;
+  /** Sees the raw response (headers) before its body is read. */
+  onResponse?: (response: Response) => void;
+  /** Sees the headers of a successful response, after its body is read. */
   onHeaders?: (headers: Headers) => void;
 }
 
@@ -127,6 +153,7 @@ export function setWorkspaceSession(token: string | null): AbortSignal {
 }
 
 function workspaceRequest(signal?: AbortSignal): { token: string; signal?: AbortSignal } {
+  if (workspace?.token) followStoredRotation(workspace.token);
   const scope = workspace;
   if (!scope) return { token: getStoredToken(), signal };
   scope.controller.signal.throwIfAborted();
@@ -138,11 +165,88 @@ function workspaceRequest(signal?: AbortSignal): { token: string; signal?: Abort
 }
 
 function assertWorkspaceToken(token: string): void {
-  if (workspace && token !== getStoredToken()) throw new DOMException("Session changed", "AbortError");
+  if (!workspace) return;
+  if (token) followStoredRotation(token);
+  if (latestToken(token) !== getStoredToken()) throw new DOMException("Session changed", "AbortError");
+}
+
+// --------------------------------------------------------------------------- //
+// Token rotation (POST /auth/refresh)
+// --------------------------------------------------------------------------- //
+
+// A refresh revokes the old token at once, so requests still carrying it get a
+// 401. Rotation is not a change of principal: the workspace keeps its requests,
+// and a request rejected with a rotated token is sent again with its successor.
+// Never pruned: about one entry per 12 h session per tab, cleared on reload.
+const successors = new Map<string, string>();
+let rotation: { from: string; settled: Promise<void> } | null = null;
+
+/** Follows completed rotations from `token` to the newest token of the same session. */
+function latestToken(token: string): string {
+  let current = token;
+  for (let hop = 0; hop < 16; hop += 1) {
+    const next = successors.get(current);
+    if (next === undefined) break;
+    current = next;
+  }
+  return current;
+}
+
+/**
+ * Starts rotating the workspace token `from`. Call the returned function once
+ * with the new token after storing it, or with null when the refresh failed.
+ * Until then, requests rejected with `from` wait for the outcome.
+ */
+export function beginTokenRotation(from: string): (to: string | null) => void {
+  let settle!: () => void;
+  const current = { from, settled: new Promise<void>((resolve) => { settle = resolve; }) };
+  rotation = current;
+  let done = false;
+  return (to) => {
+    if (done) return;
+    done = true;
+    if (to) adoptTokenRotation(from, to);
+    if (rotation === current) rotation = null;
+    settle();
+  };
+}
+
+/** Records that the session moved from `from` to `to`, and moves the workspace along. */
+export function adoptTokenRotation(from: string, to: string): void {
+  if (from === to) return;
+  successors.set(from, to);
+  if (workspace?.token === from) workspace = { ...workspace, token: to };
+}
+
+/** Another tab may have rotated this session: follow its recorded rotation, never another account. */
+function followStoredRotation(token: string): void {
+  const latest = latestToken(token);
+  const stored = getStoredToken();
+  if (stored && latest !== stored && isRotationOf(latest, stored)) adoptTokenRotation(latest, stored);
+}
+
+/** The token to retry a request rejected with `token`, if that token was (or is being) rotated. */
+async function rotatedToken(token: string, signal?: AbortSignal): Promise<string | null> {
+  const pending = rotation;
+  if (!successors.has(token) && pending?.from === token) {
+    await new Promise<void>((resolve) => {
+      if (signal?.aborted) return resolve();
+      signal?.addEventListener("abort", () => resolve(), { once: true });
+      void pending.settled.then(resolve);
+    });
+  }
+  followStoredRotation(token);
+  const next = latestToken(token);
+  return next !== token && next === getStoredToken() ? next : null;
 }
 
 let sessionUnauthorized: ((token: string) => void) | undefined;
 
+/**
+ * Called once per rejected current token. The listener recovers the session:
+ * it should start a refresh at once (beginTokenRotation) so the rejected
+ * requests wait for it, and sign out only if the refresh fails.
+ */
 export function watchSessionUnauthorized(listener: (token: string) => void): () => void {
   sessionUnauthorized = listener;
   return () => {
@@ -150,8 +254,44 @@ export function watchSessionUnauthorized(listener: (token: string) => void): () 
   };
 }
 
+let uploadPreparation: (() => Promise<void>) | undefined;
+
+/**
+ * Runs `prepare` before each video upload. The server checks an upload's token only after
+ * its whole body, so the session uses this to start a long upload with a fresh token.
+ */
+export function prepareUploads(prepare: () => Promise<void>): () => void {
+  uploadPreparation = prepare;
+  return () => {
+    if (uploadPreparation === prepare) uploadPreparation = undefined;
+  };
+}
+
+/**
+ * An upload abandoned because its workspace closed or its session ended is cancelled, whether
+ * it was still waiting to start (for a refresh, or to read its token) or already sending.
+ */
+function cancelledUpload(failure: unknown): never {
+  if ((failure as Error | null)?.name === "AbortError") {
+    throw new ApiError(0, "UPLOAD_ABORTED", "The upload was cancelled.");
+  }
+  throw failure;
+}
+
 function reportUnauthorized(status: number, token: string): void {
-  if (status === 401 && token && token === getStoredToken()) sessionUnauthorized?.(token);
+  // A refresh of this token is already running; its outcome decides for every waiting request.
+  if (status === 401 && token && token === getStoredToken() && rotation?.from !== token) {
+    sessionUnauthorized?.(token);
+  }
+}
+
+/**
+ * Handles a 401 on a workspace request: lets the session recover, then returns
+ * the token to send the request again with, or null when it must fail.
+ */
+async function recoverUnauthorized(token: string, retried: boolean, signal?: AbortSignal): Promise<string | null> {
+  reportUnauthorized(401, token);
+  return retried ? null : rotatedToken(token, signal);
 }
 
 function invalidSessionResponse(): ApiError {
@@ -162,6 +302,30 @@ function isUser(value: unknown): value is User {
   return isRecord(value) && Number.isInteger(value.id) && typeof value.email === "string"
     && typeof value.full_name === "string" && value.is_active === true && typeof value.created_at === "string"
     && (value.role === "administrator" || value.role === "dataset_admin" || value.role === "annotator");
+}
+
+/** A new session, as the server sent it, with its expiry on this browser's clock. */
+export interface SessionGrant extends LoginResponse {
+  /**
+   * The server's `expires_at` shifted by the difference between the response's `Date` header
+   * and the local time it arrived, so a skewed clock neither refreshes every minute nor too late.
+   * The server value when the `Date` header is unreadable.
+   */
+  localExpiresAt: string;
+}
+
+async function sessionRequest(path: string, options: RequestOptions): Promise<SessionGrant> {
+  let serverDate = Number.NaN;
+  let arrived = 0;
+  const response = sessionResponse(await request<unknown>(path, {
+    ...options,
+    onResponse: (raw) => {
+      arrived = Date.now();
+      serverDate = Date.parse(raw.headers.get("Date") ?? "");
+    },
+  }));
+  const local = Date.parse(response.expires_at) - serverDate + arrived;
+  return { ...response, localExpiresAt: Number.isFinite(local) ? new Date(local).toISOString() : response.expires_at };
 }
 
 function sessionResponse(value: unknown): LoginResponse {
@@ -286,8 +450,17 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
     throw networkError();
   }
   checkAborted();
+  options.onResponse?.(response);
   if (options.token !== undefined && response.redirected) throw invalidSessionResponse();
-  if (options.token === undefined) reportUnauthorized(response.status, token);
+  if (options.token === undefined && response.status === 401 && token) {
+    // The server authenticates before any side effect, so a rejected write is safe to send again.
+    const next = await recoverUnauthorized(token, Boolean(options.rotated), signal);
+    checkAborted();
+    if (next) {
+      void response.body?.cancel().catch(() => undefined);
+      return request<T>(path, { ...options, rotated: true });
+    }
+  }
   if (response.ok && options.expectedStatus !== undefined && response.status !== options.expectedStatus) {
     throw new ApiError(response.status, "INVALID_RESPONSE", "The API returned an unexpected status.");
   }
@@ -458,7 +631,15 @@ export const api = {
     datasetId: number,
     file: File,
     onProgress?: (fraction: number) => void,
-  ): Promise<Video> => uploadWithProgress(datasetId, file, onProgress),
+  ): Promise<Video> => {
+    // The upload belongs to the workspace open now (a token rotation keeps it). If that workspace
+    // closes while the upload waits to start, even when another one reopens with the same session,
+    // the upload is cancelled: its page and progress are gone, so it must not run unseen.
+    const opened = workspace?.controller.signal;
+    const upload = () => whileUploading(() => uploadWithProgress(datasetId, file, onProgress, opened));
+    return (uploadPreparation ? uploadPreparation().then(upload) : upload()).catch((error: unknown) =>
+      cancelledUpload(opened?.aborted ? opened.reason : error));
+  },
 
   getJob: (id: number, signal?: AbortSignal) => request<Job>(`/jobs/${id}`, { signal }),
 
@@ -485,13 +666,36 @@ export const api = {
     request<void>(`/candidates/${id}/annotation`, { method: "DELETE", headers: { "If-Match": etag } }),
 
   // Accounts (USR-1, USR-5, NFR-12)
-  login: async (email: string, password: string, signal?: AbortSignal): Promise<LoginResponse> =>
-    sessionResponse(await request<unknown>("/auth/login", {
+  login: async (email: string, password: string, signal?: AbortSignal): Promise<SessionGrant> =>
+    sessionRequest("/auth/login", {
       method: "POST", body: { email, password }, token: "", signal, expectedStatus: 200,
-    })),
+    }),
 
   logout: (token: string, signal?: AbortSignal): Promise<void> =>
     request<void>("/auth/logout", { method: "POST", token, signal, expectedStatus: 204 }),
+
+  /**
+   * Rotates a session (NFR-13): the server revokes `token` and returns a fresh
+   * session for the same user. Works shortly after expiry (server grace period).
+   */
+  refresh: async (token: string, signal?: AbortSignal): Promise<SessionGrant> =>
+    sessionRequest("/auth/refresh", {
+      method: "POST", token, signal, expectedStatus: 200,
+    }),
+
+  /** Always 202, whether or not the email is registered (no account enumeration). */
+  requestPasswordReset: async (email: string, signal?: AbortSignal): Promise<void> => {
+    await request<unknown>("/auth/password-reset/request", {
+      method: "POST", body: { email }, token: "", signal, expectedStatus: 202,
+    });
+  },
+
+  /** Redeems a single-use reset token. The server signs out every session of the account. */
+  confirmPasswordReset: async (token: string, newPassword: string, signal?: AbortSignal): Promise<void> => {
+    await request<unknown>("/auth/password-reset/confirm", {
+      method: "POST", body: { token, new_password: newPassword }, token: "", signal, expectedStatus: 200,
+    });
+  },
 
   me: async (token: string, signal?: AbortSignal): Promise<User> => {
     const user = await request<unknown>("/auth/me", { signal, token, expectedStatus: 200 });
@@ -499,12 +703,12 @@ export const api = {
     return user;
   },
 
-  acceptInvitation: async (token: string, fullName: string, password: string, signal?: AbortSignal): Promise<LoginResponse> =>
-    sessionResponse(await request<unknown>("/auth/accept-invitation", {
+  acceptInvitation: async (token: string, fullName: string, password: string, signal?: AbortSignal): Promise<SessionGrant> =>
+    sessionRequest("/auth/accept-invitation", {
       method: "POST",
       body: { token, full_name: fullName, password },
       token: "", signal, expectedStatus: 201,
-    })),
+    }),
 
   createInvitation: (email: string, role: UserRole): Promise<InvitationCreated> =>
     request<InvitationCreated>("/auth/invitations", { method: "POST", body: { email, role } }),
@@ -535,8 +739,11 @@ function uploadWithProgress(
   datasetId: number,
   file: File,
   onProgress?: (fraction: number) => void,
+  opened?: AbortSignal,
 ): Promise<Video> {
-  const { token, signal } = workspaceRequest();
+  // Checked just before sending: an aborted signal would never fire the abort listener below.
+  opened?.throwIfAborted();
+  const { token, signal } = workspaceRequest(opened);
   return new Promise<Video>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${API_BASE}/datasets/${datasetId}/videos`);
@@ -612,7 +819,7 @@ export function newIdempotencyKey(): string {
 }
 
 /** Native media elements cannot send a bearer header. Keep the bytes in the workspace lifetime. */
-export async function fetchMedia(path: string, localSignal: AbortSignal): Promise<Blob> {
+export async function fetchMedia(path: string, localSignal: AbortSignal, rotated = false): Promise<Blob> {
   const origin = window.location.origin;
   const url = URL.canParse(path, origin) ? new URL(path, origin) : null;
   if (!url || !["http:", "https:"].includes(url.protocol) || url.origin !== origin ||
@@ -625,10 +832,15 @@ export async function fetchMedia(path: string, localSignal: AbortSignal): Promis
   const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
   const response = await fetch(url.href, { headers, signal, cache: "no-store", redirect: "error" });
   signal?.throwIfAborted();
-  if (!response.ok) {
-    reportUnauthorized(response.status, token);
-    throw await errorFromResponse(response);
+  if (response.status === 401 && token) {
+    const next = await recoverUnauthorized(token, rotated, signal);
+    signal?.throwIfAborted();
+    if (next) {
+      void response.body?.cancel().catch(() => undefined);
+      return fetchMedia(path, localSignal, true);
+    }
   }
+  if (!response.ok) throw await errorFromResponse(response);
   const blob = await response.blob();
   signal?.throwIfAborted();
   assertWorkspaceToken(token);

@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { api, candidateClipUrl, candidateThumbnailUrl, fetchMedia, setWorkspaceSession, getStoredToken, storeToken, videoStreamUrl, watchSessionUnauthorized } from "./api";
+import {
+  api, candidateClipUrl, candidateThumbnailUrl, fetchMedia, getStoredToken, prepareUploads, setWorkspaceSession, storeToken,
+  videoStreamUrl, watchSessionUnauthorized,
+} from "./api";
 import { endSession, monitorSession, resolveSession, SESSION_ENDED } from "./sessionLifecycle";
 
 const user = {
@@ -193,7 +196,7 @@ describe("public account endpoints", () => {
   it("validates successful login and rejects an unexpected session response", async () => {
     storeToken("previous");
     fetchMock.mockResolvedValueOnce(reply(200, session)).mockResolvedValueOnce(reply(200, { user }));
-    await expect(api.login(user.email, "synthetic-password")).resolves.toEqual(session);
+    await expect(api.login(user.email, "synthetic-password")).resolves.toEqual({ ...session, localExpiresAt: session.expires_at });
     expect(authorization(0)).toBeNull();
     await expect(api.login(user.email, "synthetic-password")).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
   });
@@ -201,7 +204,7 @@ describe("public account endpoints", () => {
   it("accepts the server-issued invitation session with no existing bearer header", async () => {
     storeToken("previous");
     fetchMock.mockResolvedValueOnce(reply(201, session));
-    await expect(api.acceptInvitation("invitation", "Test Person", "synthetic-password")).resolves.toEqual(session);
+    await expect(api.acceptInvitation("invitation", "Test Person", "synthetic-password")).resolves.toEqual({ ...session, localExpiresAt: session.expires_at });
     expect(authorization(0)).toBeNull();
     expect(JSON.parse(fetchMock.mock.calls[0]?.[1]?.body as string)).toEqual({
       token: "invitation", full_name: "Test Person", password: "synthetic-password",
@@ -372,15 +375,16 @@ describe("protected workspace requests", () => {
     expect(authorization(0)).toBe("Bearer old");
   });
 
-  it("aborts an XMLHttpRequest upload when its workspace closes", async () => {
+  const pendingUpload = () => {
     const abort = vi.fn();
+    const send = vi.fn();
     class PendingUpload {
       upload = {};
       onabort?: () => void;
       onloadend?: () => void;
       open() {}
       setRequestHeader() {}
-      send() {}
+      send() { send(); }
       abort() {
         abort();
         this.onabort?.();
@@ -388,12 +392,80 @@ describe("protected workspace requests", () => {
       }
     }
     vi.stubGlobal("XMLHttpRequest", PendingUpload);
+    return { abort, send };
+  };
+
+  // An upload first waits for any refresh under way (without Web Locks, through the storage lease),
+  // so the workspace closes only once the request is really sent.
+  it("aborts an XMLHttpRequest upload when its workspace closes", async () => {
+    const { abort, send } = pendingUpload();
+    storeToken("current");
+    setWorkspaceSession("current");
+    const pending = api.uploadVideo(1, new File([], "test.mp4"));
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    setWorkspaceSession(null);
+    await expect(pending).rejects.toMatchObject({ code: "UPLOAD_ABORTED" });
+    expect(abort).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels an upload whose workspace closes before it starts, without sending it", async () => {
+    // No Web Locks (test setup): the upload is still waiting for the refresh lease.
+    const { send } = pendingUpload();
     storeToken("current");
     setWorkspaceSession("current");
     const pending = api.uploadVideo(1, new File([], "test.mp4"));
     setWorkspaceSession(null);
     await expect(pending).rejects.toMatchObject({ code: "UPLOAD_ABORTED" });
-    expect(abort).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("cancels an upload prepared while its workspace closed, even once a workspace reopens", async () => {
+    const sent: (string | undefined)[] = [];
+    class AnsweredUpload {
+      upload = {};
+      status = 0;
+      responseText = "";
+      headers: Record<string, string> = {};
+      onload?: () => void;
+      onabort?: () => void;
+      onloadend?: () => void;
+      open() {}
+      setRequestHeader(name: string, value: string) { this.headers[name] = value; }
+      send() {
+        sent.push(this.headers.Authorization);
+        this.status = 201;
+        this.responseText = JSON.stringify({ id: 9, original_filename: "test.mp4" });
+        this.onload?.();
+        this.onloadend?.();
+      }
+      abort() {
+        this.onabort?.();
+        this.onloadend?.();
+      }
+    }
+    vi.stubGlobal("XMLHttpRequest", AnsweredUpload);
+    const preparations: (() => void)[] = [];
+    const stop = prepareUploads(() => new Promise<void>((resolve) => { preparations.push(resolve); }));
+    try {
+      storeToken("current");
+      setWorkspaceSession("current");
+      const queued = api.uploadVideo(1, new File([], "test.mp4"));
+      await vi.waitFor(() => expect(preparations).toHaveLength(1));
+      setWorkspaceSession(null); // a temporary failure: Authentication unavailable
+      setWorkspaceSession("current"); // Try again: the same session, a new workspace
+      preparations[0]();
+      await expect(queued).rejects.toMatchObject({ code: "UPLOAD_ABORTED" });
+      expect(sent).toEqual([]);
+
+      // A fresh selection in the reopened workspace uploads normally.
+      const fresh = api.uploadVideo(1, new File([], "test.mp4"));
+      await vi.waitFor(() => expect(preparations).toHaveLength(2));
+      preparations[1]();
+      await expect(fresh).resolves.toMatchObject({ id: 9 });
+      expect(sent).toEqual(["Bearer current"]);
+    } finally {
+      stop();
+    }
   });
 });
 

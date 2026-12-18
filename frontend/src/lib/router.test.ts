@@ -34,6 +34,10 @@ describe("parseRoute", () => {
     const token = "abcdefghijklmnopqrstuvwxyz_0123456789-AB";
     expect(parseRoute(`#/invite/${token}`)).toEqual({ name: "invite", token });
     expect(parseRoute("#/invite/short").name).toBe("notFound");
+    expect(parseRoute(`#/reset-password/${token}`)).toEqual({ name: "reset", token });
+    expect(parseRoute("#/reset-password/short").name).toBe("notFound");
+    expect(parseRoute("#/reset-password/has%20space-in-the-token").name).toBe("notFound");
+    expect(parseRoute("#/reset-password").name).toBe("notFound");
   });
 
   it("routes datasets, searches and review", () => {

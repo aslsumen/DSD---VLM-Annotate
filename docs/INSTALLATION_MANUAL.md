@@ -85,6 +85,11 @@ cd ..
 >
 > **Keep `VLM_API_TOKEN` unset for demos**: browsers cannot send the bearer header to `<video>`, so playback
 > returns 401 when the token is enabled (known limitation R-18).
+>
+> **Serve the web app over HTTPS, or open it as `localhost` / `127.0.0.1`.** Other machines reaching it over plain
+> `http://<lan-address>` still work, but the browser then has no Web Locks: tabs coordinate the session refresh
+> through browser storage instead, which is best effort, so two tabs refreshing in the same few milliseconds can
+> both be signed out.
 
 ### 3.1 First administrator
 
@@ -170,7 +175,7 @@ Environment variables (prefix `VLM_`) or a `.env` file at the repository root. T
 |---|---|---|
 | `VLM_DATA_DIR` | `./data` | The one data-source knob: database, `storage/videos`, `storage/clips`, `storage/exports`, `logs/` and `run/` live under it. Relative paths resolve against the repository root, not the working directory |
 | `VLM_DATABASE_URL` | *(empty)* | Optional override. Empty = `sqlite:///<VLM_DATA_DIR>/vlm_annotate.db`; a relative SQLite path resolves against the repository root; PostgreSQL supported |
-| `VLM_AUTH_DEV_LOG_RESET_TOKENS` | `false` | **Local development only.** Logs password-reset tokens to the API console so the reset flow can be completed without a mail service. Never set on a real deployment. Reset is **dev-only** until a delivery channel exists (tracked in #99): there is no admin route, CLI or reset page to hand a link over with, so the token is only visible in this dev log |
+| `VLM_AUTH_DEV_LOG_RESET_TOKENS` | `false` | **Local development only.** Logs password-reset tokens to the API console so the reset flow can be completed without a mail service. Never set on a real deployment. The web app has the request page (`#/forgot-password`) and the page that redeems a link (`#/reset-password/<token>`), but nothing delivers the link yet (no mail service, no admin-issued link; tracked in #99), so self-service reset is **dev-only**: open `<app address>/#/reset-password/<token from this log>` |
 | `VLM_ENV_FILE` | *(empty)* | Env file to load instead of the repository `.env` (what `--env-file` sets); read by the app, Alembic and the worker |
 | `VLM_API_TOKEN` | *(empty)* | When set, all `/api/v1` routes require `Authorization: Bearer <token>`. **Known limitation:** browsers cannot send this header for `<video>` playback, so stream/clip requests will 401 — do not enable it for demos that need video until PB-41 (signed media URLs) lands |
 | `VLM_AUTH_REQUIRED` | `false` | Session auth for the `/api/v1/auth`, `/api/v1/datasets` and `/api/v1/searches` routes, **and** for any dataset-owned row reached through the legacy video/job/candidate routes (anonymous → 401). Project-owned rows (`dataset_id is None`) stay open either way. Set `true` to reject anonymous calls |

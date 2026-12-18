@@ -2,7 +2,9 @@ import { useEffect } from "react";
 
 import { Shell, useTheme } from "./components/Shell";
 import { Frame, Loading } from "./components/ui";
-import { AcceptInvitePage, ForgotPasswordPage, SessionUnavailablePage, SignInPage } from "./pages/AuthPages";
+import {
+  AcceptInvitePage, ForgotPasswordPage, ResetPasswordPage, SessionUnavailablePage, SignInPage,
+} from "./pages/AuthPages";
 import { DatasetPage } from "./pages/DatasetPage";
 import { DatasetsPage } from "./pages/DatasetsPage";
 import { ExportPage } from "./pages/ExportPage";
@@ -40,9 +42,10 @@ function Routed() {
     window.scrollTo(0, 0);
   }, [routeKey]);
 
-  // Signed-in users never see the account pages; signed-out users only see them.
+  // Signed-in users never see the sign-in page. The reset request page stays reachable: an expired
+  // reset link opened while signed in leads there, and the link may be for another account.
   useEffect(() => {
-    if (session.mode === "signed-in" && (route.name === "signin" || route.name === "forgot")) {
+    if (session.mode === "signed-in" && route.name === "signin") {
       navigate("/");
     }
   }, [session.mode, route.name]);
@@ -61,6 +64,10 @@ function Routed() {
   if (session.mode === "unavailable" && session.hasRetainedToken) return <SessionUnavailablePage />;
   if (route.name === "invite") {
     return <AcceptInvitePage key={route.token} token={route.token} />;
+  }
+  // Reachable while signed in: the link may be for this account or for another one.
+  if (route.name === "reset") {
+    return <ResetPasswordPage key={route.token} token={route.token} />;
   }
   if (route.name === "forgot") {
     return <ForgotPasswordPage />;

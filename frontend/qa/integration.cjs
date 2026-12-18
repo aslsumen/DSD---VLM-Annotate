@@ -219,6 +219,507 @@ const note = p => p.locator('#review-note');
 const unavailable = p => head(p,'Authentication unavailable');
 const reviewRows = p => p.locator('ol.cand-list button');
 const turns = p => p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+/** Expired one hour ago: inside the server's 24 h refresh grace period. */
+async function expireWithinGrace(s, token) {
+  const hash = createHash('sha256').update(token).digest('hex');
+  const stamp = new Date(Date.now() - 3_600_000).toISOString().replace('T',' ').slice(0,19);
+  await dbEdit(s, 'UPDATE user_sessions SET expires_at=? WHERE token_hash=?', stamp, hash);
+  await s.call('get','/auth/me',401,{headers:auth(token)});
+}
+const storedToken = p => p.evaluate(key => localStorage.getItem(key), key);
+async function rotatedFrom(s, p, token) {
+  await p.waitForFunction(([key, old]) => { const t = localStorage.getItem(key); return t && t !== old; }, [key, token]);
+  const fresh = await storedToken(p);
+  await s.call('get','/auth/me',401,{headers:auth(token)});
+  await s.call('get','/auth/me',200,{headers:auth(fresh)});
+  return fresh;
+}
+const markShell = p => p.evaluate(() => { document.querySelector('.shell').qaMark = 'kept'; });
+const sameShell = p => p.evaluate(() => document.querySelector('.shell')?.qaMark === 'kept');
+
+async function sessionRefresh(s, fixture) {
+  // A refused request inside the grace period rotates the token in place and is sent again.
+  await context(s, async (_,p) => {
+    const token = await login(s);
+    await review(s,p,fixture,token);
+    await note(p).fill('kept across refresh');
+    await markShell(p);
+    const refreshes = [];
+    p.on('request', r => { if (r.url().endsWith('/auth/refresh')) refreshes.push(r.method()); });
+    await expireWithinGrace(s, token);
+    await reviewRows(p).nth(1).click();
+    await rotatedFrom(s, p, token);
+    await p.waitForFunction(() => Number(document.querySelector('#bound-end')?.value) > 0);
+    assert.ok(await sameShell(p), 'workspace was not remounted');
+    assert.equal(await signIn(p).count(), 0);
+    assert.equal(await p.getByText('Could not reload the saved decision').count(), 0);
+    assert.deepEqual(refreshes, ['POST']);
+    await reviewRows(p).first().click();
+    await waitNote(p, 'kept across refresh');
+  });
+  console.log('PASS refused request refreshes the session in place');
+
+  // The heartbeat sees the expiry first.
+  await context(s, async (_,p) => {
+    const token = await login(s);
+    await clock(p);
+    await review(s,p,fixture,token);
+    await markShell(p);
+    await expireWithinGrace(s, token);
+    await advance(p);
+    const fresh = await rotatedFrom(s, p, token);
+    assert.ok(await sameShell(p), 'workspace was not remounted');
+    await advance(p);
+    await turns(p);
+    assert.equal(await storedToken(p), fresh);
+    assert.equal(await signIn(p).count(), 0);
+  });
+  console.log('PASS heartbeat refreshes an expired session');
+
+  // Coming back after expiry (no tab open meanwhile) resumes through the grace period.
+  await context(s, async (ctx,first) => {
+    const token = await login(s);
+    await review(s,first,fixture,token);
+    await first.close();
+    await expireWithinGrace(s, token);
+    const p = await ctx.newPage();
+    await p.goto(s.base + '/' + fixture.review);
+    await showReview(p);
+    await rotatedFrom(s, p, token);
+    assert.equal(await signIn(p).count(), 0);
+  });
+  console.log('PASS reload resumes a session within the grace period');
+
+  // A revoked session cannot be refreshed: the user signs in again, as before.
+  await context(s, async (_,p) => {
+    const token = await login(s);
+    await review(s,p,fixture,token);
+    await s.call('post','/auth/logout',204,{headers:auth(token)});
+    // Background reads (thumbnails) may end the session before the click does.
+    await Promise.race([reviewRows(p).nth(1).click().catch(() => undefined), signIn(p).waitFor()]);
+    await signIn(p).waitFor();
+    await p.getByText('Your session ended. Sign in again to continue.').waitFor();
+    assert.equal(await storedToken(p), null);
+  });
+  console.log('PASS revoked session still requires sign-in');
+
+  // Two tabs refused together: one refresh under the browser lock (or, on plain HTTP
+  // where Web Locks do not exist, under the storage lease); the other tab adopts it.
+  for (const webLocks of [true, false]) {
+    await context(s, async (ctx,p1) => {
+      if (!webLocks) await ctx.addInitScript(() => Object.defineProperty(Navigator.prototype, 'locks', { get: () => undefined }));
+      const token = await login(s);
+      await review(s,p1,fixture,token);
+      assert.equal(await p1.evaluate(() => Boolean(navigator.locks)), webLocks);
+      const p2 = await ctx.newPage();
+      await p2.goto(s.base + '/' + fixture.review);
+      await showReview(p2);
+      await p2.waitForFunction(() => Number(document.querySelector('#bound-end')?.value) > 0);
+      await markShell(p1);
+      await markShell(p2);
+      const refreshes = [];
+      ctx.on('request', r => { if (r.url().endsWith('/auth/refresh')) refreshes.push(r.method()); });
+      await expireWithinGrace(s, token);
+      await Promise.all([reviewRows(p1).nth(1).click(), reviewRows(p2).nth(1).click()]);
+      const fresh = await rotatedFrom(s, p1, token);
+      for (const p of [p1,p2]) {
+        await p.waitForFunction(() => Number(document.querySelector('#bound-end')?.value) > 0);
+        await turns(p);
+        assert.ok(await sameShell(p), 'workspace was not remounted');
+        assert.equal(await signIn(p).count(), 0);
+      }
+      assert.equal(await storedToken(p2), fresh);
+      assert.deepEqual(refreshes, ['POST']);
+    });
+    console.log('PASS concurrent tabs share one refresh' + (webLocks ? '' : ' (no Web Locks)'));
+  }
+
+  // A refresh that gets no answer is not a refusal: keep the session and offer a retry.
+  await context(s, async (_,p) => {
+    const token = await login(s);
+    await review(s,p,fixture,token);
+    await p.route('**/auth/refresh', r => r.fulfill({status: 503, json: {code: 'SERVICE_UNAVAILABLE', message: 'Try later.'}}));
+    await expireWithinGrace(s, token);
+    await Promise.race([reviewRows(p).nth(1).click().catch(() => undefined), unavailable(p).waitFor()]);
+    await unavailable(p).waitFor();
+    assert.equal(await storedToken(p), token);
+    assert.equal(await signIn(p).count(), 0);
+    await p.unroute('**/auth/refresh');
+    await p.getByRole('button', {name: 'Try again'}).click();
+    await rotatedFrom(s, p, token);
+    await showReview(p);
+  });
+  console.log('PASS unanswered refresh keeps the session and offers a retry');
+
+  // The same on opening the app: an expired session whose refresh gets no answer is kept.
+  await context(s, async (ctx,first) => {
+    const token = await login(s);
+    await review(s,first,fixture,token);
+    await first.close();
+    await expireWithinGrace(s, token);
+    const p = await ctx.newPage();
+    await p.route('**/auth/refresh', r => r.fulfill({status: 503, json: {code: 'SERVICE_UNAVAILABLE', message: 'Try later.'}}));
+    await p.goto(s.base + '/' + fixture.review);
+    await unavailable(p).waitFor();
+    assert.equal(await storedToken(p), token);
+    await p.unroute('**/auth/refresh');
+    await p.getByRole('button', {name: 'Try again'}).click();
+    await rotatedFrom(s, p, token);
+    await showReview(p);
+  });
+  console.log('PASS unanswered refresh on opening keeps the session');
+
+  // Any other refusal cannot be fixed by a retry (here a backend without the route, or a proxy): sign out.
+  for (const [status, opening] of [[404, false], [403, true]]) {
+    await context(s, async (ctx,first) => {
+      const token = await login(s);
+      await review(s,first,fixture,token);
+      const p = opening ? (await first.close(), await ctx.newPage()) : first;
+      await p.route('**/auth/refresh', r => r.fulfill({status, json: {code: 'HTTP_' + status, message: 'Refused.'}}));
+      await expireWithinGrace(s, token);
+      if (opening) await p.goto(s.base + '/' + fixture.review);
+      else await Promise.race([reviewRows(p).nth(1).click().catch(() => undefined), signIn(p).waitFor()]);
+      await signIn(p).waitFor();
+      assert.equal(await unavailable(p).count(), 0);
+      assert.equal(await storedToken(p), null);
+    });
+  }
+  console.log('PASS refused refresh (404 in use, 403 on opening) signs out instead of offering a retry');
+
+  const expiresIn = (p, minutes) => p.evaluate(ms => localStorage.setItem('vlm-annotate.session-expires-at',
+    new Date(Date.now() + ms).toISOString()), minutes * 60_000);
+  const nearExpiry = p => expiresIn(p, 10);
+
+  // An active user is refreshed shortly before expiry, without any refused request.
+  await context(s, async (_,p) => {
+    const token = await login(s);
+    await clock(p);
+    await review(s,p,fixture,token);
+    await markShell(p);
+    const refreshes = [];
+    p.on('request', r => { if (r.url().endsWith('/auth/refresh')) refreshes.push(r.method()); });
+    await nearExpiry(p);
+    // Wait for the answer before moving the page clock: a jump would time the refresh out.
+    await Promise.all([p.waitForResponse(r => r.url().endsWith('/auth/refresh')), p.keyboard.press('Shift')]);
+    await rotatedFrom(s, p, token);
+    assert.ok(await sameShell(p), 'workspace was not remounted');
+    await advance(p, 61_000);
+    await turns(p);
+    assert.deepEqual(refreshes, ['POST']);
+  });
+  console.log('PASS active session refreshed before expiry');
+
+  // An idle tab is not kept alive: the session may expire (the grace period covers a return).
+  await context(s, async (_,p) => {
+    const token = await login(s);
+    await clock(p);
+    await review(s,p,fixture,token);
+    const refreshes = [];
+    p.on('request', r => { if (r.url().endsWith('/auth/refresh')) refreshes.push(r.method()); });
+    await advance(p, 16 * 60_000);
+    await nearExpiry(p);
+    await markShell(p);
+    // Short steps, so each heartbeat is answered before its own 10 s timeout comes due.
+    for (let elapsed = 0; elapsed < 61_000; elapsed += 5_000) {
+      await advance(p, 5_000);
+      await p.waitForTimeout(150);
+    }
+    await turns(p);
+    // Still the same open workspace: the check ran against a live session and chose not to refresh.
+    assert.ok(await sameShell(p), 'workspace closed during the idle wait');
+    assert.deepEqual(refreshes, []);
+    assert.equal(await storedToken(p), token);
+    await expireWithinGrace(s, token);
+    await p.evaluate(() => document.dispatchEvent(new Event('resume')));
+    await unavailable(p).waitFor();
+    assert.deepEqual(refreshes, []);
+    await p.getByRole('button', {name:'Try again'}).click();
+    await rotatedFrom(s, p, token);
+
+  });
+  console.log('PASS idle session not refreshed');
+
+  // An upload is authenticated only after its body: the proactive refresh waits for it.
+  await context(s, async (_,p) => {
+    const token = await login(s);
+    await clock(p);
+    await open(s,p,fixture.hash,token);
+    await head(p,'Videos').waitFor();
+    const refreshes = [];
+    p.on('request', r => { if (r.url().endsWith('/auth/refresh')) refreshes.push(r.method()); });
+    const upload = s.base + s.api('/datasets/' + fixture.id + '/videos');
+    const sent = defer(), gate = defer();
+    // The body is still on its way: the server sees the token only when the gate opens.
+    await p.route(upload, async route => {
+      if (route.request().method() !== 'POST') return route.continue();
+      sent.resolve();
+      await gate.promise;
+      await route.continue();
+    });
+    await p.locator('input[type=file]').setInputFiles(fixture.mp4);
+    await within(sent.promise);
+    await nearExpiry(p);
+    await p.keyboard.press('Shift');
+    for (let elapsed = 0; elapsed < 61_000; elapsed += 5_000) {
+      await advance(p, 5_000);
+      await p.waitForTimeout(150);
+    }
+    await turns(p);
+    assert.deepEqual(refreshes, [], 'refreshed during the upload');
+    const uploaded = p.waitForResponse(r => r.url() === upload && r.request().method() === 'POST');
+    gate.resolve();
+    assert.equal((await uploaded).status(), 201);
+    // The deferred refresh happens at the next check.
+    await Promise.all([p.waitForResponse(r => r.url().endsWith('/auth/refresh')), p.keyboard.press('Shift')]);
+    await rotatedFrom(s, p, token);
+  });
+  console.log('PASS proactive refresh waits for an upload in flight');
+
+  // A session ending during a long upload would refuse it after the whole file: an upload
+  // starting within the hour before expiry refreshes first (no other activity needed).
+  await context(s, async (_,p) => {
+    const token = await login(s);
+    await open(s,p,fixture.hash,token);
+    await head(p,'Videos').waitFor();
+    const upload = s.base + s.api('/datasets/' + fixture.id + '/videos');
+    const sent = [];
+    p.on('request', r => {
+      if (r.url().endsWith('/auth/refresh')) sent.push('refresh');
+      if (r.url() === upload && r.method() === 'POST') sent.push('upload ' + r.headers().authorization);
+    });
+    const uploadFile = async () => {
+      const done = p.waitForResponse(r => r.url() === upload && r.request().method() === 'POST');
+      await p.locator('input[type=file]').setInputFiles(fixture.mp4);
+      assert.equal((await done).status(), 201);
+    };
+    await expiresIn(p, 120);
+    await uploadFile();
+    assert.deepEqual(sent, ['upload Bearer ' + token], 'refreshed long before expiry');
+    sent.length = 0;
+    await expiresIn(p, 30);
+    await uploadFile();
+    const fresh = await rotatedFrom(s, p, token);
+    assert.deepEqual(sent, ['refresh', 'upload Bearer ' + fresh]);
+  });
+  console.log('PASS upload close to expiry refreshes the session first');
+
+  await context(s, async (_,p) => {
+    const token = await login(s);
+    await open(s,p,fixture.hash,token);
+    await head(p,'Videos').waitFor();
+    await expiresIn(p, 30);
+    let uploads = 0;
+    p.on('request', r => { if (r.method() === 'POST' && r.url().endsWith('/videos')) uploads++; });
+    await p.route('**/auth/refresh', route => route.fulfill({status:503, json:{}}), {times:1});
+    await p.locator('input[type=file]').setInputFiles(fixture.mp4);
+    await p.getByText(/Could not renew your session/).first().waitFor();
+    assert.equal(uploads, 0);
+    assert.equal(await storedToken(p), token);
+    const uploaded = p.waitForResponse(r => r.url().endsWith('/videos') && r.request().method() === 'POST');
+    await p.locator('input[type=file]').setInputFiles(fixture.mp4);
+    assert.equal((await uploaded).status(), 201);
+  });
+  console.log('PASS failed pre-upload renewal keeps the session and allows retry');
+
+  // A workspace that closes while an upload is being prepared cancels it, even once Try again
+  // reopens a workspace with the same session: the upload's page and progress are gone.
+  // The refresh before the upload answers either after Try again (a 503), or while the workspace is
+  // closed (a real rotation, which must survive for Try again instead of being revoked).
+  for (const refreshAnswers of ['after reopening (503)', 'while closed (rotated)', 'during retry (rotated)']) {
+    await context(s, async (_,p) => {
+      const duringRetry = refreshAnswers.startsWith('during');
+      const rotatedWhileClosed = refreshAnswers.endsWith('(rotated)');
+      const retryStarted = defer(), releaseRetry = defer();
+      const token = await login(s);
+      await open(s,p,fixture.hash,token);
+      await head(p,'Videos').waitFor();
+      const videos = '/datasets/' + fixture.id + '/videos';
+      const upload = s.base + s.api(videos);
+      const before = (await s.json('get',videos,200,{headers:auth(token)})).length;
+      const sends = [];
+      p.on('request', r => { if (r.url() === upload && r.method() === 'POST') sends.push(r); });
+      // Routes stay registered (no `times`): removing one lets a held request through.
+      const preparing = defer(), gate = defer();
+      let refreshes = 0, checks = 0;
+      await p.route('**/auth/refresh', async route => {
+        if (++refreshes > 1) return route.continue();
+        preparing.resolve();
+        await gate.promise;
+        if (rotatedWhileClosed) await route.continue();
+        else await route.fulfill({status: 503, json: {code: 'SERVICE_UNAVAILABLE', message: 'Try later.'}});
+      });
+      // A temporary failure of the session check closes the workspace; Try again reopens it.
+      let failCheck = false;
+      await p.route('**/auth/me', async route => {
+        checks += 1;
+        if (duringRetry && checks === 2) {
+          const response = await route.fetch();
+          retryStarted.resolve();
+          await releaseRetry.promise;
+          return route.fulfill({response});
+        }
+        if (!failCheck) return route.continue();
+        failCheck = false;
+        return route.fulfill({status: 503, json: {}});
+      });
+      await expiresIn(p, 30);
+      await p.locator('input[type=file]').setInputFiles(fixture.mp4);
+      await within(preparing.promise);
+      failCheck = true;
+      await p.evaluate(() => document.dispatchEvent(new Event('resume')));
+      await unavailable(p).waitFor();
+      let fresh = token;
+      if (rotatedWhileClosed && !duringRetry) {
+        gate.resolve();
+        fresh = await rotatedFrom(s, p, token);
+      }
+      await p.getByRole('button', {name: 'Try again'}).click();
+      if (duringRetry) {
+        await within(retryStarted.promise);
+        gate.resolve();
+        fresh = await rotatedFrom(s, p, token);
+        releaseRetry.resolve();
+      }
+      await head(p,'Videos').waitFor();
+      assert.equal(await storedToken(p), fresh);
+      if (!rotatedWhileClosed) {
+        gate.resolve();
+        await p.waitForResponse(r => r.url().endsWith('/auth/refresh'));
+      }
+      await p.waitForTimeout(1_000);
+      await turns(p);
+      assert.equal(sends.length, 0, 'the cancelled upload was sent after the workspace reopened');
+      assert.equal(await p.getByText(/^Uploading /).count(), 0);
+      assert.equal((await s.json('get',videos,200,{headers:auth(fresh)})).length, before);
+      assert.ok(checks >= 2);
+      // A fresh selection still uploads (refreshing first only while the expiry is still close).
+      const done = p.waitForResponse(r => r.url() === upload && r.request().method() === 'POST');
+      await p.locator('input[type=file]').setInputFiles(fixture.mp4);
+      assert.equal((await done).status(), 201);
+      if (!rotatedWhileClosed) fresh = await rotatedFrom(s, p, token);
+      assert.equal(sends.length, 1);
+      assert.equal(sends[0].headers().authorization, 'Bearer ' + fresh);
+      assert.equal((await s.json('get',videos,200,{headers:auth(fresh)})).length, before + 1);
+    });
+    console.log('PASS upload prepared while the workspace closed is cancelled; refresh answered ' + refreshAnswers);
+  }
+}
+
+async function passwordReset(s) {
+  const admin = await login(s);
+  const email = 'reset-user@example.test';
+  const invite = await s.json('post','/auth/invitations',201,{headers:auth(admin),data:{email,role:'annotator'}});
+  await s.call('post','/auth/accept-invitation',201,{data:{token:invite.token,full_name:'Reset User',password:secret}});
+  const stamp = offset => new Date(Date.now() + offset).toISOString().replace('T',' ').slice(0,19);
+  const resetRows = async () => Number((await run(python, ['-c',
+    'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute("SELECT COUNT(*) FROM password_reset_tokens t JOIN users u ON u.id=t.user_id WHERE u.email=?",(sys.argv[2],)).fetchone()[0])',
+    s.db, email])).stdout);
+  // The server only logs reset tokens (no mail service yet): issue one the way it does, hash only.
+  async function issue(lifetime = 30 * 60_000) {
+    const token = randomUUID().replace(/-/g,'') + '_QA-reset';
+    await dbEdit(s, 'INSERT INTO password_reset_tokens (user_id, token_hash, expires_at, created_at) SELECT id, ?, ?, ? FROM users WHERE email=?',
+      createHash('sha256').update(token).digest('hex'), stamp(lifetime), stamp(0), email);
+    return token;
+  }
+  // 200 characters as the API counts them (code points), 201 UTF-16 units: the client must accept it too.
+  const newPassword = ('Changed-' + randomUUID()).padEnd(199, 'x') + '😀';
+  const fill = async (p, password, confirm = password) => {
+    await p.locator('#reset-password').fill(password);
+    await p.locator('#reset-confirm').fill(confirm);
+    await p.getByRole('button',{name:'Set new password'}).click();
+  };
+
+  // The request page answers the same way for any address, and only a real account gets a link.
+  await context(s, async (_,p) => {
+    await open(s,p,'#/signin');
+    await p.getByRole('link',{name:'Forgot password?'}).click();
+    await head(p,'Reset your password').waitFor();
+    const before = await resetRows();
+    const confirmation = async address => {
+      await p.locator('#forgot-email').fill(address);
+      await p.getByRole('button',{name:'Request reset link'}).click();
+      await head(p,'Reset link requested').waitFor();
+      const text = (await p.locator('.stack > p[role=status]').textContent()).replace(address,'<address>');
+      await p.getByRole('button',{name:'Use another email'}).click();
+      await head(p,'Reset your password').waitFor();
+      return text;
+    };
+    const known = await confirmation(email);
+    assert.equal(await resetRows(), before + 1);
+    assert.equal(await confirmation('nobody-' + randomUUID() + '@example.test'), known);
+    assert.equal(await resetRows(), before + 1);
+  });
+  console.log('PASS reset request is neutral');
+
+  // A signed-in tab of the same account opens the link, sets a password, and is signed out with every session.
+  await context(s, async (_,p) => {
+    const session = await login(s, email);
+    const token = await issue();
+    const confirms = [];
+    p.on('request', r => { if (r.url().endsWith('/password-reset/confirm')) confirms.push(r.method()); });
+    await open(s,p,'#/reset-password/' + token, session);
+    await head(p,'Choose a new password').waitFor();
+    await fill(p, 'short');
+    await p.getByRole('alert').getByText('The password must have at least 8 characters.').waitFor();
+    // Four emoji are 8 UTF-16 units but 4 characters; 201 characters are too many.
+    await fill(p, '😀😀😀😀');
+    await p.getByRole('alert').getByText('The password must have at least 8 characters.').waitFor();
+    await fill(p, newPassword + 'y');
+    await p.getByRole('alert').getByText('The password must have at most 200 characters.').waitFor();
+    await fill(p, newPassword, newPassword + 'x');
+    await p.getByRole('alert').getByText('The two passwords are different.').waitFor();
+    assert.deepEqual(confirms, []);
+    await p.route('**/password-reset/confirm', route => route.fulfill({
+      status:422, json:{code:'PASSWORD_TOO_SHORT', message:'password must be at least 12 characters'},
+    }), {times:1});
+    await fill(p, 'abcdefghij');
+    await p.getByRole('alert').getByText('password must be at least 12 characters').waitFor();
+    await fill(p, newPassword);
+    await head(p,'Password changed').waitFor();
+    assert.deepEqual(confirms, ['POST', 'POST']);
+    await s.call('get','/auth/me',401,{headers:auth(session)});
+    await s.call('post','/auth/login',401,{data:{email,password:secret}});
+    await s.call('post','/auth/login',200,{data:{email,password:newPassword}});
+    // This tab held the reset account's session: it signs out at once, and the confirmation stays.
+    await p.waitForFunction(k => localStorage.getItem(k) === null, key);
+    await p.getByText('Your session ended. Sign in again to continue.').waitFor();
+    await head(p,'Password changed').waitFor();
+    await p.getByRole('link',{name:'Sign in',exact:true}).click();
+    await signIn(p).waitFor();
+    // The link works once.
+    await p.goto(s.base + '/#/reset-password/' + token);
+    await fill(p, 'Another-' + randomUUID());
+    await head(p,'This reset link is not valid').waitFor();
+    await p.getByRole('link',{name:'Ask for a new link'}).click();
+    await head(p,'Reset your password').waitFor();
+  });
+  console.log('PASS reset link sets the password once and signs the account out');
+
+  // Another account's tab keeps its session; an expired link is refused.
+  await context(s, async (_,p) => {
+    const token = await issue();
+    await open(s,p,'#/reset-password/' + token, admin);
+    await fill(p, 'Third-' + randomUUID());
+    await head(p,'Password changed').waitFor();
+    await p.getByRole('link',{name:'Sign in',exact:true}).click();
+    await head(p,'Datasets').waitFor();
+    assert.equal(await storedToken(p), admin);
+    await p.goto(s.base + '/#/reset-password/' + await issue(-60_000));
+    await head(p,'Choose a new password').waitFor();
+    await fill(p, 'Fourth-' + randomUUID());
+    await head(p,'This reset link is not valid').waitFor();
+    // Still signed in, the way out of an expired link leads to the request form (no redirect to Datasets).
+    await p.getByRole('link',{name:'Ask for a new link'}).click();
+    await head(p,'Reset your password').waitFor();
+    await p.waitForTimeout(500);
+    await turns(p);
+    assert.equal(new URL(p.url()).hash, '#/forgot-password');
+    assert.ok(await p.locator('#forgot-email').isVisible());
+    assert.equal(await storedToken(p), admin);
+  });
+  console.log('PASS reset leaves another account signed in, refuses an expired link and offers a new one');
+}
+
 async function review(s,p,project,token) {
   await open(s,p,project.review,token);
   await showReview(p);
@@ -1221,6 +1722,8 @@ async function annotatorAccess(s,p,fixture) {
         freshFixture:() => makeFixtures(s), open, login, uiLogin, auth, head, run, python, password:secret, emailA, emailB,
         holdDialogRequest});
       if (process.argv.includes('--dataset-ui')) return datasetUi();
+      if (process.argv.includes('--session-refresh')) return sessionRefresh(s, project);
+      if (process.argv.includes('--password-reset')) return passwordReset(s);
       if (process.argv.includes('--review-queues')) return queueIsolation(s, project);
       if (process.argv.includes('--review-races')) return reviewRaces(s, project);
       if (process.argv.includes('--review-integrity')) return reviewIntegrity(s, project);
@@ -1234,6 +1737,8 @@ async function annotatorAccess(s,p,fixture) {
       await context(s, (_,p)=>checkTimestamp(s,p,project));
       console.log('PASS reauthentication, pending save, SQLite and OpenLABEL');
       await context(s, (ctx,p)=>tabDrafts(s,ctx,p,project));
+      await sessionRefresh(s, await makeFixtures(s));
+      await passwordReset(s);
       await context(s, (_,p)=>pendingUpload(s,p,project));
       console.log('PASS pending upload canceled on heartbeat 503');
       await context(s, (_,p)=>datasetLifecycle(s,p,project));
