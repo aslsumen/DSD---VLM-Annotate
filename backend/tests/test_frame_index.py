@@ -79,7 +79,7 @@ def test_real_cfr_mp4_gets_exact_fps_and_count(tmp_path: Path, rate, fps, frames
 def test_vfr_mp4_is_not_frame_accurate(tmp_path: Path) -> None:
     source = frame_source(tmp_path / "src.mp4", "30", 90)
     vfr = tmp_path / "vfr.mp4"
-    _run(["-i", str(source), "-vf", "setpts='PTS+0.03*sin(N)/TB'", "-fps_mode", "vfr",
+    _run(["-i", str(source), "-vf", "setpts='PTS+0.03*sin(N)/TB'", "-vsync", "vfr",
           "-c:v", "libx264", "-qp", "20", str(vfr)])  # fmt: skip
     metadata = PROBE.probe(vfr)
     assert metadata.frame_count is None and metadata.fps  # falls back to seconds mode
