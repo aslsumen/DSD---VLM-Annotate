@@ -3,7 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 
 import type { LoginResponse, User, UserRole } from "../types";
 import {
-  api, getStoredToken, setWorkspaceSession, storeToken, TOKEN_STORAGE_KEY,
+  api, ensureMediaSession, getStoredToken, setWorkspaceSession, storeToken, TOKEN_STORAGE_KEY,
   toApiError, watchSessionUnauthorized, type ApiError,
 } from "./api";
 import { canManage } from "./search";
@@ -66,6 +66,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     if (current?.token !== allowed?.token || current?.user?.id !== allowed?.user?.id
         || current?.user?.role !== allowed?.user?.role) {
       setWorkspaceSession(allowed?.token ?? null);
+      // Best effort: ReviewPage awaits it again before playback and reports failures.
+      if (allowed?.token) void ensureMediaSession().catch(() => undefined);
       workspace.current = allowed;
       setWorkspaceKey((key) => key + 1);
     }
