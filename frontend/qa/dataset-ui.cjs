@@ -82,9 +82,22 @@ exports.runDatasetUi = async function runDatasetUi({
     await context(async (_, guest) => {
       await guest.goto(link);
       await guest.locator('#invite-name').fill('New Comer');
-      await guest.locator('#invite-password').fill(password);
-      await guest.locator('#invite-confirm').fill(password);
-      await guest.getByRole('button', {name: 'Set password and continue'}).click();
+      // Lengths count characters as the API does (code points): an emoji is one character, not two.
+      const accepts = [];
+      guest.on('request', r => { if (r.url().endsWith('/auth/accept-invitation')) accepts.push(r.method()); });
+      const choose = async value => {
+        await guest.locator('#invite-password').fill(value);
+        await guest.locator('#invite-confirm').fill(value);
+        await guest.getByRole('button', {name: 'Set password and continue'}).click();
+      };
+      const unicodePassword = password.slice(0, 199).padEnd(199, 'x') + '😀';
+      await choose('😀😀😀😀');
+      await guest.getByRole('alert').getByText('The password must have at least 8 characters.').waitFor();
+      await choose(unicodePassword + 'y');
+      await guest.getByRole('alert').getByText('The password must have at most 200 characters.').waitFor();
+      assert.deepEqual(accepts, []);
+      // 200 characters (201 UTF-16 units): accepted by the form and by the API.
+      await choose(unicodePassword);
       await guest.getByText('No datasets assigned to you yet').waitFor();
 
       await field(p).fill(newcomer);

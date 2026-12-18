@@ -632,7 +632,11 @@ export const api = {
     file: File,
     onProgress?: (fraction: number) => void,
   ): Promise<Video> => {
-    const upload = () => whileUploading(() => uploadWithProgress(datasetId, file, onProgress));
+    // The upload belongs to the workspace open now (a token rotation keeps it). If that workspace
+    // closes while the upload waits to start, even when another one reopens with the same session,
+    // the upload is cancelled: its page and progress are gone, so it must not run unseen.
+    const opened = workspace?.controller.signal;
+    const upload = () => whileUploading(() => uploadWithProgress(datasetId, file, onProgress, opened));
     return (uploadPreparation ? uploadPreparation().then(upload) : upload()).catch(cancelledUpload);
   },
 
@@ -734,8 +738,11 @@ function uploadWithProgress(
   datasetId: number,
   file: File,
   onProgress?: (fraction: number) => void,
+  opened?: AbortSignal,
 ): Promise<Video> {
-  const { token, signal } = workspaceRequest();
+  // Checked just before sending: an aborted signal would never fire the abort listener below.
+  opened?.throwIfAborted();
+  const { token, signal } = workspaceRequest(opened);
   return new Promise<Video>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `${API_BASE}/datasets/${datasetId}/videos`);

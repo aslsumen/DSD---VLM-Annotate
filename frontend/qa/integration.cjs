@@ -495,6 +495,75 @@ async function sessionRefresh(s, fixture) {
     assert.deepEqual(sent, ['refresh', 'upload Bearer ' + fresh]);
   });
   console.log('PASS upload close to expiry refreshes the session first');
+
+  // A workspace that closes while an upload is being prepared cancels it, even once Try again
+  // reopens a workspace with the same session: the upload's page and progress are gone.
+  // The refresh before the upload answers either after Try again (a 503), or while the workspace is
+  // closed (a real rotation, which must survive for Try again instead of being revoked).
+  for (const refreshAnswers of ['after reopening (503)', 'while closed (rotated)']) {
+    await context(s, async (_,p) => {
+      const rotatedWhileClosed = refreshAnswers.startsWith('while');
+      const token = await login(s);
+      await open(s,p,fixture.hash,token);
+      await head(p,'Videos').waitFor();
+      const videos = '/datasets/' + fixture.id + '/videos';
+      const upload = s.base + s.api(videos);
+      const before = (await s.json('get',videos,200,{headers:auth(token)})).length;
+      const sends = [];
+      p.on('request', r => { if (r.url() === upload && r.method() === 'POST') sends.push(r); });
+      // Routes stay registered (no `times`): removing one lets a held request through.
+      const preparing = defer(), gate = defer();
+      let refreshes = 0, checks = 0;
+      await p.route('**/auth/refresh', async route => {
+        if (++refreshes > 1) return route.continue();
+        preparing.resolve();
+        await gate.promise;
+        if (rotatedWhileClosed) await route.continue();
+        else await route.fulfill({status: 503, json: {code: 'SERVICE_UNAVAILABLE', message: 'Try later.'}});
+      });
+      // A temporary failure of the session check closes the workspace; Try again reopens it.
+      let failCheck = false;
+      await p.route('**/auth/me', route => {
+        checks += 1;
+        if (!failCheck) return route.continue();
+        failCheck = false;
+        return route.fulfill({status: 503, json: {}});
+      });
+      await expiresIn(p, 30);
+      await p.locator('input[type=file]').setInputFiles(fixture.mp4);
+      await within(preparing.promise);
+      failCheck = true;
+      await p.evaluate(() => document.dispatchEvent(new Event('resume')));
+      await unavailable(p).waitFor();
+      let fresh = token;
+      if (rotatedWhileClosed) {
+        gate.resolve();
+        fresh = await rotatedFrom(s, p, token);
+      }
+      await p.getByRole('button', {name: 'Try again'}).click();
+      await head(p,'Videos').waitFor();
+      assert.equal(await storedToken(p), fresh);
+      if (!rotatedWhileClosed) {
+        gate.resolve();
+        await p.waitForResponse(r => r.url().endsWith('/auth/refresh'));
+      }
+      await p.waitForTimeout(1_000);
+      await turns(p);
+      assert.equal(sends.length, 0, 'the cancelled upload was sent after the workspace reopened');
+      assert.equal(await p.getByText(/^Uploading /).count(), 0);
+      assert.equal((await s.json('get',videos,200,{headers:auth(fresh)})).length, before);
+      assert.ok(checks >= 2);
+      // A fresh selection still uploads (refreshing first only while the expiry is still close).
+      const done = p.waitForResponse(r => r.url() === upload && r.request().method() === 'POST');
+      await p.locator('input[type=file]').setInputFiles(fixture.mp4);
+      assert.equal((await done).status(), 201);
+      if (!rotatedWhileClosed) fresh = await rotatedFrom(s, p, token);
+      assert.equal(sends.length, 1);
+      assert.equal(sends[0].headers().authorization, 'Bearer ' + fresh);
+      assert.equal((await s.json('get',videos,200,{headers:auth(fresh)})).length, before + 1);
+    });
+    console.log('PASS upload prepared while the workspace closed is cancelled; refresh answered ' + refreshAnswers);
+  }
 }
 
 async function passwordReset(s) {
@@ -513,7 +582,8 @@ async function passwordReset(s) {
       createHash('sha256').update(token).digest('hex'), stamp(lifetime), stamp(0), email);
     return token;
   }
-  const newPassword = 'Changed-' + randomUUID();
+  // 200 characters as the API counts them (code points), 201 UTF-16 units: the client must accept it too.
+  const newPassword = ('Changed-' + randomUUID()).padEnd(199, 'x') + '😀';
   const fill = async (p, password, confirm = password) => {
     await p.locator('#reset-password').fill(password);
     await p.locator('#reset-confirm').fill(confirm);
@@ -552,6 +622,11 @@ async function passwordReset(s) {
     await head(p,'Choose a new password').waitFor();
     await fill(p, 'short');
     await p.getByRole('alert').getByText('The password must have at least 8 characters.').waitFor();
+    // Four emoji are 8 UTF-16 units but 4 characters; 201 characters are too many.
+    await fill(p, '😀😀😀😀');
+    await p.getByRole('alert').getByText('The password must have at least 8 characters.').waitFor();
+    await fill(p, newPassword + 'y');
+    await p.getByRole('alert').getByText('The password must have at most 200 characters.').waitFor();
     await fill(p, newPassword, newPassword + 'x');
     await p.getByRole('alert').getByText('The two passwords are different.').waitFor();
     assert.deepEqual(confirms, []);
@@ -589,8 +664,16 @@ async function passwordReset(s) {
     await head(p,'Choose a new password').waitFor();
     await fill(p, 'Fourth-' + randomUUID());
     await head(p,'This reset link is not valid').waitFor();
+    // Still signed in, the way out of an expired link leads to the request form (no redirect to Datasets).
+    await p.getByRole('link',{name:'Ask for a new link'}).click();
+    await head(p,'Reset your password').waitFor();
+    await p.waitForTimeout(500);
+    await turns(p);
+    assert.equal(new URL(p.url()).hash, '#/forgot-password');
+    assert.ok(await p.locator('#forgot-email').isVisible());
+    assert.equal(await storedToken(p), admin);
   });
-  console.log('PASS reset leaves another account signed in and refuses an expired link');
+  console.log('PASS reset leaves another account signed in, refuses an expired link and offers a new one');
 }
 
 async function review(s,p,project,token) {

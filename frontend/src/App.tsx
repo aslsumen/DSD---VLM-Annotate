@@ -42,9 +42,10 @@ function Routed() {
     window.scrollTo(0, 0);
   }, [routeKey]);
 
-  // Signed-in users never see the account pages; signed-out users only see them.
+  // Signed-in users never see the sign-in page. The reset request page stays reachable: an expired
+  // reset link opened while signed in leads there, and the link may be for another account.
   useEffect(() => {
-    if (session.mode === "signed-in" && (route.name === "signin" || route.name === "forgot")) {
+    if (session.mode === "signed-in" && route.name === "signin") {
       navigate("/");
     }
   }, [session.mode, route.name]);

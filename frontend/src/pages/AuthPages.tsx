@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { Brand } from "../components/Shell";
 import { ErrorNotice, Frame, Icon } from "../components/ui";
 import { api, toApiError } from "../lib/api";
+import { newPasswordProblem, PASSWORD_MIN_LENGTH, passwordPolicyMessage } from "../lib/passwordPolicy";
 import { navigate } from "../lib/router";
 import { useSession } from "../lib/session";
 
@@ -155,29 +156,8 @@ export function SessionUnavailablePage() {
   );
 }
 
-/** Mirrors the server's password policy (backend `_enforce_password_policy`). */
-const PASSWORD_MIN_LENGTH = 8;
-const PASSWORD_MAX_LENGTH = 200;
 /** Mirrors backend `PASSWORD_RESET_TOKEN_LIFETIME`. */
 const RESET_LINK_MINUTES = 30;
-
-/** Checks a new password and its confirmation; returns the message to show, or "". */
-function newPasswordProblem(password: string, confirm: string): string {
-  if (password.length < PASSWORD_MIN_LENGTH) {
-    return `The password must have at least ${PASSWORD_MIN_LENGTH} characters.`;
-  }
-  if (password.length > PASSWORD_MAX_LENGTH) {
-    return `The password must have at most ${PASSWORD_MAX_LENGTH} characters.`;
-  }
-  if (password !== confirm) return "The two passwords are different.";
-  return "";
-}
-
-function passwordPolicyMessage(code: string, fallback: string): string {
-  if (code === "PASSWORD_TOO_SHORT") return `The password must have at least ${PASSWORD_MIN_LENGTH} characters.`;
-  if (code === "PASSWORD_TOO_LONG") return `The password must have at most ${PASSWORD_MAX_LENGTH} characters.`;
-  return fallback;
-}
 
 /** USR-6, NFR-14: the confirmation is the same whether or not the email has an account. */
 export function ForgotPasswordPage() {

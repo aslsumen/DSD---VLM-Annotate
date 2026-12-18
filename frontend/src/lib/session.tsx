@@ -262,7 +262,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           if (options?.proactive && await uploadInProgress()) return "unavailable";
           const response = await api.refresh(from, logoutLifetime.current?.signal);
           const to = response.access_token;
-          if (getStoredToken() !== from || workspace.current?.token !== from) {
+          if (getStoredToken() !== from) {
             // Signed out or switched account meanwhile: revoke the session nobody holds.
             void api.logout(to).catch(() => undefined);
             return "unavailable";
@@ -272,6 +272,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           if (samePrincipal) recordRotation(from, to);
           storeToken(to, response.localExpiresAt);
           knownToken.current = to;
+          if (workspace.current?.token !== from) {
+            // The workspace closed meanwhile (for example Authentication unavailable), but this is still
+            // the stored session. The server has already revoked `from`: keep `to` for Try again.
+            settle(samePrincipal ? to : null);
+            return "rotated";
+          }
           if (samePrincipal) {
             // Same principal: keep the workspace, its requests and its page state.
             workspace.current = { token: to, user: response.user };
