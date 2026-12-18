@@ -120,6 +120,8 @@ export interface Video {
   width: number | null;
   height: number | null;
   fps: number | null;
+  /** Number of frames when the video is frame-accurate (fps is then exact), else null. */
+  frame_count: number | null;
   status: VideoStatus;
   error_message: string | null;
   created_at: string;

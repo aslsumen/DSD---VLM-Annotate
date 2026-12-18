@@ -1583,9 +1583,36 @@ a.dataset-card:hover {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
   padding: 6px 10px;
   background: var(--video-2);
+}
+.playback-scope {
+  display: inline-flex;
+  flex-wrap: wrap;
+  border: 1px solid rgba(227, 229, 232, 0.3);
+}
+.playback-scope button {
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.playback-scope button + button {
+  border-left: 1px solid rgba(227, 229, 232, 0.3);
+}
+.playback-scope button.is-on {
+  background: #e3e5e8;
+  color: var(--video);
+  font-weight: 600;
+}
+.playback-scope button:focus-visible {
+  outline: 2px solid var(--color-accent-400);
+  outline-offset: 2px;
 }
 .player__video {
   display: block;
@@ -1621,6 +1648,15 @@ a.dataset-card:hover {
   display: flex;
   align-items: center;
   gap: 12px;
+  flex-wrap: wrap;
+}
+.frame-readout {
+  min-width: 11ch;
+}
+.frame-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
@@ -1931,6 +1967,63 @@ a.dataset-card:hover {
   }
   .review__detail {
     padding: 14px 16px 40px;
+  }
+  /* Review player on a 390 px portrait viewport: no horizontal page overflow,
+     and every stepping / decision control stays comfortably touch-sized. */
+  .review,
+  .review__body,
+  .review__detail,
+  .player,
+  .timeline {
+    max-width: 100%;
+    min-width: 0;
+  }
+  .player__video {
+    max-height: 46vh;
+  }
+  .player__bar {
+    align-items: flex-start;
+  }
+  .playback-scope {
+    width: 100%;
+  }
+  .playback-scope button {
+    flex: 1 1 50%;
+    min-height: 44px;
+    padding: 8px 6px;
+    white-space: normal;
+    line-height: 1.2;
+  }
+  .player__meta {
+    gap: 8px;
+  }
+  .player__meta .frame-readout {
+    min-width: 0;
+    flex: 1 1 100%;
+  }
+  .frame-tools {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    gap: 8px;
+  }
+  .frame-tools > * {
+    min-width: 0;
+  }
+  .frame-tools .btn {
+    min-height: 44px;
+    padding: 8px 6px;
+    white-space: normal;
+    line-height: 1.2;
+    justify-content: center;
+  }
+  .timeline-legend {
+    gap: 0.35rem 0.6rem;
+    overflow-wrap: anywhere;
+  }
+  .review__decision .btn,
+  .decide .btn {
+    min-height: 44px;
   }
   .steps {
     grid-template-columns: 1fr;

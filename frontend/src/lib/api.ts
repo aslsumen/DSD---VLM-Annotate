@@ -490,8 +490,10 @@ export const api = {
       method: "POST", body: { email, password }, token: "", signal, expectedStatus: 200,
     })),
 
-  logout: (token: string, signal?: AbortSignal): Promise<void> =>
-    request<void>("/auth/logout", { method: "POST", token, signal, expectedStatus: 204 }),
+  logout: (token: string, signal?: AbortSignal): Promise<void> => {
+    if (mediaSession?.token === token) mediaSession = undefined;
+    return request<void>("/auth/logout", { method: "POST", token, signal, expectedStatus: 204 });
+  },
 
   me: async (token: string, signal?: AbortSignal): Promise<User> => {
     const user = await request<unknown>("/auth/me", { signal, token, expectedStatus: 200 });
@@ -611,15 +613,82 @@ export function newIdempotencyKey(): string {
   return `job-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-/** Native media elements cannot send a bearer header. Keep the bytes in the workspace lifetime. */
-export async function fetchMedia(path: string, localSignal: AbortSignal): Promise<Blob> {
+// --------------------------------------------------------------------------- //
+// Media playback session
+// --------------------------------------------------------------------------- //
+
+// <video src> cannot send a bearer header. POST /auth/media-session stores the
+// session token in an HttpOnly cookie that only the two media GET routes accept,
+// so the browser can stream with Range requests. Memoised per token: a different
+// token (login as another user, logout) mints again, a failure is not cached.
+let mediaSession: { token: string; ready: Promise<void> } | undefined;
+
+/** Resolves once `<video src>` can authenticate; a no-op without a stored token (dev mode). */
+export function ensureMediaSession(force = false): Promise<void> {
+  const token = getStoredToken();
+  if (!token) {
+    mediaSession = undefined;
+    return Promise.resolve();
+  }
+  if (!force && mediaSession?.token === token) return mediaSession.ready;
+  const entry = {
+    token,
+    ready: request<void>("/auth/media-session", { method: "POST", token, expectedStatus: 204 })
+      .catch((failure: unknown) => {
+        if (mediaSession === entry) mediaSession = undefined;
+        if (failure instanceof ApiError) reportUnauthorized(failure.status, token);
+        throw failure;
+      }),
+  };
+  mediaSession = entry;
+  return entry.ready;
+}
+
+/**
+ * A <video> hides HTTP errors behind a generic `error` event. Re-request the first
+ * byte with the bearer header to learn why: resolves to the server's ApiError, or
+ * null when the server serves the media fine (cookie or codec problem).
+ */
+export async function probeMedia(path: string, localSignal: AbortSignal): Promise<ApiError | null> {
+  const url = trustedMediaUrl(path, PLAYBACK_ROUTES);
+  const { token, signal } = workspaceRequest(localSignal);
+  signal?.throwIfAborted();
+  const headers: Record<string, string> = { Range: "bytes=0-0" };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  let response: Response;
+  try {
+    response = await fetch(url.href, { headers, signal, cache: "no-store", redirect: "error" });
+  } catch {
+    signal?.throwIfAborted();
+    return networkError();
+  }
+  signal?.throwIfAborted();
+  if (response.ok) {
+    void response.body?.cancel();
+    return null;
+  }
+  reportUnauthorized(response.status, token);
+  return errorFromResponse(response);
+}
+
+const MEDIA_ROUTES = /^\/(?:videos\/\d+\/stream|candidates\/\d+\/(?:clip|thumbnail)|exports\/\d+\/download)$/;
+const PLAYBACK_ROUTES = /^\/(?:videos\/\d+\/stream|candidates\/\d+\/clip)$/;
+
+/** The bearer token is only ever sent to a same-origin, credential-free URL of a trusted media route. */
+function trustedMediaUrl(path: string, routes: RegExp): URL {
   const origin = window.location.origin;
   const url = URL.canParse(path, origin) ? new URL(path, origin) : null;
   if (!url || !["http:", "https:"].includes(url.protocol) || url.origin !== origin ||
       url.username || url.password || !url.pathname.startsWith(API_BASE + "/") ||
-      !/^\/(?:videos\/\d+\/stream|candidates\/\d+\/(?:clip|thumbnail)|exports\/\d+\/download)$/.test(url.pathname.slice(API_BASE.length))) {
+      !routes.test(url.pathname.slice(API_BASE.length))) {
     throw new ApiError(0, "INVALID_MEDIA_URL", "The requested media address is invalid.");
   }
+  return url;
+}
+
+/** Fetches a whole file as a Blob with the bearer token (thumbnails, export archives; not for playback). */
+export async function fetchMedia(path: string, localSignal: AbortSignal): Promise<Blob> {
+  const url = trustedMediaUrl(path, MEDIA_ROUTES);
   const { token, signal } = workspaceRequest(localSignal);
   signal?.throwIfAborted();
   const headers = token ? { Authorization: `Bearer ${token}` } : undefined;

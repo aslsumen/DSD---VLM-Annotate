@@ -183,17 +183,30 @@ function hold(p, url, method = 'GET', forward = true) {
 function within(promise, ms = 5_000) {
   return Promise.race([promise, sleep(ms).then(() => { throw Error('Deadline waiting for browser event'); })]);
 }
-async function makeFixtures(s) {
+const FPS = 25; // frame rate of the synthetic review video
+// mp4 is frame-accurate (review in frames); webm is not (review stays in seconds).
+async function makeFixtures(s, format = 'mp4') {
   const mp4 = path.join(s.runtime, 'synthetic-720p.mp4');
-  await run(ffmpeg, ['-y', '-v','error','-f','lavfi','-i','testsrc2=size=1280x720:rate=25','-t','12','-c:v','libx264','-pix_fmt','yuv420p',mp4]);
-  const input = await fs.readFile(mp4);
+  await run(ffmpeg, ['-y', '-v','error','-f','lavfi','-i','testsrc2=size=1280x720:rate=' + FPS,'-t','12','-c:v','libx264','-pix_fmt','yuv420p',mp4]);
+  const webm = path.join(s.runtime, 'synthetic-360p.webm');
+  if (format === 'webm') await run(ffmpeg, ['-y', '-v','error','-f','lavfi','-i','testsrc2=size=640x360:rate=' + FPS,'-t','12','-c:v','libvpx','-b:v','500k',webm]);
+  // 'blocks': frame n carries n in 16 black/white blocks, so the browser can read back which frame it shows.
+  const blocks = path.join(s.runtime, 'frame-blocks.mp4');
+  if (format === 'blocks') {
+    await run(ffmpeg, ['-y','-v','error','-f','lavfi','-i',
+      'color=c=black:size=160x16:rate=' + FPS + ',format=gray,geq=lum=\'gte(mod(floor(N/pow(2,floor(X/10))),2),1)*219+16\',scale=640:64:flags=neighbor',
+      '-frames:v','300','-c:v','libx264','-crf','12','-bf','2','-pix_fmt','yuv420p',blocks]);
+  }
+  const input = await fs.readFile(format === 'webm' ? webm : format === 'blocks' ? blocks : mp4);
   const name = 'QA dataset';
   const headers = auth(await login(s));
   const dataset = await s.json('post', '/datasets', 201, {headers, data: {name}});
   const base = '/datasets/' + dataset.id;
   await s.call('post', base + '/members', 201, {headers, data: {email: emailB}});
   await s.call('post', base + '/videos', 201, {
-    headers, multipart: {file: {name: 'synthetic-a.mp4', mimeType:'video/mp4', buffer:input}},
+    headers, multipart: {file: format === 'webm'
+      ? {name: 'synthetic-a.webm', mimeType:'video/webm', buffer:input}
+      : {name: format === 'blocks' ? 'frame-blocks.mp4' : 'synthetic-a.mp4', mimeType:'video/mp4', buffer:input}},
   });
   const result = await s.json('post', base + '/searches', 202, {
     headers, data: {prompt:'A person stretches.', adapter_name:'mock'},
@@ -211,6 +224,12 @@ async function expire(s, token) {
   const hash = createHash('sha256').update(token).digest('hex');
   await dbEdit(s, 'UPDATE user_sessions SET expires_at=? WHERE token_hash=?', '2000-01-01 00:00:00', hash);
   await s.call('get','/auth/me',401,{headers:auth(token)});
+}
+// In the page: the player sits on the frame (or, in seconds mode, the time) shown in the Start field.
+function startShown(fps) {
+  const video = document.querySelector('video'), start = document.querySelector('#bound-start').value;
+  const frames = /frame/i.test(document.querySelector('label[for=bound-start]').textContent);
+  return frames ? Math.abs(video.currentTime - (Number(start) + 0.5) / fps) < 0.5 / fps : Math.abs(video.currentTime - Number(start)) < 0.1;
 }
 const accept = p => p.getByRole('button',{name:'Accept candidate (A)',exact:true});
 const annotation = q => q.method() === 'PUT' && q.url().endsWith('/annotation');
@@ -231,7 +250,9 @@ async function checkTimestamp(s,p,project) {
   await review(s,p,project,token);
   let requests = 0;
   p.on('request',q => { if (annotation(q)) requests++; });
-  for (const [start,end] of [['','1.2'],['1',''],['junk','1.2'],['-0.001','1.3'],['0','12.001'],['1.222','1.221'],['1','1'],['0','1.2345']]) {
+  // Frame mode: whole frame numbers from 0 to 299 (12 s at 25 fps), the end on or after the start.
+  assert.match(await p.locator('label[for=bound-start]').innerText(), /frame/i);
+  for (const [start,end] of [['','30'],['5',''],['junk','30'],['-1','30'],['0','300'],['31','30'],['1.5','30'],['0','1e1'],['0x5','30']]) {
     await field(p,'start').fill(start);
     await field(p,'end').fill(end);
     await p.locator('.field-error[role=alert]').waitFor();
@@ -245,8 +266,9 @@ async function checkTimestamp(s,p,project) {
     assert.equal(requests,0);
   }
   await note(p).fill('Final note from the focus recovery check');
-  await field(p,'start').fill('0,137');
-  await field(p,'end').fill('1.843');
+  // Frames 12..45 inclusive = [0.48 s, 1.84 s): the end is stored as the edge after the last frame.
+  await field(p,'start').fill('12');
+  await field(p,'end').fill('45');
   assert.ok(await accept(p).isEnabled());
   assert.equal(await p.locator('.field-error[role=alert]').count(),0);
   assert.equal(await p.evaluate(() => document.activeElement.id),'bound-end');
@@ -255,8 +277,8 @@ async function checkTimestamp(s,p,project) {
   await signIn(p).waitFor();
   await uiLogin(p);
   await waitNote(p,'Final note from the focus recovery check');
-  assert.equal(await field(p,'start').inputValue(),'0,137');
-  assert.equal(await field(p,'end').inputValue(),'1.843');
+  assert.equal(await field(p,'start').inputValue(),'12');
+  assert.equal(await field(p,'end').inputValue(),'45');
   const sent = p.waitForRequest(annotation);
   const committed = defer(), deliver = defer(), complete = defer();
   await p.route('**/annotation',async route => {
@@ -265,7 +287,7 @@ async function checkTimestamp(s,p,project) {
   },{times:1});
   await accept(p).click();
   const body = (await sent).postDataJSON();
-  assert.deepEqual([body.corrected_start_seconds,body.corrected_end_seconds],[0.137,1.843]);
+  assert.deepEqual([body.corrected_start_seconds,body.corrected_end_seconds],[0.48,1.84]);
   const response = await within(committed.promise);
   assert.equal(response.status(),200);
   const candidate = await response.json();
@@ -284,16 +306,16 @@ async function checkTimestamp(s,p,project) {
   await waitNote(p,'Unsaved note for a different candidate');
   await reviewRows(p).first().click();
   assert.equal(await note(p).inputValue(),body.note);
-  assert.equal(await field(p,'start').inputValue(),'0.137');
-  assert.equal(await field(p,'end').inputValue(),'1.843');
+  assert.equal(await field(p,'start').inputValue(),'12');
+  assert.equal(await field(p,'end').inputValue(),'45');
   await p.reload();
   await showReview(p);
   await reviewRows(p).first().click();
   assert.equal(await note(p).inputValue(),body.note);
-  assert.equal(await field(p,'end').inputValue(),'1.843');
+  assert.equal(await field(p,'end').inputValue(),'45');
   const {stdout:row} = await run(python,['-c',
     'import sqlite3,json,sys; print(json.dumps(sqlite3.connect(sys.argv[1]).execute("select corrected_start_seconds,corrected_end_seconds,note from annotations where candidate_id=?",(sys.argv[2],)).fetchone()))',s.db,String(candidate.id)]);
-  assert.deepEqual(JSON.parse(row),[0.137,1.843,body.note]);
+  assert.deepEqual(JSON.parse(row),[0.48,1.84,body.note]);
   await p.goto(s.base + '/#/export?dataset=' + project.id);
   const exportRow = p.locator('tbody tr').first();
   await p.getByRole('button', {name:'Create export', exact:true}).waitFor();
@@ -305,8 +327,8 @@ async function checkTimestamp(s,p,project) {
   assert.match(download.suggestedFilename(), /^dataset-\d+-export-\d+\.zip$/);
   const datasetZip = path.join(s.runtime,'dataset-export.zip');
   await download.saveAs(datasetZip);
-  const datasetVerified = await run(python, [path.join(__dirname, 'verify-openlabel.py'), datasetZip, String(candidate.id)]);
-  assert.deepEqual(JSON.parse(datasetVerified.stdout).final,{start_seconds:0.137,end_seconds:1.843});
+  const datasetVerified = await run(python, [path.join(__dirname, 'verify-openlabel.py'), datasetZip, String(candidate.id), '0.48', '1.84', '12', '45']);
+  assert.deepEqual(JSON.parse(datasetVerified.stdout).final,{start_seconds:0.48,end_seconds:1.84,start_frame:12,end_frame:45});
   const {stdout:datasetCheck} = await run(python,['-c',
     'import sys,zipfile,json,csv,io; z=zipfile.ZipFile(sys.argv[1]); m=json.loads(z.read("manifest.json")); r=list(csv.DictReader(io.StringIO(z.read("labels.csv").decode()))); print(json.dumps([m["dataset"],m["items"][0]["search"]["prompt"],"project" in m,r[0]["prompt"]]))',datasetZip]);
   assert.deepEqual(JSON.parse(datasetCheck),[{id:project.id,name:project.name},'A person stretches.',false,'A person stretches.']);
@@ -330,25 +352,20 @@ async function checkTimestamp(s,p,project) {
   const {stdout:json} = await run(python,['-c',
     'import sys,zipfile; print(zipfile.ZipFile(sys.argv[1]).read("manifest.json").decode())',zipPath]);
   const item = JSON.parse(json).items.find(x=>x.candidate_id === legacyCandidate.id);
-  assert.deepEqual(item.final,{start_seconds:0.137,end_seconds:1.843});
+  assert.deepEqual(item.final,{start_seconds:0.48,end_seconds:1.84,start_frame:12,end_frame:45});
   assert.equal(item.note,body.note);
-  const verified = await run(python, [path.join(__dirname, 'verify-openlabel.py'), zipPath, String(legacyCandidate.id)]);
+  const verified = await run(python, [path.join(__dirname, 'verify-openlabel.py'), zipPath, String(legacyCandidate.id), '0.48', '1.84', '12', '45']);
   const {archived_clip_sha256, ...fields} = JSON.parse(verified.stdout);
   const clip = await s.call('get','/candidates/'+legacyCandidate.id+'/clip',200,credentials);
   const previewHash = createHash('sha256').update(await clip.body()).digest('hex');
   console.log('Legacy ZIP observation', JSON.stringify({...fields, archiveUsesProposalPreview:previewHash===archived_clip_sha256}));
 
 }
-// Exercise the two-entry cache against real protected media and disposable accounts.
+// Exercise cookie-streamed playback against real protected media and disposable accounts.
 async function reviewCache(s, ctx, p, project) {
-  await p.addInitScript(() => {
-    const live = window.liveReviewUrls = new Set();
-    const create = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
-    URL.createObjectURL = blob => { const url = create(blob); live.add(url); return url; };
-    URL.revokeObjectURL = url => { live.delete(url); revoke(url); };
-  });
-  const streams = [];
-  p.on('request', req => { if (req.url().endsWith('/stream')) streams.push(req); });
+  const blobs = [];
+  p.on('request', req => { if (req.url().startsWith('blob:')) blobs.push(req.url()); });
+  const mediaCookie = async () => (await ctx.cookies()).find(cookie => cookie.name === 'vlm_media');
   await clock(p);
   const admin = await login(s);
   await review(s,p,project,admin);
@@ -356,42 +373,29 @@ async function reviewCache(s, ctx, p, project) {
   const source = p.getByRole('button',{name:'Full video',exact:true});
   const clip = p.getByRole('button',{name:'Proposal preview',exact:true});
   await ready();
+  // The media cookie is the caller's own session token, HttpOnly and never readable from the page.
+  const cookie = await mediaCookie();
+  assert.equal(cookie?.value,admin);
+  assert.equal(cookie.httpOnly,true);
+  assert.equal(cookie.sameSite,'Strict');
+  assert.equal(await p.evaluate(() => document.cookie.includes('vlm_media')),false);
   const firstUrl = await p.locator('video').getAttribute('src');
+  assert.match(firstUrl,/^\/api\/v1\/videos\/\d+\/stream$/);
   await clip.click();
   await ready();
+  assert.match(await p.locator('video').getAttribute('src'),/^\/api\/v1\/candidates\/\d+\/clip$/);
   await source.click();
   await ready();
   assert.equal(await p.locator('video').getAttribute('src'),firstUrl);
-  assert.equal(streams.length,1);
   await reviewRows(p).nth(1).click();
-  await p.evaluate(() => {
-    const send = window.fetch;
-    window.fetch = (input, options) => {
-      if (!String(input).endsWith('/clip')) return send(input, options);
-      window.fetch = send;
-      window.heldClipSignal = options.signal;
-      return new Promise((_, reject) => options.signal.addEventListener('abort',
-        () => reject(options.signal.reason), { once:true }));
-    };
-  });
-  await clip.click();
-  await p.waitForFunction(() => Boolean(window.heldClipSignal));
-  await source.click();
-  await p.waitForFunction(() => window.heldClipSignal.aborted);
-  await clip.click();
   await ready();
-  // Thumbnail decoding holds its own short-lived URL; measure the player cache once rows have settled.
-  await p.waitForFunction(() => !document.querySelector('.cand__thumb[data-thumb="loading"]'));
-  assert.equal(await p.evaluate(() => liveReviewUrls.size),2);
   await note(p).fill('Cache expiry draft');
   await expire(s,admin);
   await advance(p);
   await signIn(p).waitFor();
-  assert.equal(await p.evaluate(() => liveReviewUrls.size),0);
   await uiLogin(p);
   await waitNote(p,'Cache expiry draft');
   await ready();
-  assert.notEqual(await p.locator('video').getAttribute('src'),firstUrl);
   await p.getByRole('tab',{name:/^Unreviewed/}).click();
   await reviewRows(p).nth(1).click();
   const successor = await reviewRows(p).nth(2).innerText();
@@ -403,11 +407,13 @@ async function reviewCache(s, ctx, p, project) {
   const replacement = await login(s,emailB);
   await storage(other,replacement);
   await head(p,'Datasets').waitFor();
-  assert.equal(await p.evaluate(() => liveReviewUrls.size),0);
   await p.goto(s.base+'/'+project.review);
   await ready();
-  assert.equal(streams.at(-1).headers().authorization,'Bearer '+replacement);
-  console.log('PASS cache reuse, canceled fetch, eviction, expiry, draft recovery, filtered successor and fresh account media');
+  // The new account's playback authenticates with its own cookie, minted from its own bearer token.
+  await p.waitForFunction(() => document.querySelector('video')?.readyState >= 2);
+  assert.equal((await mediaCookie())?.value,replacement);
+  assert.deepEqual(blobs,[]);
+  console.log('PASS media cookie playback, source/clip switching, expiry, draft recovery, filtered successor and fresh account media');
 }
 
 async function tabDrafts(s,ctx,p,project) {
@@ -471,7 +477,8 @@ async function boundary(s, p, project) {
   }
   await review(s, p, project, await login(s));
   for (const [label, verdict] of [['Accept candidate (A)', 'true_positive'], ['Reject candidate (R)', 'false_positive']]) {
-    assert.equal(Number(await field(p,'end').inputValue()), video.duration_seconds);
+    // Frame mode: the end is the last frame, so the last frame of the video at its end.
+    assert.equal(Number(await field(p,'end').inputValue()), video.frame_count - 1);
     // Awaited together, so a timeout of either is caught here and QA_TRACE can still save the trace.
     const [response] = await Promise.all([
       p.waitForResponse(r => annotation(r.request())),
@@ -484,6 +491,225 @@ async function boundary(s, p, project) {
     assert.equal(record.annotation.corrected_start_seconds, null);
     assert.equal(record.end_seconds, video.duration_seconds);
   }
+}
+
+
+// What the browser really shows: draw the paused video to a canvas and read the frame number back.
+const shownFrame = p => p.evaluate(() => {
+  const video = document.querySelector('video');
+  const canvas = document.createElement('canvas');
+  canvas.width = 640; canvas.height = 64;
+  const ctx = canvas.getContext('2d', {willReadFrequently: true});
+  ctx.drawImage(video, 0, 0, 640, 64);
+  let frame = 0;
+  for (let bit = 0; bit < 16; bit++) if (ctx.getImageData(bit * 40 + 20, 32, 1, 1).data[0] > 128) frame |= 1 << bit;
+  return frame;
+});
+const readout = p => p.locator('#frame-readout');
+const readoutFrame = async p => Number(await readout(p).getAttribute('data-frame'));
+async function settledOn(p, frame) {
+  await p.waitForFunction(n => document.querySelector('#frame-readout')?.dataset.frame === String(n) &&
+    !document.querySelector('video').seeking, frame);
+  assert.equal(await shownFrame(p), frame, 'the picture is frame ' + frame);
+  assert.ok(Math.abs(await p.evaluate(() => document.querySelector('video').currentTime) - (frame + 0.5) / FPS) < 0.5 / FPS);
+}
+
+// Frame mode in the browser: stepping, setting bounds from the picture, and the saved result.
+async function frameReview(s, p, project) {
+  const token = await login(s);
+  await review(s, p, project, token);
+  await readout(p).waitFor();
+  await p.waitForFunction(() => document.querySelector('#frame-readout').dataset.frame !== '');
+  const start = Number(await field(p,'start').inputValue());
+  // Selecting a candidate lands on its start frame (not the one before it).
+  await settledOn(p, start);
+  assert.match(await readout(p).innerText(), new RegExp('Frame\\s+' + start + '\\s*/\\s*300'));
+  assert.equal(await p.locator('label[for=bound-end]').innerText(), 'End (last frame)');
+
+  // "." x7 shows frame start+7; rapid presses must not lose steps.
+  for (let k = 0; k < 7; k++) await p.keyboard.press('.');
+  await settledOn(p, start + 7);
+  for (let k = 0; k < 3; k++) await p.keyboard.press(',');
+  await settledOn(p, start + 4);
+  await p.keyboard.press('Shift+.');
+  await settledOn(p, start + 14);
+  await p.keyboard.press('Shift+,');
+  await settledOn(p, start + 4);
+
+  // Set start / set end from the picture; the end is the last included frame.
+  await p.keyboard.press('[');
+  assert.equal(await field(p,'start').inputValue(), String(start + 4));
+  await p.keyboard.press('Shift+.');
+  await settledOn(p, start + 14);
+  await p.keyboard.press(']');
+  assert.equal(await field(p,'end').inputValue(), String(start + 14));
+  await p.getByText(/· 11 frames · 0\.44 s/).waitFor();
+
+  // Steppers and handles move by one frame, ten with Shift.
+  await p.getByRole('button',{name:'start plus one frame'}).click();
+  assert.equal(await field(p,'start').inputValue(), String(start + 5));
+  await p.getByRole('button',{name:'start minus one frame'}).click({modifiers:['Shift']});
+  assert.equal(await field(p,'start').inputValue(), String(Math.max(0, start - 5)));
+  await field(p,'start').fill(String(start + 4));
+  await p.getByRole('slider',{name:'Event end'}).focus();
+  await p.keyboard.press('ArrowLeft');
+  assert.equal(await field(p,'end').inputValue(), String(start + 13));
+  await p.keyboard.press('Shift+ArrowRight');
+  assert.equal(await field(p,'end').inputValue(), String(start + 23));
+  await p.keyboard.press('ArrowLeft');
+  await p.keyboard.press('Shift+ArrowLeft');
+  assert.equal(await field(p,'end').inputValue(), String(start + 12));
+  // Never below one frame.
+  await p.getByRole('slider',{name:'Event start'}).focus();
+  await p.keyboard.press('Shift+ArrowRight');
+  assert.equal(await field(p,'start').inputValue(), String(start + 12));
+  await field(p,'start').fill(String(start + 4));
+
+  // With the video focused the arrows step frames instead of skipping seconds.
+  await p.evaluate(() => document.querySelector('video').focus());
+  await p.keyboard.press('ArrowRight');
+  await settledOn(p, start + 15);
+  await p.keyboard.press('ArrowLeft');
+  await p.keyboard.press('Shift+ArrowLeft');
+  await settledOn(p, start + 4);
+  await p.getByRole('button',{name:'Next frame'}).click();
+  await settledOn(p, start + 5);
+  await p.getByRole('button',{name:'Previous frame'}).click({modifiers:['Shift']});
+  await settledOn(p, Math.max(0, start - 5));
+
+  // Clip view shows no frame number; a frame key moves to the full video at the same moment first.
+  await p.getByRole('button',{name:'Proposal preview',exact:true}).click();
+  await p.waitForFunction(() => document.querySelector('video')?.readyState >= 1 && /\/clip$/.test(document.querySelector('video').src));
+  assert.equal(await readout(p).count(), 0);
+  await p.keyboard.press('.');
+  await p.waitForFunction(() => /\/stream$/.test(document.querySelector('video')?.currentSrc ?? ''));
+  await readout(p).waitFor();
+  await p.waitForFunction(() => document.querySelector('#frame-readout').dataset.frame !== '');
+  const resumed = await readoutFrame(p);
+  assert.ok(resumed > 0 && !(await p.evaluate(() => document.querySelector('video').seeking)));
+  assert.equal(await shownFrame(p), resumed);
+
+  // Save frames start+4 .. start+13; the picture at the saved start frame is that frame.
+  await field(p,'start').fill(String(start + 4));
+  await field(p,'end').fill(String(start + 13));
+  const sent = p.waitForRequest(annotation);
+  await accept(p).click();
+  const body = (await sent).postDataJSON();
+  assert.deepEqual([body.corrected_start_seconds, body.corrected_end_seconds],
+    [Number(((start + 4) / FPS).toFixed(3)), Number(((start + 14) / FPS).toFixed(3))]);
+  await p.getByText('Candidate accepted.',{exact:true}).waitFor({state:'attached'});
+  await p.reload();
+  await showReview(p);
+  await reviewRows(p).first().click();
+  await p.waitForFunction(() => document.querySelector('#bound-start')?.value !== undefined);
+  assert.equal(await field(p,'start').inputValue(), String(start + 4));
+  assert.equal(await field(p,'end').inputValue(), String(start + 13));
+  await settledOn(p, start + 4);
+  // The export carries the frame numbers the reviewer saw.
+  const headers = auth(token);
+  const created = await s.json('post','/datasets/' + project.id + '/exports',202,{headers,data:{include_unreviewed:false}});
+  await s.worker();
+  const zip = path.join(s.runtime,'frames.zip');
+  await fs.writeFile(zip, await (await s.call('get','/exports/' + created.export.id + '/download',200,{headers})).body());
+  const {stdout} = await run(python,['-c','import sys,zipfile,json; m=json.loads(zipfile.ZipFile(sys.argv[1]).read("manifest.json")); print(json.dumps([m["schema_version"],[[i["final"],i["video"]["frame_count"]] for i in m["items"]]]))',zip]);
+  const [version, items] = JSON.parse(stdout);
+  assert.equal(version, '1.2');
+  assert.deepEqual(items.map(([final]) => [final.start_frame, final.end_frame]), [[start + 4, start + 13]]);
+  assert.equal(items[0][1], 300);
+
+  // An untouched candidate stays untouched even though its 0.5 s proposal is not on frame edges.
+  await reviewRows(p).nth(1).click();
+  await p.waitForFunction(id => document.querySelector('#bound-start') && !document.querySelector('#bound-start').disabled, null);
+  const proposals = await s.json('get','/searches/' + project.searchId + '/candidates',200,{headers});
+  const plain = proposals.find(c => !c.annotation);
+  assert.notEqual(Math.round(plain.start_seconds * FPS) / FPS, plain.start_seconds, 'fixture needs an off-edge proposal');
+  const untouched = p.waitForRequest(annotation);
+  await p.getByRole('button',{name:'Reject candidate (R)',exact:true}).click();
+  const sentUntouched = (await untouched).postDataJSON();
+  assert.equal('corrected_start_seconds' in sentUntouched, false);
+  const record = await (await p.waitForResponse(r => annotation(r.request()))).json().catch(() => null);
+  const after = (await s.json('get','/searches/' + project.searchId + '/candidates',200,{headers})).find(c => c.id === plain.id);
+  assert.equal(after.annotation.corrected_start_seconds, null);
+  console.log('PASS frame review: stepping, set start/end, handles, clip view and saved frames', JSON.stringify({start, record: record ? 'seen' : 'late'}));
+}
+
+// Videos without a frame index (webm) keep the seconds interface unchanged.
+// Frames | Seconds toggle on a frame-accurate video: the readouts switch, the choice sticks, and a save
+// made in seconds still lands on whole frames (the server snaps it).
+async function unitToggle(s, p, project) {
+  const token = await login(s);
+  await review(s, p, project, token);
+  await readout(p).waitFor();
+  const unit = name => p.locator('#unit-' + name);
+  assert.equal(await unit('frames').getAttribute('aria-pressed'), 'true', 'frames is the default');
+  const frames = [await field(p,'start').inputValue(), await field(p,'end').inputValue()];
+
+  await unit('seconds').click();
+  await readout(p).waitFor({state:'detached'});
+  assert.equal(await p.locator('label[for=bound-start]').innerText(), 'Start (s)');
+  assert.equal(await p.getByRole('button',{name:'start plus half a second'}).count(), 1);
+  assert.equal(await p.locator('#set-start-frame').count(), 0);
+  // Switching alone changes nothing: no draft, nothing adjusted, no Reset.
+  assert.equal(await p.getByRole('button',{name:'Reset',exact:true}).count(), 0);
+  assert.equal(await p.getByText(/Unsaved annotation/).count(), 0);
+  // Frame keys do nothing in seconds mode.
+  const before = [await field(p,'start').inputValue(), await field(p,'end').inputValue()];
+  for (const key of [',', '.', '[', ']']) await p.keyboard.press(key);
+  assert.deepEqual([await field(p,'start').inputValue(), await field(p,'end').inputValue()], before);
+  // The choice is kept for the next visit.
+  await p.reload();
+  await showReview(p);
+  assert.equal(await unit('seconds').getAttribute('aria-pressed'), 'true');
+  await p.waitForFunction(() => Number(document.querySelector('#bound-end')?.value) > 0);
+
+  // Save 0.5 .. 1.9 typed in seconds: stored as the frames it names (13..47 at 25 fps).
+  await field(p,'start').fill('0.5');
+  await field(p,'end').fill('1.9');
+  const sent = p.waitForRequest(annotation);
+  await accept(p).click();
+  const body = (await sent).postDataJSON();
+  assert.deepEqual([body.corrected_start_seconds, body.corrected_end_seconds], [0.5, 1.9]);
+  await p.getByText('Candidate accepted.',{exact:true}).waitFor({state:'attached'});
+  const saved = (await s.json('get','/searches/' + project.searchId + '/candidates',200,{headers:auth(token)}))
+    .find(c => c.annotation?.corrected_start_seconds != null);
+  assert.deepEqual([saved.annotation.corrected_start_seconds, saved.annotation.corrected_end_seconds], [0.52, 1.92]);
+  await p.reload();
+  await showReview(p);
+  await reviewRows(p).first().click();
+  await p.waitForFunction(() => Number(document.querySelector('#bound-end')?.value) > 0);
+  assert.equal(await unit('seconds').getAttribute('aria-pressed'), 'true');
+  assert.deepEqual([await field(p,'start').inputValue(), await field(p,'end').inputValue()], ['0.52', '1.92']);
+  assert.equal(await p.getByText(/Unsaved annotation/).count(), 0);
+  await unit('frames').click();
+  await readout(p).waitFor();
+  assert.deepEqual([await field(p,'start').inputValue(), await field(p,'end').inputValue()], ['13', '47']);
+  assert.equal(await p.getByText(/Unsaved annotation/).count(), 0);
+  console.log('PASS Frames | Seconds toggle: readouts, persistence, and a seconds save snapped to frames', JSON.stringify({typed:[0.5,1.9], stored:[0.52,1.92], frames:[13,47], before:frames}));
+}
+async function secondsReview(s, p, project) {
+  const token = await login(s);
+  await review(s, p, project, token);
+  assert.equal(await p.locator('label[for=bound-start]').innerText(), 'Start (s)');
+  assert.equal(await readout(p).count(), 0);
+  await p.getByRole('button',{name:'start plus half a second'}).waitFor();
+  const before = Number(await field(p,'start').inputValue());
+  await p.getByRole('button',{name:'start plus half a second'}).click();
+  assert.equal(Number(await field(p,'start').inputValue()), before + 0.5);
+  for (const key of ['.', ',', '[', ']']) await p.keyboard.press(key);
+  assert.equal(Number(await field(p,'start').inputValue()), before + 0.5);
+  await field(p,'start').fill('0,137');
+  await field(p,'end').fill('1.843');
+  const sent = p.waitForRequest(annotation);
+  await accept(p).click();
+  const body = (await sent).postDataJSON();
+  assert.deepEqual([body.corrected_start_seconds, body.corrected_end_seconds], [0.137, 1.843]);
+  await p.getByText('Candidate accepted.',{exact:true}).waitFor({state:'attached'});
+  await p.reload();
+  await showReview(p);
+  await reviewRows(p).first().click();
+  assert.equal(await field(p,'start').inputValue(), '0.137');
+  assert.equal(await field(p,'end').inputValue(), '1.843');
+  console.log('PASS seconds mode is unchanged for a video without a frame index');
 }
 
 async function pendingUpload(s, p, project) {
@@ -597,8 +823,8 @@ async function datasetLifecycle(s, p, fixture) {
   await p.getByRole('link',{name:'Review candidates'}).click();
   await showReview(p);
   await p.waitForFunction(() => document.querySelector('video')?.readyState >= 1);
-  assert.match(await p.locator('video').getAttribute('src'), /^blob:/);
-  await p.waitForFunction(() => Math.abs(document.querySelector('video').currentTime - Number(document.querySelector('#bound-start').value)) < 0.1);
+  assert.match(await p.locator('video').getAttribute('src'), /^\/api\/v1\/videos\/\d+\/stream$/);
+  await p.waitForFunction(startShown,FPS);
   const legend = p.getByRole('list',{name:'Video timeline legend'});
   const themeToggle = p.getByRole('button',{name:/Switch to .* theme/});
   for (let theme = 0; theme < 2; theme++) {
@@ -611,11 +837,11 @@ async function datasetLifecycle(s, p, fixture) {
   const previewButton = p.getByRole('button',{name:'Proposal preview',exact:true});
   await previewButton.click();
   await p.waitForFunction(() => document.querySelector('video')?.readyState >= 1);
-  assert.match(await p.locator('video').getAttribute('src'), /^blob:/);
+  assert.match(await p.locator('video').getAttribute('src'), /^\/api\/v1\/candidates\/\d+\/clip$/);
   const preview = await p.getByText(/ · Stored preview /).innerText();
   const currentStart = Number(await field(p,'start').inputValue());
   const candidates = await s.json('get','/searches/'+result.id+'/candidates',200,{headers:admin});
-  const selected = candidates.find(row => row.start_seconds === currentStart);
+  const selected = candidates.find(row => Math.round(row.start_seconds * FPS) === currentStart);
   await p.waitForFunction(offset => {
     const clock = document.querySelector('.player__meta .tabular').textContent.split(':').map(Number);
     const seconds = clock.reduce((s, part) => s * 60 + part, 0);
@@ -624,8 +850,8 @@ async function datasetLifecycle(s, p, fixture) {
   const start = selected.preview_start_seconds >= 1 ? 0 : 11;
   assert.ok(start + 1 <= selected.preview_start_seconds || start >= selected.preview_end_seconds);
   await p.getByRole('checkbox',{name:'Go to the next unreviewed after a decision'}).uncheck();
-  await field(p,'start').fill(String(start));
-  await field(p,'end').fill(String(start + 1));
+  await field(p,'start').fill(String(start * FPS));
+  await field(p,'end').fill(String((start + 1) * FPS - 1));
   await accept(p).click();
   await p.getByText(/Saved annotation · /).waitFor();
   const savedNote = await note(p).inputValue();
@@ -635,6 +861,7 @@ async function datasetLifecycle(s, p, fixture) {
   await p.getByText(/Saved annotation · /).waitFor();
   assert.equal(await p.getByText(/ · Stored preview /).innerText(),preview);
   await p.getByRole('button',{name:'Full video',exact:true}).click();
+  // The start frame's centre, a hair into the second the bound names.
   await p.waitForFunction(t => Math.abs(document.querySelector('video').currentTime - t) < .1 &&
     document.querySelector('video').readyState >= 1,start);
   const all = await s.json('post',base+'/searches',202,{headers:admin,data:{prompt:'Both sources',adapter_name:'mock'}});
@@ -1206,10 +1433,19 @@ async function annotatorAccess(s,p,fixture) {
         }
         return require('./webdriver.cjs')(s, project, email, secret, token => expire(s, token), management, {adminEmail:emailA, failJob:id => dbEdit(s, "UPDATE processing_jobs SET status='failed', error_message='Synthetic worker failure' WHERE id=? AND status='canceled'", String(id))});
       }
+      if (process.argv.includes('--frame-review')) {
+        await context(s, async (_,p)=>frameReview(s,p,await makeFixtures(s,'blocks')));
+        await context(s, async (_,p)=>unitToggle(s,p,await makeFixtures(s,'blocks')));
+      await context(s, async (_,p)=>secondsReview(s,p,await makeFixtures(s,'webm')));
+        return;
+      }
       if (process.argv.includes('--review-ux')) {
         const exportFixture = await makeFixtures(s);
         await context(s, (_,p)=>checkTimestamp(s,p,exportFixture));
         console.log('PASS authenticated dataset export ZIP and timestamp recovery');
+        await context(s, async (_,p)=>frameReview(s,p,await makeFixtures(s,'blocks')));
+        await context(s, async (_,p)=>unitToggle(s,p,await makeFixtures(s,'blocks')));
+      await context(s, async (_,p)=>secondsReview(s,p,await makeFixtures(s,'webm')));
         await context(s, (ctx,p)=>reviewCache(s,ctx,p,project));
         await context(s, (ctx,p)=>tabDrafts(s,ctx,p,project));
         await context(s, (_,p)=>pendingUpload(s,p,project));
@@ -1233,6 +1469,9 @@ async function annotatorAccess(s,p,fixture) {
       await reviewIntegrity(s,await makeFixtures(s));
       await context(s, (_,p)=>checkTimestamp(s,p,project));
       console.log('PASS reauthentication, pending save, SQLite and OpenLABEL');
+      await context(s, async (_,p)=>frameReview(s,p,await makeFixtures(s,'blocks')));
+      await context(s, async (_,p)=>unitToggle(s,p,await makeFixtures(s,'blocks')));
+      await context(s, async (_,p)=>secondsReview(s,p,await makeFixtures(s,'webm')));
       await context(s, (ctx,p)=>tabDrafts(s,ctx,p,project));
       await context(s, (_,p)=>pendingUpload(s,p,project));
       console.log('PASS pending upload canceled on heartbeat 503');

@@ -10,14 +10,23 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import Protocol
 
+from ..frames import frame_select_window
 from ..validation import round_seconds
+from .frame_index import FRAME_ACCURATE_EXTENSIONS, FrameIndex, analyse_frame_index, parse_framemd5
+
+logger = logging.getLogger(__name__)
+
+#: A demux-only pass reads container metadata, not pixels: seconds for an 800 MB file.
+FRAME_INDEX_TIMEOUT_SECONDS = 180
 
 
 class MediaError(Exception):
@@ -34,6 +43,8 @@ class VideoMetadata:
     height: int | None
     fps: float | None
     codec: str | None
+    #: Number of frames when the video is frame-accurate (``fps`` is then exact), else None.
+    frame_count: int | None = None
 
 
 class MediaProbe(Protocol):
@@ -42,6 +53,12 @@ class MediaProbe(Protocol):
 
 class ClipExtractor(Protocol):
     def extract(self, source: Path, destination: Path, start: float, end: float) -> None: ...
+
+    def extract_frames(
+        self, source: Path, destination: Path, first: int, last: int, fps: float
+    ) -> None:
+        """Cut exactly source frames ``first..last`` (inclusive) of a frame-accurate video."""
+        ...
 
 
 class FrameExtractor(Protocol):
@@ -91,14 +108,65 @@ class FFmpegMediaProbe:
         if not duration:
             raise MediaError("MEDIA_PROBE_FAILED", "video duration is missing or zero")
         size = meta.get("size") or (None, None)
-        fps = meta.get("fps")
+        fps = float(meta["fps"]) if meta.get("fps") else None
+        frame_count: int | None = None
+        index = self.frame_index(path)
+        if index is not None:
+            # imageio rounds fps to 2 decimals (23.976 -> 23.98), which drifts ~7 frames
+            # over 30 min; the container timestamps give the exact rate.
+            fps, frame_count = index.fps, index.frame_count
         return VideoMetadata(
             duration_seconds=round_seconds(float(duration)),
             width=int(size[0]) if size and size[0] else None,
             height=int(size[1]) if size and size[1] else None,
-            fps=float(fps) if fps else None,
+            fps=fps,
             codec=meta.get("codec"),
+            frame_count=frame_count,
         )
+
+    def frame_index(self, path: Path) -> FrameIndex | None:
+        """Frame count and exact fps if the video is frame-accurate, else ``None``.
+
+        Never raises: this pass only upgrades the review UI, so a timeout or an ffmpeg
+        error must not fail an upload.
+        """
+        if path.suffix.lower() not in FRAME_ACCURATE_EXTENSIONS:
+            return None
+        try:
+            ffmpeg = resolve_ffmpeg_binary(self._ffmpeg)
+            result = subprocess.run(
+                [
+                    ffmpeg,
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    # Raw container timestamps: without it ffmpeg re-bases the stream to
+                    # start at 0 and a video that starts late would look frame-accurate.
+                    "-copyts",
+                    "-i",
+                    str(path),
+                    "-map",
+                    "0:v:0",
+                    "-c",
+                    "copy",
+                    "-f",
+                    "framemd5",
+                    "-",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=FRAME_INDEX_TIMEOUT_SECONDS,
+                check=False,
+            )
+            if result.returncode != 0:
+                return None
+            parsed = parse_framemd5(result.stdout)
+            if parsed is None:
+                return None
+            return analyse_frame_index(path.suffix, *parsed)
+        except (MediaError, OSError, subprocess.SubprocessError, ValueError) as exc:
+            logger.warning("frame index unavailable for %s: %s", path.name, exc)
+            return None
 
 
 class FFmpegClipExtractor:
@@ -142,6 +210,53 @@ class FFmpegClipExtractor:
             "+faststart",
             str(destination),
         ]
+        self._run(command, destination)
+
+    def extract_frames(
+        self, source: Path, destination: Path, first: int, last: int, fps: float
+    ) -> None:
+        """Cut exactly frames ``first..last`` (inclusive) of a frame-accurate video.
+
+        Frames are chosen by their *original* timestamps, so the result does not depend
+        on how precisely ``-ss`` seeks (that differs between ffmpeg versions and loses a
+        frame when the millisecond-rounded value lands past it):
+
+        * ``-copyts`` keeps source timestamps, ``-ss``/``-t`` before ``-i`` only narrow what is read
+          (one second of slack each side, so seek precision cannot matter);
+        * ``select`` keeps frames with ``start <= t < end`` where the bounds sit half a
+          frame outside the first and last frame (``frames.frame_select_window``);
+         * ``setpts=N/fps/TB`` restamps the kept frames on the exact frame grid, so source
+           jitter cannot make the encoder duplicate or drop one;
+        * audio is trimmed to the same frame edges and restarted at zero.
+
+        Uses only options present in ffmpeg 4.4 through 9 (no ``-vsync`` / ``-fps_mode``).
+        """
+        if last < first or first < 0 or fps <= 0:
+            raise MediaError("INVALID_CLIP_INTERVAL", f"invalid frame range {first}-{last}")
+        begin, end = frame_select_window(first, last, fps)
+        rate = Fraction(fps).limit_denominator(100000)
+        rate_text = f"{rate.numerator}/{rate.denominator}"
+        read_from = max(0.0, begin - 1.0)
+        read_for = end - read_from + 1.0
+        command = [
+            resolve_ffmpeg_binary(self._ffmpeg), "-hide_banner", "-loglevel", "error", "-y",
+            "-copyts", "-ss", f"{read_from:.3f}", "-t", f"{read_for:.3f}",
+            "-i", str(source),
+            "-vf",
+            f"select='gte(t,{begin:.6f})*lt(t,{end:.6f})',setpts=N/({rate_text})/TB,"
+            "scale='min(1280,iw)':-2",
+            "-af", f"atrim=start={first / fps:.6f}:end={(last + 1) / fps:.6f},asetpts=PTS-STARTPTS",
+            # Do NOT force `-r`/CFR here.  The frames already carry exact timestamps
+            # from setpts; forcing a CFR pass made ffmpeg 9 duplicate jittered frames
+            # that sit near the half-frame boundary (e.g. 35,35 instead of 35).
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
+            "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",
+            str(destination),
+        ]  # fmt: skip
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        self._run(command, destination)
+
+    def _run(self, command: list[str], destination: Path) -> None:
         try:
             result = subprocess.run(
                 command, capture_output=True, text=True, timeout=self._timeout, check=False
@@ -193,9 +308,7 @@ class FFmpegClipExtractor:
             raise MediaError("FFMPEG_NOT_FOUND", f"could not start ffmpeg: {exc}") from exc
         if result.returncode != 0 or not destination.exists():
             tail = (result.stderr or "").strip().splitlines()[-3:]
-            raise MediaError(
-                "THUMBNAIL_EXTRACTION_FAILED", "ffmpeg failed: " + " | ".join(tail)
-            )
+            raise MediaError("THUMBNAIL_EXTRACTION_FAILED", "ffmpeg failed: " + " | ".join(tail))
 
 
 class UnavailableMediaProbe:

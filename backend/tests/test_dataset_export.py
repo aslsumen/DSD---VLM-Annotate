@@ -8,7 +8,7 @@ import json
 import zipfile
 
 from app import db
-from app.models import DatasetExport, ProcessingJob
+from app.models import DatasetExport, ProcessingJob, Video
 from sqlalchemy import select
 from tests.conftest import (
     accept_invitation,
@@ -87,7 +87,7 @@ def test_dataset_export_carries_search_prompt_and_corrected_bounds(client, worke
     assert "reviewer" not in item and "reviewed_at" in item
 
     (row,) = rows
-    assert list(row)[-1] == "prompt" and row["prompt"] == PROMPT
+    assert list(row)[-3:] == ["prompt", "start_frame", "end_frame"] and row["prompt"] == PROMPT
     assert row["action_name"] == "Waves"
     assert (float(row["start_seconds"]), float(row["end_seconds"])) == corrected
     assert "reviewer" not in row and "reviewed_at" in row
@@ -337,3 +337,152 @@ def test_export_collapses_an_identical_title_and_prompt_to_one_label(client, wor
     # The action key is a slug plus the candidate id, never a concatenation of
     # the short name and the prompt.
     assert action["name"] == f"a_person_opens_a_door_{item['candidate_id']}"
+
+
+def _export_archive(client, worker, dataset_id: int, **body) -> zipfile.ZipFile:
+    created = client.post(f"/api/v1/datasets/{dataset_id}/exports", json=body)
+    assert created.status_code == 202, created.text
+    assert worker.run_once() is True
+    download = client.get(f"/api/v1/exports/{created.json()['export']['id']}/download")
+    assert download.status_code == 200
+    return zipfile.ZipFile(io.BytesIO(download.content))
+
+
+def test_export_cuts_clips_at_final_interval(client, worker, extractor) -> None:
+    dataset, _, candidates = _search_with_candidates(client, worker)
+    first, second = candidates[0], candidates[1]
+    corrected = (first["start_seconds"] + 0.5, first["end_seconds"] - 0.5)
+    client.put(
+        f"/api/v1/candidates/{first['id']}/annotation",
+        json={
+            "verdict": "true_positive",
+            "corrected_start_seconds": corrected[0],
+            "corrected_end_seconds": corrected[1],
+        },
+    )
+    extractor.calls.clear()
+
+    with _export_archive(client, worker, dataset["id"], include_unreviewed=True) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        names = set(archive.namelist())
+        csv_rows = list(csv.DictReader(io.StringIO(archive.read("labels.csv").decode())))
+        readme = archive.read("README.txt").decode()
+    assert manifest["schema_version"] == "1.2"
+    assert "schema_version=1.2" in readme
+    by_id = {item["candidate_id"]: item for item in manifest["items"]}
+    assert len(by_id) == len(candidates)
+
+    # Corrected item: cut at the corrected bounds, not the padded/capped preview.
+    edited = by_id[first["id"]]
+    assert edited["clip"] == {
+        "file": f"clips/candidate_{first['id']:05d}.mp4",
+        "status": "ready",
+        "start_seconds": corrected[0],
+        "end_seconds": corrected[1],
+    }
+    assert edited["clip"]["file"] in names
+    assert corrected in extractor.calls
+    # Unreviewed item: cut at the proposal bounds.
+    plain = by_id[second["id"]]["clip"]
+    assert (plain["start_seconds"], plain["end_seconds"]) == (
+        second["start_seconds"],
+        second["end_seconds"],
+    )
+    assert plain["status"] == "ready" and plain["file"] in names
+    # One cut per item, each exactly at that item's final interval.
+    assert sorted(extractor.calls) == sorted(
+        (i["final"]["start_seconds"], i["final"]["end_seconds"]) for i in manifest["items"]
+    )
+    assert all(
+        (i["clip"]["start_seconds"], i["clip"]["end_seconds"])
+        == (i["final"]["start_seconds"], i["final"]["end_seconds"])
+        for i in manifest["items"]
+    )
+    assert {r["clip_file"] for r in csv_rows} == {i["clip"]["file"] for i in by_id.values()}
+    # The review-time preview clips are no longer copied into the archive.
+    assert {n for n in names if n.startswith("clips/")} == {
+        i["clip"]["file"] for i in by_id.values()
+    }
+
+
+def test_export_does_not_cap_a_long_final_interval(client, worker, extractor, settings) -> None:
+    dataset, _, candidates = _search_with_candidates(client, worker)
+    first = candidates[0]
+    long_interval = (10.0, 10.0 + settings.clip_max_duration_seconds * 3)  # 270 s > the 90 s cap
+    assert (
+        client.put(
+            f"/api/v1/candidates/{first['id']}/annotation",
+            json={
+                "verdict": "true_positive",
+                "corrected_start_seconds": long_interval[0],
+                "corrected_end_seconds": long_interval[1],
+            },
+        ).status_code
+        == 200
+    )
+    extractor.calls.clear()
+
+    with _export_archive(client, worker, dataset["id"]) as archive:
+        (item,) = json.loads(archive.read("manifest.json"))["items"]
+    assert extractor.calls == [long_interval]
+    assert item["clip"]["status"] == "ready"
+    assert item["clip"]["end_seconds"] - item["clip"]["start_seconds"] == 270.0
+
+
+def test_export_survives_one_failed_clip(client, worker, extractor) -> None:
+    dataset, _, candidates = _search_with_candidates(client, worker)
+    bad = candidates[0]
+    extractor.fail_on = {(bad["start_seconds"], bad["end_seconds"])}
+
+    created = client.post(
+        f"/api/v1/datasets/{dataset['id']}/exports", json={"include_unreviewed": True}
+    )
+    assert worker.run_once() is True
+    export = client.get(f"/api/v1/exports/{created.json()['export']['id']}").json()
+    assert export["status"] == "ready"  # one bad cut never fails the export
+    with _export_archive(client, worker, dataset["id"], include_unreviewed=True) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        names = set(archive.namelist())
+        csv_rows = {
+            int(r["candidate_id"]): r
+            for r in csv.DictReader(io.StringIO(archive.read("labels.csv").decode()))
+        }
+        root = json.loads(archive.read("openlabel.json"))["openlabel"]
+    by_id = {item["candidate_id"]: item["clip"] for item in manifest["items"]}
+    assert by_id[bad["id"]] == {
+        "file": None,
+        "status": "failed",
+        "start_seconds": bad["start_seconds"],
+        "end_seconds": bad["end_seconds"],
+    }
+    assert f"clips/candidate_{bad['id']:05d}.mp4" not in names
+    assert csv_rows[bad["id"]]["clip_file"] == ""
+    text = {e["name"] for e in root["actions"][str(bad["id"])]["action_data"]["text"]}
+    assert "clip_file" not in text
+    for candidate in candidates[1:]:
+        assert by_id[candidate["id"]]["status"] == "ready"
+        assert by_id[candidate["id"]]["file"] in names
+
+
+def test_export_leaves_no_temp_files_and_reports_missing_source(
+    client, worker, extractor, settings
+) -> None:
+    dataset, _, candidates = _search_with_candidates(client, worker)
+    extractor.fail = True  # every cut fails, after the extractor may have touched the temp dir
+    with _export_archive(client, worker, dataset["id"], include_unreviewed=True) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        assert not [n for n in archive.namelist() if n.startswith("clips/")]
+    assert {i["clip"]["status"] for i in manifest["items"]} == {"failed"}
+    assert manifest["item_count"] == len(candidates)
+    assert not list(settings.storage_root.glob("tmp*"))  # TemporaryDirectory removed with its cuts
+
+    # The source file vanished from storage: the cut fails cleanly, the export still succeeds.
+    extractor.fail = False
+    extractor.calls.clear()
+    with db.SessionLocal() as session:
+        for video in session.scalars(select(Video)):
+            (settings.storage_root / video.storage_key).unlink()
+    with _export_archive(client, worker, dataset["id"], include_unreviewed=True) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+    assert extractor.calls == []
+    assert {i["clip"]["status"] for i in manifest["items"]} == {"failed"}

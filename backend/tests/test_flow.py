@@ -157,7 +157,12 @@ def test_export_zip_contains_verified_labels_and_clips(client, worker) -> None:
         assert manifest["item_count"] == 1
         item = manifest["items"][0]
         assert item["verdict"] == "true_positive"
-        assert item["final"] == {"start_seconds": 100.0, "end_seconds": 105.0}
+        assert item["final"] == {
+            "start_seconds": 100.0,
+            "end_seconds": 105.0,
+            "start_frame": None,
+            "end_frame": None,
+        }
         assert item["proposal"]["start_seconds"] == keep["start_seconds"]
         assert item["provenance"]["mock"] is True
         labels = archive.read("labels.csv").decode()
