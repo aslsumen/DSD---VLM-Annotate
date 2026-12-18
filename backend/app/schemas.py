@@ -486,6 +486,9 @@ class SearchOut(BaseModel):
     running_videos: int = 0
     done_videos: int = 0
     failed_videos: int = 0
+    #: Subset of failed_videos whose job was canceled (kept for API compatibility:
+    #: an all-canceled search still has status "failed" with "Job canceled").
+    canceled_videos: int = 0
     candidates_total: int = 0
     reviewed_total: int = 0
     # Mean per-video progress (done/failed = 1, queued = 0, running = job progress).

@@ -792,9 +792,12 @@ async function datasetLifecycle(s, p, fixture) {
   await p.getByText('Canceled',{exact:true}).first().waitFor();
   await p.getByText('Search canceled',{exact:true}).waitFor();
   await p.getByText('2 canceled',{exact:true}).waitFor();
+  assert.equal(await p.getByRole('button',{name:'Retry canceled'}).count(),1);
   assert.equal(await p.getByRole('button',{name:'Retry failed videos'}).count(),0);
   await p.goto(s.base + '/#/workspace' + base);
-  await p.getByText('2 did not complete',{exact:true}).waitFor();
+  // Dataset history shows Canceled too (old ownership-era "did not complete" is gone).
+  await p.getByText('2 canceled',{exact:true}).waitFor();
+  assert.equal(await p.getByText('2 did not complete',{exact:true}).count(),0);
   await p.route(s.base+s.api('/searches/'+result.id),async route => {
     const response = await route.fetch();
     const detail = await response.json();
@@ -811,13 +814,19 @@ async function datasetLifecycle(s, p, fixture) {
   await p.getByText('1 canceled · 1 failed · Synthetic worker failure',{exact:true}).waitFor();
   const [retried] = await Promise.all([
     p.waitForResponse(r => r.url().endsWith('/retry')),
-    p.getByRole('button',{name:'Retry failed videos'}).click(),
+    p.getByRole('button',{name:'Retry failed & canceled'}).click(),
   ]);
   const updated = await retried.json();
-  assert.equal(updated.queued_videos,1);
+  // Phase 4 retry re-opens both failed and canceled videos (independent of the old
+  // owner-based retry that left canceled rows stopped).
+  assert.equal(updated.queued_videos,2);
   assert.notEqual(updated.videos[0].job_id,failed);
-  assert.equal(updated.videos[1].job_id,result.videos[1].job_id);
+  assert.notEqual(updated.videos[1].job_id,result.videos[1].job_id);
+  // Stop the second replacement before the worker runs so the first can still
+  // demonstrate a real partial-results state and stage detail.
+  await s.call('post','/jobs/'+updated.videos[1].job_id+'/cancel',200,{headers:admin});
   await s.worker();
+  await p.reload();
   await p.getByText('Partial results',{exact:true}).waitFor();
   await p.getByText(/1 canceled\. Results from completed videos/).waitFor();
   // Per-video stage detail: expandable, recorded for the finished video, no extra table row while collapsed.
@@ -1210,14 +1219,18 @@ async function reviewRaces(s, fixture) {
     await head(p,'Datasets').waitFor();
     await p.goto(s.base+'/'+fixture.review);
     await reviewRows(p).first().click();
-    await p.getByText('This decision is read-only for your account.').waitFor();
+    // Independent annotations: the previous account's saved verdict must not be
+    // projected to the next account as a read-only decision or stale draft.
+    await p.waitForFunction(()=>document.querySelector('#review-note') !== null);
+    assert.equal(await p.getByText('This decision is read-only for your account.').count(),0);
+    assert.notEqual(await note(p).inputValue(),'pending at logout');
     await p.evaluate(()=>window.finishOldSession());
     await turns(p);
     assert.equal(await p.getByText('Your draft is preserved').count(),0);
-    assert.equal(await accept(p).count(),0);
+    assert.notEqual(await note(p).inputValue(),'pending at logout');
     assert.equal(await p.getByRole('button',{name:/Clear decision/}).count(),0);
   });
-  console.log('PASS pending write isolated across logout and account switch');
+  console.log('PASS pending write isolated across logout and account switch (independent annotations)');
   assert.deepEqual(failures,[]);
   await queueIsolation(s,fixture);
 }
@@ -1225,6 +1238,7 @@ async function reviewRaces(s, fixture) {
 async function reviewIntegrity(s, fixture) {
   const admin = await login(s);
   const member = await login(s,emailB);
+  const admin2 = await login(s);
   const peerEmail = 'review-peer@example.test';
   const invitation = await s.json('post','/auth/invitations',201,{
     headers:auth(admin),data:{email:peerEmail,role:'annotator'},
@@ -1233,83 +1247,97 @@ async function reviewIntegrity(s, fixture) {
     data:{token:invitation.token,full_name:'Peer reviewer',password:secret},
   });
   await s.call('post','/datasets/'+fixture.id+'/members',201,{headers:auth(admin),data:{email:peerEmail}});
+  const all = await s.json('get','/searches/'+fixture.searchId+'/candidates',200,{headers:auth(admin)});
+  assert.ok(all.length > 1, 'fixture needs multiple candidates');
+  const memberId = (await s.json('get','/auth/me',200,{headers:auth(member)})).id;
+  const adminId = (await s.json('get','/auth/me',200,{headers:auth(admin)})).id;
 
-  // The browser holds an unreviewed draft. Deliver its PUT after the other member commits.
-  for (const [actor,status] of [[admin,412],[peer.access_token,403]]) {
-    await context(s, async (_,p) => {
-      await open(s,p,fixture.review,actor);
-      await note(p).fill('losing first draft');
-      await p.getByRole('checkbox',{name:/Go to the next/}).uncheck();
-      let winner, tag, candidatePath;
-      await p.route('**/annotation',async route=>{
-        const req = route.request();
-        assert.equal(req.headers()['if-none-match'],'*');
-        assert.equal(req.headers()['if-match'],undefined);
-        candidatePath = new URL(req.url()).pathname.replace('/api/v1','').replace('/annotation','');
-        const result = await s.call('put',candidatePath+'/annotation',200,{
-          headers:{...auth(member),'If-None-Match':'*'},data:{verdict:'false_positive',note:'first winner'},
-        });
-        tag = result.headers().etag;
-        assert.match(tag,/^"\d+"$/);
-        winner = (await result.json()).annotation;
-        await route.continue();
-      },{times:1});
-      let writes = 0;
-      p.on('request',req=>{ if (req.method()==='PUT' && req.url().endsWith('/annotation')) writes++; });
-      const [rejected] = await Promise.all([
-        p.waitForResponse(r=>r.request().method()==='PUT' && r.url().endsWith('/annotation')), accept(p).click(),
-      ]);
-      assert.equal(rejected.status(),status);
-      assert.equal(rejected.request().postDataJSON().note,'losing first draft');
-      const error = await rejected.json();
-      const recover = p.getByRole('button',{name:'Use my draft with this version'});
-      if (status===403) {
-        assert.equal(error.code,'REVIEW_FORBIDDEN');
-        assert.equal(error.details.owner,winner.reviewer);
-        await p.getByText('This decision is read-only for your account.').waitFor();
-        assert.equal(await recover.count(),0);
-      } else {
-        assert.equal(error.code,'REVIEW_STALE_WRITE');
-        assert.deepEqual(error.details.current,winner);
-        await recover.click();
-      }
-      assert.equal(await note(p).inputValue(),'losing first draft');
-      assert.equal(writes,1);
-      const current = await s.call('get',candidatePath,200,{headers:auth(admin)});
-      // The quoted review_version and the complete annotation (including ownership) must survive.
-      assert.equal(current.headers().etag,tag);
-      assert.deepEqual((await current.json()).annotation,winner);
-      await s.call('delete',candidatePath+'/annotation',204,{headers:{...auth(admin),'If-Match':tag}});
+  // Independent rows: member reviews every candidate; the admin browser must see
+  // them all as unreviewed, accept one for the admin's own row, and clearing the
+  // admin's row must leave the member's decisions intact.
+  for (const candidate of all) {
+    await s.call('put','/candidates/'+candidate.id+'/annotation',200,{
+      headers:{...auth(member),'If-None-Match':'*'},data:{verdict:'false_positive',note:'member first'},
     });
   }
-  const [candidate] = await s.json('get','/searches/'+fixture.searchId+'/candidates',200,{headers:auth(admin)});
-  const detail = '/candidates/'+candidate.id;
-  const path = detail+'/annotation';
+  let targetId;
+  await context(s, async (_,p) => {
+    await open(s,p,fixture.review,admin);
+    await reviewRows(p).first().click();
+    await p.waitForFunction(()=>document.querySelector('#review-note') !== null);
+    assert.equal(await note(p).inputValue(),'');
+    assert.equal(await p.getByText('This decision is read-only for your account.').count(),0);
+    // Keep the same candidate selected after saving, then clear the admin's row.
+    await p.getByRole('checkbox',{name:/Go to the next/}).uncheck();
+    await note(p).fill('admin independent');
+    const [decision] = await Promise.all([
+      p.waitForResponse(r=>r.request().method()==='PUT' && r.url().endsWith('/annotation')), accept(p).click(),
+    ]);
+    assert.equal(decision.status(),200);
+    const targetPath = new URL(decision.url()).pathname;
+    targetId = Number(targetPath.match(/\/candidates\/(\d+)\/annotation$/)[1]);
+    const saved = await decision.json();
+    assert.equal(saved.annotation.note,'admin independent');
+    assert.equal(saved.annotation.reviewer_user_id,adminId);
+    const adminView = await s.json('get','/candidates/'+targetId,200,{headers:auth(admin)});
+    assert.equal(adminView.annotation.note,'admin independent');
+    const memberView = await s.json('get','/candidates/'+targetId,200,{headers:auth(member)});
+    assert.equal(memberView.annotation.note,'member first');
+    assert.equal(memberView.annotation.verdict,'false_positive');
+    assert.equal(memberView.annotation.reviewer_user_id,memberId);
+    assert.notEqual(adminView.annotation.reviewer_user_id,memberId);
+
+    const [cleared] = await Promise.all([
+      p.waitForResponse(r=>r.request().method()==='DELETE' && r.url().endsWith('/annotation')),
+      p.getByRole('button',{name:/Clear decision/}).click(),
+    ]);
+    assert.equal(cleared.status(),204);
+    await p.getByText('Decision cleared. Candidate is unreviewed again.').waitFor({state:'attached'});
+    assert.equal((await s.json('get','/candidates/'+targetId,200,{headers:auth(admin)})).annotation,null);
+    assert.equal((await s.json('get','/candidates/'+targetId,200,{headers:auth(member)})).annotation.note,'member first');
+  });
+  for (const candidate of all) {
+    await s.call('delete','/candidates/'+candidate.id+'/annotation',204,{headers:auth(member)});
+  }
+  for (const candidate of all) {
+    assert.equal((await s.json('get','/candidates/'+candidate.id,200,{headers:auth(admin)})).annotation,null);
+    assert.equal((await s.json('get','/candidates/'+candidate.id,200,{headers:auth(member)})).annotation,null);
+  }
+  console.log('PASS independent reviewer rows: no cross-user leak, clear keeps the other row');
+
+  // Two annotators' first saves on the same candidate both succeed independently.
+  const path = '/candidates/'+targetId+'/annotation';
+  const detail = '/candidates/'+targetId;
   const racers = [member,peer.access_token];
   const identities = await Promise.all(racers.map(token=>s.json('get','/auth/me',200,{headers:auth(token)})));
   const replies = await Promise.all(racers.map((token,i)=>fetch(s.base+s.api(path),{
     method:'PUT',headers:{...auth(token),'content-type':'application/json','If-None-Match':'*'},
     body:JSON.stringify({verdict:'true_positive',note:'parallel reviewer '+i}),
   })));
-  assert.deepEqual(replies.map(r=>r.status).sort(),[200,403]);
-  const index = replies.findIndex(r=>r.ok);
-  const created = await replies[index].json();
-  const denied = await replies[1-index].json();
-  assert.equal(denied.code,'REVIEW_FORBIDDEN');
-  assert.equal(denied.details.owner,identities[index].full_name);
-  assert.equal(created.annotation.reviewer_user_id,identities[index].id);
-  assert.equal(created.annotation.note,'parallel reviewer '+index);
-  const confirmed = await s.call('get',detail,200,{headers:auth(admin)});
-  const version = confirmed.headers().etag;
-  assert.equal(version,replies[index].headers.get('etag'));
-  assert.deepEqual((await confirmed.json()).annotation,created.annotation);
-  await s.call('delete',path,204,{headers:{...auth(admin),'If-Match':version}});
-  console.log('PASS parallel annotator creates: 200/403, winner identity and review version preserved');
+  assert.deepEqual(replies.map(r=>r.status).sort(),[200,200]);
+  const replyTags = replies.map(r=>r.headers.get('etag'));
+  for (const [index, response] of replies.entries()) {
+    const created = await response.json();
+    assert.equal(created.annotation.reviewer_user_id,identities[index].id);
+    assert.equal(created.annotation.note,'parallel reviewer '+index);
+    const own = await s.json('get',detail,200,{headers:auth(racers[index])});
+    assert.equal(own.annotation.note,'parallel reviewer '+index);
+  }
+  const adminAfterParallel = await s.json('get',detail,200,{headers:auth(admin)});
+  assert.equal(adminAfterParallel.annotation,null);
+  for (const [index, token] of racers.entries()) {
+    assert.ok(replyTags[index]);
+    await s.call('delete',path,204,{headers:{...auth(token),'If-Match':replyTags[index]}});
+    assert.equal((await s.json('get',detail,200,{headers:auth(token)})).annotation,null);
+  }
+  console.log('PASS parallel annotator creates: 200/200, independent rows preserved');
+
+  // Same-user stale edit, draft preservation/recovery and clear/recreate race.
   const save = (token, note, tag) => s.call('put',path,200,{
     headers:{...auth(token), ...(tag ? {'If-Match':tag} : {})},data:{verdict:'true_positive',note},
   });
+  const first = await save(admin,'original owner');
   await context(s, async (_,p) => {
-    const first = await save(member,'original owner');
     await p.route('**'+detail,async route=>{
       const response = await route.fetch();
       const headers = {...response.headers()};
@@ -1318,13 +1346,14 @@ async function reviewIntegrity(s, fixture) {
     },{times:1});
     await open(s,p,fixture.review,admin);
     await p.getByRole('tab',{name:/^Accepted/}).click();
+    await reviewRows(p).first().click();
     const reload = p.getByRole('button',{name:'Reload decision'});
     await reload.waitFor();
     assert.ok(await accept(p).isDisabled());
     await reload.click();
     await note(p).fill('my unsaved draft');
     await p.getByRole('checkbox',{name:/Go to the next/}).uncheck();
-    await save(member,'newer saved note',first.headers().etag);
+    await save(admin2,'newer saved note',first.headers().etag);
     const [stale] = await Promise.all([
       p.waitForResponse(r=>r.url().endsWith(path) && r.request().method()==='PUT'), accept(p).click(),
     ]);
@@ -1335,39 +1364,25 @@ async function reviewIntegrity(s, fixture) {
     assert.ok(await accept(p).isDisabled());
     await recover.click();
     assert.equal((await s.json('get',detail,200,{headers:auth(admin)})).annotation.note,'newer saved note');
-    await context(s, async (_,other) => {
+
+    // A different reviewer never sees the admin's accepted decision in their list.
+    await context(s, async (_,other)=>{
       await open(s,other,fixture.review,member);
       await other.getByRole('tab',{name:/^Accepted/}).click();
-      await note(other).fill('former owner draft');
-      const [success] = await Promise.all([
-        p.waitForResponse(r=>r.url().endsWith(path) && r.request().method()==='PUT'), accept(p).click(),
-      ]);
-      assert.equal(success.status(),200);
-      const saved = await s.json('get',detail,200,{headers:auth(admin)});
-      assert.equal(saved.annotation.note,'my unsaved draft');
-      assert.equal(saved.annotation.reviewer,'Synthetic Administrator');
-      const [denied] = await Promise.all([
-        other.waitForResponse(r=>r.url().endsWith(path) && r.request().method()==='PUT'), accept(other).click(),
-      ]);
-      assert.equal(denied.status(),403);
-      await other.getByText('This decision is read-only for your account.').waitFor();
-      assert.equal(await note(other).inputValue(),'former owner draft');
-      assert.equal(await other.getByRole('button',{name:'Use my draft with this version'}).count(),0);
-      await other.getByRole('tab',{name:/^Unreviewed/}).click();
-      await note(other).fill('sibling on the same video');
-      await accept(other).click({trial:true});
+      await turns(other);
+      assert.equal(await other.locator('ol.cand-list li').count(),0);
+      assert.equal(await other.getByText('This decision is read-only for your account.').count(),0);
+      assert.equal((await s.json('get',detail,200,{headers:auth(member)})).annotation,null);
     });
-    for (const method of ['put','delete']) {
-      const denied = await s.call(method,path,403,{headers:auth(member),
-        ...(method==='put' ? {data:{verdict:'false_positive'}} : {})});
-      assert.equal((await denied.json()).code,'REVIEW_FORBIDDEN');
-    }
+
+    // External clear of the admin's own row -> stale PUT -> recovery recreates its own row.
     await note(p).fill('draft after external clear');
     const beforeClear = await s.call('get',detail,200,{headers:auth(admin)});
-    await s.call('delete',path,204,{headers:{...auth(admin),'If-Match':beforeClear.headers().etag}});
+    await s.call('delete',path,204,{headers:{...auth(admin2),'If-Match':beforeClear.headers().etag}});
     const [removed] = await Promise.all([
       p.waitForResponse(r=>r.url().endsWith(path) && r.request().method()==='PUT'), accept(p).click(),
     ]);
+    assert.equal(removed.status(),412);
     assert.equal((await removed.json()).details.current,null);
     await recover.click();
     assert.equal(await note(p).inputValue(),'draft after external clear');
@@ -1408,8 +1423,7 @@ async function reviewIntegrity(s, fixture) {
     assert.equal(await p.getByRole('button',{name:'Discard local draft'}).count(),0);
     assert.equal(await note(p).inputValue(),'ordinary access denial');
   });
-  console.log('PASS candidate ownership, conditional conflict recovery, explicit override and clear');
-  await reviewRaces(s, await makeFixtures(s));
+  console.log('PASS same-user stale race, draft recovery, clear/recreate and read-failure paths');
 }
 
 async function annotatorAccess(s,p,fixture) {

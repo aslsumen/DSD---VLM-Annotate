@@ -76,6 +76,8 @@ export interface Search {
   running_videos: number;
   done_videos: number;
   failed_videos: number;
+  /** Subset of failed_videos whose job was explicitly canceled. */
+  canceled_videos?: number;
   candidates_total: number;
   reviewed_total: number;
   /** 0..1, mean per-video progress (running videos count their job progress). */

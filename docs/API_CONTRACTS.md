@@ -350,8 +350,13 @@ tests skip when the provider is unavailable). They are the part to carry into th
 ## 2026-12-18 Phase 4 update — progress, progressive review and restart controls
 
 - **Batch progress:** `SearchOut` / `SearchDetailOut` include `total_videos`, `done_videos`, `queued_videos`,
-  `running_videos`, `failed_videos`, `progress` (0..1 mean job progress; done/failed count 1, queued 0),
+  `running_videos`, `failed_videos`, `canceled_videos` (additive: subset of `failed_videos` whose job was explicitly
+  canceled), `progress` (0..1 mean job progress; done/failed count 1, queued 0),
   plus `started_at` (earliest claimed job) and `elapsed_seconds` (live while active, frozen at the last finish).
+  A canceled row keeps the legacy wire shape `status="failed"` / `error_message="Job canceled"` for backwards
+  compatibility; clients distinguish it through `canceled_videos` (empty all-canceled searches still appear under
+  `?status=failed`). The web client shows **Canceled** in search history and the search page instead of a generic
+  failure, and offers **Retry canceled** / **Retry failed & canceled** without changing the retry endpoint semantics.
 - **Progressive candidates:** `GET /api/v1/searches/{id}/candidates` is available while the batch is `queued` or
   `running`; candidates of completed videos are returned immediately (the search UI offers **Review ready
   candidates**, and the review screen polls every 2.5 s while the search is active).

@@ -49,35 +49,52 @@ async function concurrentReview({server,fixture,admin,annotator,secondAdminSessi
     method:'PUT', headers:{...headers(actor),'content-type':'application/json', ...(tag ? {'If-Match':tag} : {'If-None-Match':'*'})},
     body:JSON.stringify({verdict:'true_positive',note}),
   });
-  const read = () => server.json('get',path,200,{headers:headers(admin)});
-  // Both clients observed absence before either created the annotation.
+  const read = (actor = admin) => server.json('get',path,200,{headers:headers(actor)});
+  // Both clients observed absence before either created an annotation.
   for (const actor of [annotator,admin]) {
     const seen = await server.call('get',path,200,{headers:headers(actor)});
     assert.equal((await seen.json()).annotation,null);
     assert.equal(seen.headers().etag,undefined);
   }
+  // Independent per-reviewer rows: Ana's first save does not block the admin's first save.
   const first = await save(annotator,'first');
   assert.equal(first.status,200);
   assert.ok(first.headers.get('etag'));
-  const delayed = await save(admin,'delayed first save');
-  assert.equal(delayed.status,412);
-  assert.deepEqual((await delayed.json()).details.current,(await first.json()).annotation);
+  const delayed = await save(admin,'admin independent first');
+  assert.equal(delayed.status,200);
+  const adminOwn = await delayed.json();
+  assert.equal(adminOwn.annotation.note,'admin independent first');
+  assert.equal(adminOwn.annotation.reviewer_user_id > 0,true);
+  const anaBeforeResponse = await server.call('get',path,200,{headers:headers(annotator)});
+  const anaBefore = await anaBeforeResponse.json();
+  assert.equal(anaBefore.annotation.note,'first');
+  assert.equal(anaBeforeResponse.headers().etag,first.headers.get('etag'));
 
-  // Use two sessions authorized throughout the race, including after either wins.
-  const detail = await server.call('get',path,200,{headers:headers(admin)});
-  const tag = detail.headers().etag;
-  assert.equal(tag,first.headers.get('etag'));
+  // Same reviewer (admin, two sessions) stale-edit race: one 200, one 412.
+  const detailResponse = await server.call('get',path,200,{headers:headers(admin)});
+  const detail = await detailResponse.json();
+  const tag = detailResponse.headers().etag;
+  assert.ok(tag);
   const responses = await Promise.all([save(admin,'left',tag),save(secondAdminSession,'right',tag)]);
   assert.deepEqual(responses.map(r=>r.status).sort(),[200,412]);
   const winner = responses[0].ok ? 'left' : 'right';
   assert.equal((await responses.find(r=>!r.ok).json()).details.current.note,winner);
-  assert.equal((await read()).annotation.note,winner);
+  assert.equal((await read(admin)).annotation.note,winner);
+  // Ana's row is still untouched by the admin race.
+  assert.equal((await read(annotator)).annotation.note,'first');
   const staleClear = await fetch(url,{method:'DELETE',headers:{...headers(admin),'If-Match':tag}});
   assert.equal(staleClear.status,412);
-  assert.equal((await read()).annotation.note,winner);
+  assert.equal((await read(admin)).annotation.note,winner);
 
+  // Clear the admin's own row; Ana's independent decision survives.
   const latest = responses.find(r=>r.ok).headers.get('etag');
   assert.equal((await fetch(url,{method:'DELETE',headers:{...headers(admin),'If-Match':latest}})).status,204);
+  const cleared = await read(admin);
+  assert.equal(cleared.annotation,null);
+  assert.equal(cleared.review_version,3);
+  assert.equal((await read(annotator)).annotation.note,'first');
+
+  // Two first saves by the same reviewer race on the pair's unique key/clock.
   const competing = await Promise.all([save(admin,'create 0'),save(secondAdminSession,'create 1')]);
   assert.deepEqual(competing.map(r=>r.status).sort(),[200,412]);
   const created = competing.find(r=>r.ok);
@@ -85,13 +102,13 @@ async function concurrentReview({server,fixture,admin,annotator,secondAdminSessi
   const rejected = await competing.find(r=>!r.ok).json();
   assert.equal(rejected.code,'REVIEW_STALE_WRITE');
   assert.deepEqual(rejected.details.current,winnerAnnotation);
-  const after = await server.call('get',path,200,{headers:headers(admin)});
-  assert.equal(after.headers().etag,created.headers.get('etag'));
-  const stored = await after.json();
+  const afterResponse = await server.call('get',path,200,{headers:headers(admin)});
+  assert.equal(afterResponse.headers().etag,created.headers.get('etag'));
+  const stored = await afterResponse.json();
   assert.deepEqual(stored.annotation,winnerAnnotation);
   const obsolete = await save(admin,'stale after recreation',latest);
   assert.equal(obsolete.status,412);
-  assert.equal((await read()).annotation.note,stored.annotation.note);
+  assert.equal((await read(admin)).annotation.note,stored.annotation.note);
 }
 
 async function oldBookmark({server,fixture,admin,open},page) {
@@ -119,7 +136,7 @@ module.exports.runBeta = async function runBeta(env) {
   }
   await check('QA-004 filter and decision target', () => env.context((_,p) => hiddenDecision(env,p)));
   await check('QA-003 feedback immediately after editing', () => env.context((_,p) => immediateValidation(env,p)));
-  await check('REV-3 conditional edit race, stale clear and create-only race', async () => concurrentReview({...env,fixture:await env.freshFixture()}));
+  await check('REV-3 independent reviewers, conditional edit race, stale clear and create-only race', async () => concurrentReview({...env,fixture:await env.freshFixture()}));
   await check('Legacy review bookmark identity', () => env.context((_,p) => oldBookmark(env,p)));
   if (process.argv.includes('--scale')) {
     await check('DS-4 / NFR-4 / NFR-7 scale, restart and media cleanup', () => scaleAndMedia(env));

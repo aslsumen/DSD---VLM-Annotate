@@ -104,6 +104,7 @@ def _aggregate_many(
             "running_videos": 0,
             "done_videos": 0,
             "failed_videos": 0,
+            "canceled_videos": 0,
             "candidates_total": 0,
             "reviewed_total": 0,
             "progress": 0.0,
@@ -120,6 +121,7 @@ def _aggregate_many(
             ProcessingJob.progress,
             ProcessingJob.started_at,
             ProcessingJob.finished_at,
+            ProcessingJob.status,
         )
         .outerjoin(ProcessingJob, ProcessingJob.id == SearchVideo.job_id)
         .where(SearchVideo.search_id.in_(search_ids))
@@ -133,12 +135,14 @@ def _aggregate_many(
     progress_sum: dict[int, float] = dict.fromkeys(search_ids, 0.0)
     starts: dict[int, datetime] = {}
     finishes: dict[int, datetime] = {}
-    for row, job_progress, job_started, job_finished in rows:
+    for row, job_progress, job_started, job_finished, job_status in rows:
         bucket = counts.get(row.search_id)
         if bucket is None:  # pragma: no cover - guarded by the filter above
             continue
         bucket["total_videos"] += 1
         bucket[field_by_status[row.status]] += 1
+        if row.status is SearchVideoStatus.failed and job_status == JobStatus.canceled:
+            bucket["canceled_videos"] += 1
         if row.status in (SearchVideoStatus.done, SearchVideoStatus.failed):
             progress_sum[row.search_id] += 1.0
         elif row.status is SearchVideoStatus.running:

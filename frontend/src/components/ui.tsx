@@ -237,6 +237,8 @@ export function SearchChip({ status, progress }: { status: SearchStatus; progres
         ? "check"
         : status === "failed" || status === "partial"
           ? "alert"
+          : status === "canceled"
+            ? "cross"
           : "clock";
   return (
     <span className={`chip chip--${status}`}>

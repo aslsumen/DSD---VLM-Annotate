@@ -10,6 +10,7 @@ import {
   partialLoadMessage,
   canReview,
   retryActionLabel,
+  historySearchStatus,
 } from "./search";
 
 function job(overrides: Partial<Job>): Job {
@@ -195,5 +196,15 @@ describe("retryActionLabel", () => {
     expect(retryActionLabel(0, 1)).toBe("Retry failed videos");
     expect(retryActionLabel(2, 0)).toBe("Retry canceled");
     expect(retryActionLabel(1, 1)).toBe("Retry failed & canceled");
+  });
+});
+
+describe("historySearchStatus", () => {
+  it("shows Canceled for an all-canceled failed search and keeps other failed rows incomplete", () => {
+    expect(historySearchStatus({ status: "failed", failed_videos: 2, canceled_videos: 2 })).toBe("canceled");
+    expect(historySearchStatus({ status: "failed", failed_videos: 2, canceled_videos: 1 })).toBe("incomplete");
+    expect(historySearchStatus({ status: "failed", failed_videos: 2 })).toBe("incomplete");
+    expect(historySearchStatus({ status: "done", failed_videos: 0, canceled_videos: 0 })).toBe("done");
+    expect(historySearchStatus({ status: "partial", failed_videos: 1, canceled_videos: 1 })).toBe("partial");
   });
 });

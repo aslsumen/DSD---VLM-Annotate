@@ -628,6 +628,11 @@ textarea.input {
   color: var(--warn-ink);
   border-color: transparent;
 }
+.chip--canceled {
+  background: var(--warn-tint);
+  color: var(--warn-ink);
+  border-color: transparent;
+}
 .chip--failed,
 .chip--job-failed,
 .chip--export-failed {

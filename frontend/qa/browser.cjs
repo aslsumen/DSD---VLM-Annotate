@@ -5,7 +5,14 @@ module.exports = async function launchBrowser() {
   let browser;
   switch (target) {
     case 'chromium':
-      browser = await pw.chromium.launch({channel: process.env.CHROME_CHANNEL});
+      // Allow an already-installed Chromium build (no browser download needed) when
+      // the Playwright package revision and the cached revision differ.
+      browser = await pw.chromium.launch({
+        channel: process.env.CHROME_CHANNEL,
+        ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE
+          ? {executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE}
+          : {}),
+      });
       break;
     case 'chrome':
     case 'msedge':

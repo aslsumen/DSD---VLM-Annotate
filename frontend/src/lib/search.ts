@@ -1,5 +1,5 @@
 /** Shared review and progress calculations. */
-import type { Candidate, Job, UserRole } from "../types";
+import type { Candidate, Job, Search, UserRole } from "../types";
 
 export type SearchStatus = "queued" | "running" | "done" | "partial" | "failed" | "canceled" | "incomplete" | "empty";
 export type ReviewStatus = "unreviewed" | "accepted" | "rejected";
@@ -90,6 +90,17 @@ export function retryActionLabel(canceled: number, failed: number): string {
   if (canceled > 0 && failed > 0) return "Retry failed & canceled";
   if (canceled > 0) return "Retry canceled";
   return "Retry failed videos";
+}
+
+/** History rows only get SearchOut (no jobs): derive Canceled from the additive count. */
+export function historySearchStatus(
+  search: { status: Search["status"]; failed_videos: number; canceled_videos?: number },
+): SearchStatus {
+  if (search.status === "failed") {
+    const canceled = search.canceled_videos ?? 0;
+    return canceled > 0 && canceled >= search.failed_videos ? "canceled" : "incomplete";
+  }
+  return search.status as SearchStatus;
 }
 
 export function reviewStatus(candidate: Candidate): ReviewStatus {
