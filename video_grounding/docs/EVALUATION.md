@@ -56,20 +56,50 @@ IoU ≥ 0.3 recall, CCR, mean boundary adjustment and the candidate counts are k
 
 Bracketed ranges are 95% bootstrap CIs over source videos (2,000 resamples, seed 0). Coverage, chance, lift, review load and in-clip are the headline; the IoU-based rows are diagnostics.
 
-| Metric | YouCook2 (33 videos, 300 GT) | ROAD (20 videos, 238 GT) |
-|---|---|---|
-| Coverage | **90.3% [85.8%, 94.4%]** | **89.5% [85.8%, 93.1%]** |
-| Chance coverage | 20.8% [18.2%, 23.7%] | 67.3% [63.6%, 71.3%] |
-| Lift over chance | **+69.6 pts [65.2, 73.7]** | **+22.2 pts [17.7, 27.0]** |
-| Review load (share of video × prompts to watch) | 21.0% [18.4%, 24.0%] | 59.1% [56.1%, 62.3%] |
-| In-clip rate (`in_clip_all`) | 78.0% [71.2%, 84.6%] | 87.0% [82.4%, 91.4%] |
-| Boundary diagnostic: event recall, IoU ≥ 0.3 | 86.3% [80.9%, 91.0%] (259/300) | 47.5% [39.7%, 56.7%] (113/238) |
-| Complete Clip Rate | 79.2% [72.0%, 85.9%] | 86.7% [78.7%, 94.5%] |
-| Mean boundary adjustment | 3.9 s [3.3, 4.6] | 6.8 s [4.9, 9.4] |
-| Candidates per present prompt | 5.72 [5.15, 6.32] | 9.36 [8.63, 10.09] |
-| Candidates per absent prompt | 3.56 [2.87, 4.29] (352 total) | 8.30 [7.55, 9.01] (473 total) |
+**Where the numbers come from.** Every number below is computed from these videos and nothing else:
+
+| Set | Videos | Selection rule | Video list | Ground truth | Prompts |
+|---|---|---|---|---|---|
+| YouCook2 (cooking) | 33, 3.65 h, 29 recipes | YouCook2 validation split, videos of 5–30 min, seeded random sample (seed 0) until ≥ 300 steps; the drawn videos are 5.0–10.6 min | `benchmarks/heldout_youcook2.json` | 300 annotated recipe steps | 300 present (one per step) + 99 absent (steps of other recipes, 3 per video) = 399 |
+| ROAD (driving, Oxford RobotCar) | 20, 2.75 h | all ROAD videos of 5–30 min (20 of 22), 12 fps | `benchmarks/heldout_road.json` | 238 ego-vehicle action events | 7 fixed prompts per video = 140 (83 present, 57 absent) |
+| ROAD tuning 7 | 7 of the 20 | used earlier to diagnose recall | `subsets.road_tuning_7` in the results file | 96 | 49 |
+| ROAD non-tuning 13 | the other 13 | excluded from that diagnosis | `subsets.road_untouched_13` | 142 | 91 |
+
+A prompt is *present* in a video when the video has at least one GT event for it, *absent* otherwise. Per-video inputs to every formula (GT, covered, chance, hits, candidate seconds, candidates, prompts, duration) are in `per_video` of `benchmarks/results/2026-12-04/heldout.json`.
+
+**Calculation basis of each metric.** What is counted, which items form the denominator, and when an item counts. All rows use every video of the set (YouCook2 33, ROAD 20, or one ROAD subset). The 95% intervals resample whole videos (2,000 draws, seed 0).
+
+| Metric | Counted item | Denominator: which items | Numerator: an item counts when | Prompts included |
+|---|---|---|---|---|
+| Coverage | one labelled GT event | all GT events of the set (YouCook2 300, ROAD 238), missed ones included | at least 50% of the event's duration lies inside one candidate of the same prompt in the same video | present only (absent prompts have no GT) |
+| Chance coverage | one labelled GT event | all GT events of the set | expected coverage of the event when all candidates of that prompt in that video are shifted together by a random offset (exact integral, no sampling) | present only |
+| Lift over chance | — | — | coverage − chance coverage, in points | present only |
+| Review load | seconds of video per prompt | Σ over videos of video seconds × number of prompts run on it | seconds inside that prompt's candidates, overlaps of the same prompt counted once | present and absent |
+| In-clip rate | one GT event | all GT events of the set | the event lies inside one same-prompt candidate's exported clip, with 2 s tolerance at each end | present only |
+| Event recall, IoU ≥ 0.3 (diagnostic) | one GT event | all GT events of the set | matched one-to-one (greedy, highest IoU first) to a same-prompt candidate with IoU ≥ 0.3 | present only |
+| Complete Clip Rate | one IoU hit | only the events matched at IoU ≥ 0.3 (YouCook2 259, ROAD 113), not all events | the matched candidate's exported clip contains the event, with ≤ 2 s missing at each end | present only |
+| Mean boundary adjustment | one boundary of an IoU hit | 2 × IoU hits (start and end of each) | seconds between the candidate boundary and the GT boundary | present only |
+| Candidates per present prompt | one (prompt, video) pair whose event occurs in the video | YouCook2 300 pairs, ROAD 83 | number of candidates that pair produced | present |
+| Candidates per absent prompt | one (prompt, video) pair whose event does not occur | YouCook2 99 pairs, ROAD 57 | number of candidates that pair produced | absent |
+
+Formulas are pooled over all videos of the set (Σ numerator ÷ Σ denominator, not a mean of per-video rates). The third column fills in this run's actual numbers so each value can be recomputed by hand.
+
+| Metric | Formula | YouCook2 (33 videos, 300 GT) | ROAD (20 videos, 238 GT) |
+|---|---|---|---|
+| Coverage | covered GT events ÷ all GT events (covered = ≥ 50% of the event inside one candidate of the same prompt) | **90.3% [85.8%, 94.4%]** = 271 / 300 | **89.5% [85.8%, 93.1%]** = 213 / 238 |
+| Chance coverage | Σ per-event chance of being covered when that prompt's candidates are shifted to a random position ÷ all GT events | 20.8% [18.2%, 23.7%] = 62.3 / 300 | 67.3% [63.6%, 71.3%] = 160.1 / 238 |
+| Lift over chance | coverage − chance coverage | **+69.6 pts [65.2, 73.7]** = 90.3 − 20.8 | **+22.2 pts [17.7, 27.0]** = 89.5 − 67.3 |
+| Review load | Σ candidate seconds (per prompt, overlaps merged) ÷ Σ (video seconds × prompts), present and absent prompts | 21.0% [18.4%, 24.0%] = 34,158 s / 162,449 s | 59.1% [56.1%, 62.3%] = 40,914 s / 69,266 s |
+| In-clip rate (`in_clip_all`) | GT events lying inside one same-prompt candidate's exported clip (padded 2 s) ÷ all GT events | 78.0% [71.2%, 84.6%] = 234 / 300 | 87.0% [82.4%, 91.4%] = 207 / 238 |
+| Boundary diagnostic: event recall, IoU ≥ 0.3 | GT events matched one-to-one by a candidate with IoU ≥ 0.3 ("hits") ÷ all GT events | 86.3% [80.9%, 91.0%] = 259 / 300 | 47.5% [39.7%, 56.7%] = 113 / 238 |
+| Complete Clip Rate | hits whose exported clip covers the GT with ≤ 2 s missing at each end ÷ hits | 79.2% [72.0%, 85.9%] = 205 / 259 | 86.7% [78.7%, 94.5%] = 98 / 113 |
+| Mean boundary adjustment | Σ (\|start error\| + \|end error\|) over hits ÷ (2 × hits) | 3.9 s [3.3, 4.6] = 2,025.5 s / 518 | 6.8 s [4.9, 9.4] = 1,535.3 s / 226 |
+| Candidates per present prompt | candidates of present prompts ÷ present prompts | 5.72 [5.15, 6.32] = 1,715 / 300 | 9.36 [8.63, 10.09] = 777 / 83 |
+| Candidates per absent prompt | candidates of absent prompts ÷ absent prompts | 3.56 [2.87, 4.29] = 352 / 99 | 8.30 [7.55, 9.01] = 473 / 57 |
 
 ROAD per action class (GT counts are small for the last three classes; 12 events each):
+
+Same formulas restricted to one ROAD prompt (all 20 videos):
 
 | Action | GT | Coverage | Chance | Lift | IoU ≥ 0.3 recall |
 |---|---|---|---|---|---|
@@ -86,12 +116,12 @@ Reading: turning left and right are the only ROAD classes with a large margin ov
 
 | Metric | Tuning 7 (96 GT) | Non-tuning 13 (142 GT) |
 |---|---|---|
-| Coverage | 89.6% [83.7%, 95.7%] | 89.4% [84.5%, 93.9%] |
-| Chance coverage | 67.5% [61.9%, 75.1%] | 67.1% [62.4%, 71.9%] |
+| Coverage | 89.6% [83.7%, 95.7%] = 86 / 96 | 89.4% [84.5%, 93.9%] = 127 / 142 |
+| Chance coverage | 67.5% [61.9%, 75.1%] = 64.8 / 96 | 67.1% [62.4%, 71.9%] = 95.3 / 142 |
 | Lift | +22.1 [15.2, 30.7] | +22.4 [15.9, 28.7] |
-| Review load | 59.0% [53.6%, 65.5%] | 59.1% [56.1%, 62.7%] |
-| In-clip rate | 88.5% [82.5%, 95.8%] | 85.9% [79.0%, 92.1%] |
-| Boundary diagnostic: event recall, IoU ≥ 0.3 | 43.8% [33.7%, 58.7%] | 50.0% [39.3%, 61.6%] |
+| Review load | 59.0% [53.6%, 65.5%] = 14,018 s / 23,763 s | 59.1% [56.1%, 62.7%] = 26,896 s / 45,503 s |
+| In-clip rate | 88.5% [82.5%, 95.8%] = 85 / 96 | 85.9% [79.0%, 92.1%] = 122 / 142 |
+| Boundary diagnostic: event recall, IoU ≥ 0.3 | 43.8% [33.7%, 58.7%] = 42 / 96 | 50.0% [39.3%, 61.6%] = 71 / 142 |
 
 Coverage, chance, lift and review load agree within 0.5 point on both subsets, and the non-tuning set is not worse on IoU recall (50.0% vs 43.8%). With 7 and 13 videos, differences below roughly 10 points are inside the CIs.
 
