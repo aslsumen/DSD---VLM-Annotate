@@ -6,6 +6,7 @@
  * raised as `ApiError` carrying the server's `code`, `message` and `details`.
  */
 import type {
+  AdminBenchmarks,
   Dataset,
   Search,
   SearchDetail,
@@ -544,6 +545,10 @@ export const api = {
   },
 
   listUsers: (signal?: AbortSignal): Promise<User[]> => request<User[]>("/auth/users", { signal }),
+
+  /** Admin-only verified benchmarks + plug-and-play adapter evaluation contract. */
+  getAdminBenchmarks: (signal?: AbortSignal): Promise<AdminBenchmarks> =>
+    request<AdminBenchmarks>("/admin/benchmarks", { signal }),
 
   /**
    * Probe used at start-up: succeeds when the deployment does not require a

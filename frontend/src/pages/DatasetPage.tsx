@@ -6,6 +6,7 @@ import type { DragEvent } from "react";
 import { useRef, useState } from "react";
 
 import { MembersPanel } from "../components/MembersPanel";
+import { VERIFIER_NOTE_SHORT, VERIFIER_NOTE_TITLE } from "../lib/verifier";
 import {
   Dialog,
   EmptyState,
@@ -191,6 +192,15 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
 
       {data.error ? <ErrorNotice error={data.error} onRetry={data.reload} title="Refresh failed" /> : null}
       {actionError ? <ErrorNotice error={actionError} title="The action failed" /> : null}
+      {session.role === "administrator" ? (
+        <div className="verifier-note verifier-note--inline" role="note" aria-label="Verifier architectural placeholder">
+          <Icon name="info" size={15} />
+          <div>
+            <strong>{VERIFIER_NOTE_TITLE}</strong>
+            <p>{VERIFIER_NOTE_SHORT}</p>
+          </div>
+        </div>
+      ) : null}
 
       <div className="two-col">
         <section className="stack" aria-labelledby="videos-heading">

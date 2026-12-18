@@ -10,6 +10,7 @@
  *   #/workspace/datasets/:id/searches/:searchId/review     review screen
  *   #/export?dataset=:id                         export view
  *   #/users                                      user management
+ *   #/benchmarks                                 admin-only model benchmarks + adapter contract
  *
  * Old links (`#/projects/:id`, `#/projects/:id/review`) still resolve to the
  * dataset list so a coincidentally equal ID cannot open an unrelated dataset.
@@ -33,6 +34,7 @@ export type Route =
   | { name: "review"; datasetId: number; searchId: number }
   | { name: "export"; datasetId: number | null }
   | { name: "users" }
+  | { name: "benchmarks" }
   | { name: "notFound"; pathname: string };
 
 /** Splits `#/datasets/1/searches/2?x=y` into a normalised path and a query. */
@@ -76,6 +78,7 @@ export function parseRoute(hash: string): Route {
     if (head === "signin") return { name: "signin" };
     if (head === "forgot-password") return { name: "forgot" };
     if (head === "users") return { name: "users" };
+    if (head === "benchmarks") return { name: "benchmarks" };
     if (head === "datasets") return { name: "datasets" };
     if (head === "export") return { name: "export", datasetId: toPositiveInt(query.get("dataset")) };
     return notFound;

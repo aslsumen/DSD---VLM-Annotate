@@ -882,6 +882,21 @@ def _run_export_job(
     # Independent reviewers may each have a row for one candidate.  Consolidate
     # once: latest saved decision (reviewed_at = Annotation.updated_at), ties on
     # highest annotation id; carry the count without any reviewer identity.
+    #
+    # FUTURE EXTENSION POINT - Verifier / adjudication (deliberately deferred).
+    # The MVP has no verifier role or conflict-resolution workflow: one strategy,
+    # `latest_annotations_by_candidate`, maps each candidate to the latest saved
+    # reviewer row. A future `verifier` strategy plugs in *here*, before items
+    # are assembled: it receives the independent rows for each
+    # (candidate_id, reviewer_user_id) and may return an adjudicated verdict,
+    # corrected bounds and provenance (e.g. an adjudication table) without
+    # changing the independent-annotation storage or the export formats.
+    # Keep the selected `annotation` object shaped like Annotation so every
+    # downstream field in `items` (verdict, corrected bounds, polarity,
+    # annotation_count, notes) remains compatible. See
+    # docs/FINAL_MVP_SCOPE_AND_FUTURE_WORK.md and the Admin note in the UI.
+    # MVP only: the selected strategy is latest_reviewed_at (verifier hook not
+    # implemented). A future strategy must keep the Annotation-shaped output.
     annotation_summary = latest_annotations_by_candidate(
         session, (row[0].id for row in candidate_rows)
     )

@@ -11,6 +11,7 @@ import { formatBytes, formatDateTime } from "../lib/format";
 import { useApiData, useStatusPolling } from "../lib/hooks";
 import { MOCK_ADAPTER_LABEL } from "../lib/mockLabel";
 import { EXPORT_FORMATS, EXPORT_FORMAT_LABEL, exportFormatHint, type ExportFormat } from "../lib/exportFormats";
+import { VERIFIER_NOTE_SHORT, VERIFIER_NOTE_TITLE } from "../lib/verifier";
 import type { DatasetExport } from "../types";
 
 const EXPORT_LABEL: Record<DatasetExport["status"], string> = {
@@ -159,6 +160,13 @@ export function ExportPage({ initialDatasetId }: { initialDatasetId: number | nu
                 timestamps, clips and scores are random synthetic placeholders for workflow testing, not
                 real AI detections. Check each item&apos;s <code>provenance.mock</code> flag before use.
               </Notice>
+              <div className="verifier-note" role="note" aria-label="Verifier architectural placeholder">
+                <Icon name="info" size={16} />
+                <div>
+                  <strong>{VERIFIER_NOTE_TITLE}</strong>
+                  <p>{VERIFIER_NOTE_SHORT}</p>
+                </div>
+              </div>
               <div className="form-actions">
                 <button
                   type="button"

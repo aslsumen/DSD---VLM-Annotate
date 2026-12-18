@@ -94,12 +94,20 @@ Long 10-minute API+worker stress: search 6 on long_10min (600 s, 1 prompt, warm 
 
 ## Paste-ready talking points (short)
 
-- **Built and audited on `feat/post-beta-rc1`** (base main `4d5f62c`, not pushed/merged): all fast gates pass - backend 496 passed / 9 skipped, frontend 318 tests + build, engine 97 passed, smoke_e2e 26/26, desktop+mobile Playwright suites including 15/15 Session-2 audit.
+- **Built and audited on `feat/post-beta-rc1`** (base main `4d5f62c`, not pushed/merged): all fast gates pass - backend 501 passed / 9 skipped, frontend 323 tests + build, engine 97 passed, smoke_e2e 26/26, desktop+mobile Playwright suites including 15/15 Session-2 audit.
 - **Zero open critical defects:** fixed canceled searches mislabelled as failed history, live model retirement (2.5-lite 404), strict-fidelity prompt drift (2 cases), stale QA ownership assertions, and legacy smoke path.
 - **Gemini choice is measured:** 34 models discovered, 4 callable audited; 3.5-flash-lite primary (Task B 3/3, R@IoU0.3 1.000, mean IoU 0.671, 0 FP), 3.1-flash-lite fallback; real refined map 40/40 prompts.
 - **Real GPU proof on 40 s demo:** Recall 1.0, mIoU 0.838, CCR 1.0, 0 OOM; peak VRAM 7,556.78 MB; 386 s total incl 250 s first-process load; baseline 234.6 s (warm load 135.4 s), mIoU 0.857 - baseline equal/better on this clear event.
 - **Honest limits:** matched real clips (40 s demo + 20 s cooking + 30 s driving) and live Gemini/VideoJev comparisons are measured; full 325-500 s multi-prompt held-out reruns and 20/30-minute long runs are NOT done; full 53-video reference remains 2026-12-04.
 - **Ask for Dec 25:** run Alembic on the real DB after backup, approve push/merge, and decide whether a full GPU benchmark window is required. **Jan 8 with Gordan:** review this sample evidence + plan full-video run; do not present sample numbers as held-out accuracy.
+
+
+## Session-3 additions for the Jan 8 check-in
+
+- **Admin Benchmarks tab (new):** Admin → Benchmarks (`#/benchmarks`, admin-only) shows the committed evidence snapshot: 13 real VideoJev/Gemini KPI runs, recall/mIoU bars, the 34-model Gemini audit (primary 3.5-flash-lite, audited fallback 3.1-flash-lite), four real raw→auto-refined A/B examples (demo Gemini ΔIoU +0.690; VideoJev −0.017; driving +0.124 at +1 FP/CCR loss; cooking miss), real 10-min stress (334.9 s job, 0 OOM, peak 7,556.76 MB), cooperative cancel→retry→done, and the historical 2026-12-04 full-set reference clearly labelled **not regenerated**. It works on a fresh clone from `docs/benchmarks/latest_benchmarks_summary.json` (<50 KB); optional local runs overlay separately.
+- **Plug-and-play evaluation contract:** adapter protocol (`VLMAdapter`), `scripts/benchmark_kpis.py` CLI, deterministic `kpi_benchmark_v1` JSON schema and extension steps are visible in the tab and in `docs/BENCHMARK_ADAPTER_CONTRACT.md`. Be honest in Q&A: adding a future model still needs its adapter + runner branch; no arbitrary model auto-registers.
+- **Verifier role is a placeholder, not shipped workflow:** independent per-reviewer rows are consolidated by latest `reviewed_at` for MVP export; a pipeline hook comment and a read-only Export/admin Dataset note describe the future Verifier adjudication extension point. Deferred items are listed in `docs/FINAL_MVP_SCOPE_AND_FUTURE_WORK.md` (AWS hosting, full Verifier UI, 50-video overlap scheduler, full 53-video/24 GB GPU benchmark, 20/30-min long runs).
+- **Talking point:** the subtitled walkthrough video (ignored `eval_results/demo_video/`) is a reusable backup/demo aid; everyone must still be ready to run the app live and split speaking parts across the team on Jan 12, emphasizing algorithm/VLM logic over UI.
 
 ## Source artifacts
 - Matched subset selection/manifest: `eval_results/matched_subset/` (3 cooking + 2 driving selected; GT sha256 in manifest).
@@ -108,3 +116,12 @@ Long 10-minute API+worker stress: search 6 on long_10min (600 s, 1 prompt, warm 
 - Refined map: `eval_results/raw_to_refined.json`.
 - Real bundle: `eval_results/demo_bundle/` (`README.md`, `live_short_demo/`, `precomputed_real_results/`).
 - Full definitions: `video_grounding/docs/EVALUATION.md`; prior 53-video reference: `docs/MODEL_EVALUATION.md` and `video_grounding/docs/EVALUATION.md`.
+
+
+Reference: [Acceptance Test Plan](ACCEPTANCE_TEST_PLAN_2026-12.md).
+
+
+Reference: [Final MVP Scope and Future Work](FINAL_MVP_SCOPE_AND_FUTURE_WORK.md).
+
+
+Reference: [Benchmark Adapter Evaluation Contract](BENCHMARK_ADAPTER_CONTRACT.md).

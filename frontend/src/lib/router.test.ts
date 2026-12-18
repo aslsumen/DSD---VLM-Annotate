@@ -67,6 +67,8 @@ describe("parseRoute", () => {
     expect(parseRoute("#/export?dataset=4")).toEqual({ name: "export", datasetId: 4 });
     expect(parseRoute("#/export?dataset=x")).toEqual({ name: "export", datasetId: null });
     expect(parseRoute("#/users")).toEqual({ name: "users" });
+    expect(parseRoute("#/benchmarks")).toEqual({ name: "benchmarks" });
+    expect(parseRoute("#/benchmarks/extra").name).toBe("notFound");
   });
 
   it("rejects unknown or malformed paths", () => {
