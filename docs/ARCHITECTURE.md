@@ -161,7 +161,12 @@ safe: it only costs speed.
 1. `POST /api/datasets/{id}/searches` validates access and creates `Search(status=queued)`.
 2. API enqueues one job per video (Celery) and returns `202 {search_id}`.
 3. A worker calls the engine in-process for each video (`videojev` adapter; progress callback updates the job),
-   receives events, writes candidates and cuts preview clips.
+   receives events, writes candidates and cuts preview clips. Next to the float progress the engine emits typed
+   stage events (`StageEvent`: preparing, scanning, refining, verifying, finalizing); the worker records them with
+   the backend's own `finalizing` (candidate rows) and `clips` stages in `processing_jobs.stages_json`, in the same
+   fenced commit as the progress write (at most about once a second, always at a stage change), so a cancel still
+   surfaces through the progress checkpoint. Engine stage events are emitted outside any retry loop, never from
+   the model backend.
 4. Search state aggregates child jobs; partial failures are reported per video (NFR-9).
 5. The client polls `GET /api/searches/{id}`.
 

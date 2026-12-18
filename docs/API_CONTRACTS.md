@@ -322,6 +322,18 @@ finds: the `max_candidates_per_job` cap does not apply inside the adapter, candi
 by the worker, and zero events is a successful job with an empty candidate list (the action does not occur in that
 video). Other adapters keep the cap (earliest 12 by start time) and fail a job that yields no candidates.
 
+**Stage progress.** `GET /api/v1/jobs/{id}` also returns `stages` (null until a worker records it) and `server_now`.
+`stages` has a fixed shape: `attempt`, `resumed`, `plan` (the stage order for the adapter: `queued, preparing,
+scanning, refining, finalizing, clips` for the engine adapter, `queued, analyzing, finalizing, clips` for the
+others), `live` (the stage in progress: `stage`, `started_at`, `total`, `done`, `processed`, `skipped`, `failed`,
+`cut_s`, `model_s`, `cache_hits`, `oom_retries`, `pass`) and `summary` (per finished stage: `status` of `done`,
+`empty` or `interrupted`, `seconds` and the counters). `live` is returned only while the job is `running` and its
+`attempt` equals the job's current attempt; otherwise only the summary is returned. `processed` counts windows
+scored in this run, `skipped` those replayed from an earlier run on resume, `failed` permanent failures; `cut_s`
+is the time spent cutting clips and `model_s` the wall time around the whole per-window call (decoding, feature
+cache, OOM retries, GPU). Clients compute elapsed time from `server_now`, not the browser clock, and show an ETA
+only for scanning and clips, with at least three windows scored this run.
+
 **Boundary diagnostics.** Each candidate-proposal job stores an internal `diagnostics` object (also returned
 additively by `GET /api/v1/jobs/{id}`): `provider_raw_count` (events returned by the model/provider before any
 adapter filter), `adapter_validated_count` (events retained after normalization/duration checks), and

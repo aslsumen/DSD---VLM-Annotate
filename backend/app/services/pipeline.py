@@ -16,9 +16,10 @@ from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import and_, delete, func, inspect, or_, select, update
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from .. import job_stages
 from ..adapters import (
     AdapterError,
     AdapterUnavailable,
@@ -28,6 +29,7 @@ from ..adapters import (
 )
 from ..config import Settings
 from ..errors import ApiError
+from ..job_stages import StageRecorder
 from ..models import (
     ActionDefinition,
     Annotation,
@@ -300,6 +302,7 @@ def reap_stale_jobs(
             "error_code": "WORKER_LOST",
             "error_message": message,
             "updated_at": moment,
+            "stages_json": job_stages.fold_live(job.stages_json, now=moment),
         }
         if exhausted:
             values.update(status=JobStatus.failed, finished_at=moment)
@@ -321,6 +324,7 @@ def reap_stale_jobs(
             # the SearchVideo row (a requeued job goes back to queued, not failed).
             job.status = JobStatus.failed if exhausted else JobStatus.queued
             job.error_message = message
+            job.stages_json = values["stages_json"]
             sv = _search_video_for_job(session, job)
             search_id = None
             if sv is not None:
@@ -480,11 +484,82 @@ def execute_job(
     return job
 
 
-def _set_progress(session: Session, job: ProcessingJob, value: float) -> None:
+_STAGE_RECORDER = "stage_recorder"
+
+
+def _recorder(job: ProcessingJob) -> StageRecorder | None:
+    return inspect(job).info.get(_STAGE_RECORDER)
+
+
+def _set_progress(
+    session: Session, job: ProcessingJob, value: float, *, stage_write_optional: bool = False
+) -> None:
+    """Fence, then write the float progress and (when its ~1 s throttle allows) the stage detail in ONE
+    commit. `stage_write_optional` is only for callers with nothing else pending in the session: a locked
+    database then costs the stage detail, not the job."""
+    recorder = _recorder(job)
+    payload = recorder.take_payload() if recorder is not None else None
     _fence(session, job)
     job.progress = round(min(1.0, max(0.0, value)), 3)
     job.updated_at = _now()
-    session.commit()
+    if payload is not None:
+        job.stages_json = payload
+    try:
+        session.commit()
+    except OperationalError:
+        if payload is None or not stage_write_optional or recorder is None:
+            raise
+        logger.warning("job %s: stage detail not written (database busy)", job.id, exc_info=True)
+        session.rollback()
+        recorder.mark_unwritten()
+        _fence(session, job)
+        job.progress = round(min(1.0, max(0.0, value)), 3)
+        job.updated_at = _now()
+        session.commit()
+
+
+def _flush_stages(session: Session, job: ProcessingJob) -> None:
+    """Write the stage detail now (a stage transition). Fence errors (JobInterrupted) propagate so a cancel
+    during a stage event stops the job; only a busy database is tolerated: the detail is retried at the
+    next commit. Only for the engine phase, where nothing else is pending in the session."""
+    recorder = _recorder(job)
+    payload = recorder.take_payload() if recorder is not None else None
+    if payload is None:
+        return
+    try:
+        _fence(session, job)
+        job.stages_json = payload
+        session.commit()
+    except OperationalError:
+        logger.warning("job %s: stage detail not written (database busy)", job.id, exc_info=True)
+        session.rollback()
+        if recorder is not None:
+            recorder.mark_unwritten()
+
+
+def _interrupted_stages(job: ProcessingJob) -> str | None:
+    """Stage JSON for a job whose attempt stopped (failure, requeue, cancel): nothing stays live."""
+    recorder = _recorder(job)
+    if recorder is not None and recorder.attempt == job.attempts:
+        recorder.interrupted()
+        return recorder.snapshot()
+    return job_stages.fold_live(job.stages_json)
+
+
+def _queued_seconds(job: ProcessingJob) -> float | None:
+    """How long the job waited: from when it became claimable (available_at is reset on every enqueue,
+    requeue and retry, so created_at would count earlier attempts) to this claim."""
+    if job.started_at is None or job.available_at is None:
+        return None
+    return (job.started_at - job.available_at).total_seconds()
+
+
+def _on_engine_stage(
+    session: Session, job: ProcessingJob, recorder: StageRecorder, event: Any
+) -> None:
+    """Engine stage event. Raises JobInterrupted from the fence when the job was canceled or reclaimed."""
+    if recorder.on_engine(event):
+        _flush_stages(session, job)
 
 
 def _record_candidate_diagnostics(
@@ -580,6 +655,12 @@ def _run_candidate_job(
 
     duration = float(video.duration_seconds)
     job.adapter_version = adapter.version
+    recorder = StageRecorder(
+        attempt=job.attempts,
+        staged=bool(getattr(adapter, "staged", False)),
+        queued_seconds=_queued_seconds(job),
+    )
+    inspect(job).info[_STAGE_RECORDER] = recorder
     # The engine is ~95% of wall time, so it owns most of the bar: engine 0.05-0.85, rows 0.88, clips to 0.99.
     _set_progress(session, job, 0.05)
 
@@ -595,7 +676,10 @@ def _run_candidate_job(
         # Stable per job id so a resumable engine can pick up where a failed attempt stopped.
         work_dir=storage.path_for(engine_job_key(job_id)),
         feature_cache_dir=storage.path_for(feature_cache_key(video_id)),
-        progress=lambda fraction: _set_progress(session, job, 0.05 + 0.80 * fraction),
+        progress=lambda fraction: _set_progress(
+            session, job, 0.05 + 0.80 * fraction, stage_write_optional=True
+        ),
+        on_stage=lambda event: _on_engine_stage(session, job, recorder, event),
     )
     try:
         proposals = adapter.propose(request)
@@ -616,6 +700,8 @@ def _run_candidate_job(
     if not proposals and not exhaustive:
         raise AdapterError("adapter returned zero candidate intervals")
 
+    # The engine export is done; writing the candidate rows is the rest of finalizing.
+    recorder.open_stage("finalizing")
     # Retries must be idempotent: clear any partial rows from a previous attempt.
     session.execute(delete(Candidate).where(Candidate.job_id == job.id))
     session.flush()
@@ -667,6 +753,7 @@ def _run_candidate_job(
         created.append(candidate)
     session.flush()
     _record_candidate_diagnostics(job, adapter, proposals, created)
+    recorder.open_stage("clips", total=len(created))
     _set_progress(session, job, 0.88)
 
     failures = 0
@@ -710,7 +797,10 @@ def _run_candidate_job(
             candidate.clip_status = ClipStatus.failed
             candidate.clip_error = f"{exc.code}: {exc}"
             logger.warning("clip extraction failed for candidate %s: %s", candidate.id, exc)
+        recorder.update(done=index, processed=index - failures, failed=failures)
         _set_progress(session, job, 0.88 + 0.11 * index / len(created))
+    recorder.finish()
+    job.stages_json = recorder.snapshot()  # rides the _finish commit of execute_job
 
     if failures:
         job.error_code = "CLIP_EXTRACTION_PARTIAL"
@@ -1443,6 +1533,7 @@ def _record_failure(
     job.error_code = code
     job.error_message = str(exc)[:4000]
     job.updated_at = _now()
+    job.stages_json = _interrupted_stages(job)
     if retryable and job.attempts < job.max_attempts:
         delay = settings.worker_retry_backoff_seconds * max(1, job.attempts)
         job.status = JobStatus.queued
@@ -1506,6 +1597,7 @@ def retry_job(session: Session, job: ProcessingJob) -> ProcessingJob:
     job.status = JobStatus.queued
     job.attempts = 0
     job.progress = 0.0
+    job.stages_json = job_stages.fold_live(job.stages_json)
     job.error_code = None
     job.error_message = None
     job.finished_at = None
@@ -1532,7 +1624,12 @@ def cancel_job(session: Session, job: ProcessingJob) -> ProcessingJob:
             ProcessingJob.id == job.id,
             ProcessingJob.status.in_((JobStatus.queued, JobStatus.running)),
         )
-        .values(status=JobStatus.canceled, finished_at=moment, updated_at=moment)
+        .values(
+            status=JobStatus.canceled,
+            finished_at=moment,
+            updated_at=moment,
+            stages_json=job_stages.fold_live(job.stages_json, now=moment),
+        )
         .execution_options(synchronize_session=False)
     )
     if result.rowcount != 1:

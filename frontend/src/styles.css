@@ -861,6 +861,58 @@ textarea.input {
   background: color-mix(in srgb, var(--color-text) 4%, transparent);
 }
 
+/* Per-video stage list (Search page, expanded row) */
+.table tbody tr.stage-detail-row:hover {
+  background: transparent;
+}
+.table td.stage-detail-cell {
+  max-width: none;
+  background: color-mix(in srgb, var(--color-text) 3%, transparent);
+}
+.stage-toggle {
+  margin-left: var(--space-2);
+}
+.stages__overall {
+  margin-bottom: var(--space-2);
+}
+.stages__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+.stages__item {
+  display: grid;
+  grid-template-columns: 20px 1fr;
+  gap: var(--space-2);
+}
+.stages__item--pending {
+  color: color-mix(in srgb, var(--color-text) 55%, transparent);
+}
+.stages__item--running .stages__label {
+  font-weight: 600;
+}
+.stages__item--interrupted .stages__mark {
+  color: var(--bad, #b3261e);
+}
+.stages__head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  align-items: baseline;
+}
+.stages__label {
+  min-width: 90px;
+}
+.stages__failed {
+  color: var(--bad, #b3261e);
+}
+.stages__body .bar {
+  margin: 4px 0;
+  max-width: 420px;
+}
+
 /* ------------------------------------------------------------------ dialog */
 
 .dialog-backdrop {

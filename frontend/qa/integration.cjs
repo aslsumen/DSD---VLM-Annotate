@@ -561,7 +561,7 @@ async function datasetLifecycle(s, p, fixture) {
   const result = await replay.json();
   assert.equal(result.total_videos,2);
   await head(p,'Waiting in the queue').waitFor();
-  assert.equal(await p.locator('tbody tr').count(),2);
+  assert.equal(await p.locator('tbody tr:not(.stage-detail-row)').count(),2);
   await p.getByRole('button',{name:'Cancel search'}).click();
   await p.getByText('Canceled',{exact:true}).first().waitFor();
   await p.getByText('Search canceled',{exact:true}).waitFor();
@@ -594,6 +594,17 @@ async function datasetLifecycle(s, p, fixture) {
   await s.worker();
   await p.getByText('Partial results',{exact:true}).waitFor();
   await p.getByText(/1 canceled\. Results from completed videos/).waitFor();
+  // Per-video stage detail: expandable, recorded for the finished video, no extra table row while collapsed.
+  const stagesButton = p.getByRole('button',{name:'Stages',exact:true}).first();
+  assert.equal(await stagesButton.getAttribute('aria-expanded'),'false');
+  await stagesButton.click();
+  assert.equal(await p.getByRole('button',{name:'Hide stages'}).getAttribute('aria-expanded'),'true');
+  const stageList = p.getByRole('list',{name:'Processing stages'});
+  await stageList.waitFor();
+  for (const stage of ['queued','analyzing','finalizing','clips']) await stageList.locator('[data-stage='+stage+'][data-state=done], [data-stage='+stage+'][data-state=skipped]').waitFor();
+  assert.equal(await p.locator('tbody tr:not(.stage-detail-row)').count(),2);
+  await p.getByRole('button',{name:'Hide stages'}).click();
+  assert.equal(await stageList.count(),0);
   await p.getByRole('link',{name:'Review candidates'}).click();
   await showReview(p);
   await p.waitForFunction(() => document.querySelector('video')?.readyState >= 1);
