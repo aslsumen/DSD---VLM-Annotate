@@ -1622,7 +1622,7 @@ def test_idempotency_key_reuse_with_different_adapter_conflicts(client) -> None:
     conflict = _create_search(
         client,
         dataset["id"],
-        {"prompt": "a train", "adapter_name": "qwen2.5-vl"},
+        {"prompt": "a train", "adapter_name": "gemini"},
         expected=409,
     )
     assert conflict["details"]["mismatched_fields"] == ["adapter_name"]

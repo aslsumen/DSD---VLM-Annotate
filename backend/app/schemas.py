@@ -389,6 +389,19 @@ class PromptRefineRequest(BaseModel):
     prompt: str = Field(min_length=3, max_length=5000)
     instructions: str | None = Field(default=None, max_length=1000)
 
+    @model_validator(mode="after")
+    def _normalise_instructions(self) -> PromptRefineRequest:
+        """No custom instruction means the client wants the built-in rewrite.
+
+        The browser sends no field at all for the default one-click action;
+        whitespace-only values from a collapsed textarea must behave the same
+        way instead of overriding the default with an empty instruction.
+        """
+        if self.instructions is not None:
+            cleaned = self.instructions.strip()
+            self.instructions = cleaned or None
+        return self
+
 
 class PromptRefineOut(BaseModel):
     refined_prompt: str

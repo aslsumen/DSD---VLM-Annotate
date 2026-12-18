@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from app import db
+from app.models import Candidate
+from sqlalchemy import select
 from tests.conftest import create_action, create_project, make_engine_dirs, upload_video
 
 
@@ -20,6 +23,10 @@ def test_delete_action_removes_jobs_candidates_annotations_and_clips(client, wor
     doomed = create_action(client, project["id"], name="doomed")
     kept_candidates = _run_search(client, worker, project["id"], kept["id"])
     doomed_candidates = _run_search(client, worker, project["id"], doomed["id"])
+    with db.SessionLocal() as session:
+        clip_keys = dict(
+            session.execute(select(Candidate.id, Candidate.clip_storage_key)).all()
+        )
 
     # A review decision on a candidate of the deleted search.
     reviewed = client.put(
@@ -47,10 +54,15 @@ def test_delete_action_removes_jobs_candidates_annotations_and_clips(client, wor
     assert stats["reviewed_total"] == 0
 
     # Clip files of the deleted search are gone; the other search keeps its clips.
-    clips_dir = storage.path_for("clips")
-    remaining_files = {p.name for p in clips_dir.iterdir()} if clips_dir.is_dir() else set()
-    assert not any(name.startswith(f"{c['id']}-") for c in doomed_candidates for name in remaining_files)
-    assert any(name.startswith(f"{c['id']}-") for c in kept_candidates for name in remaining_files)
+    # Check the recorded storage keys rather than filename prefixes: the shared
+    # test storage root can contain stale clip files from earlier tests whose
+    # candidate ids were allocated by a separate fresh database.
+    for candidate in doomed_candidates:
+        key = clip_keys[candidate["id"]]
+        assert key and not storage.exists(key)
+    for candidate in kept_candidates:
+        key = clip_keys[candidate["id"]]
+        assert key and storage.exists(key)
     assert client.get(f"/api/v1/candidates/{kept_candidates[0]['id']}/clip").status_code == 200
 
 

@@ -52,14 +52,20 @@ def test_unknown_adapter_is_rejected(client) -> None:
     assert response.json()["code"] == "UNKNOWN_ADAPTER"
 
 
-def test_registered_but_unavailable_adapter_is_rejected(client) -> None:
+def test_removed_qwen_stub_is_not_selectable(client) -> None:
     _, action, video = _ready(client)
     response = client.post(
         f"/api/v1/videos/{video['id']}/jobs",
         json={"action_id": action["id"], "adapter": "qwen2.5-vl"},
     )
-    assert response.status_code == 409
-    assert response.json()["code"] == "ADAPTER_UNAVAILABLE"
+    assert response.status_code == 422
+    assert response.json()["code"] == "UNKNOWN_ADAPTER"
+    assert "qwen2.5-vl" not in response.json()["details"]["available"]
+
+
+def test_adapters_endpoint_does_not_offer_removed_stub(client) -> None:
+    names = [item["name"] for item in client.get("/api/v1/adapters").json()["adapters"]]
+    assert names == ["mock", "gemini", "videojev"]
 
 
 def test_job_requires_probed_video(client, probe) -> None:

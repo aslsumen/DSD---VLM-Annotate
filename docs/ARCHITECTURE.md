@@ -93,8 +93,9 @@ flowchart LR
   searches exist in the API (2026-11-19 → 2026-11-26), and the shared legacy routes enforce the dataset boundary
   through `app/access.py` (anonymous → 401, non-member → 404, wrong role → 403). The UI uses datasets and searches only; legacy projects are not shown.
 - Adapters: `mock` (CI default), `videojev` (real detector, the `video_grounding/` engine with VideoJev-4B, run
-  in the worker process only; [ADR-0007](decisions/ADR-0007-videojev-zero-shot-grounding-adapter.md)), and a
-  registered `qwen2.5-vl` stub. The `videojev` adapter is *exhaustive* (all events kept, zero events is
+  in the worker process only; [ADR-0007](decisions/ADR-0007-videojev-zero-shot-grounding-adapter.md)), and
+  `gemini` (optional API detector). The unimplemented `qwen2.5-vl` stub was removed from the registry and
+  selector; unknown model names are rejected with `UNKNOWN_ADAPTER`. The `videojev` adapter is *exhaustive* (all events kept, zero events is
   success), resumes from a per-job work dir `data/storage/engine/job-<id>/` on retry, and loads the model once
   per worker. `POST /projects/{id}/actions/{id}/jobs` queues one job per video. It also keeps a per-video
   visual feature cache under `data/storage/engine/features/` (see "Visual feature cache" below).

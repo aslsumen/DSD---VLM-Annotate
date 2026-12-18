@@ -9,6 +9,7 @@ import { ErrorNotice, Frame, Icon, Loading, Notice, PageHeader } from "../compon
 import { api, downloadExport, toApiError, type ApiError } from "../lib/api";
 import { formatBytes, formatDateTime } from "../lib/format";
 import { useApiData, useStatusPolling } from "../lib/hooks";
+import { MOCK_ADAPTER_LABEL } from "../lib/mockLabel";
 import type { DatasetExport } from "../types";
 
 const EXPORT_LABEL: Record<DatasetExport["status"], string> = {
@@ -123,6 +124,12 @@ export function ExportPage({ initialDatasetId }: { initialDatasetId: number | nu
                 />
                 Include unreviewed candidates
               </label>
+              <Notice tone="warning" title="Mock items in exports">
+                If a search used the mock adapter, its exported items are labelled{" "}
+                <strong>{MOCK_ADAPTER_LABEL}.</strong> No video pixels were analysed for those items;
+                timestamps, clips and scores are random synthetic placeholders for workflow testing, not
+                real AI detections. Check each item&apos;s <code>provenance.mock</code> flag before use.
+              </Notice>
               <div className="form-actions">
                 <button
                   type="button"

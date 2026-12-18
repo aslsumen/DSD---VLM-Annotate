@@ -83,9 +83,15 @@ vlm-annotate-project-<id>-<YYYYMMDD-HHMMSS>.zip   (dataset exports: vlm-annotate
 
 A **dataset export** (one per dataset, all of its searches) has `"dataset": {"id", "name"}` instead of
 `"project"`. Every item carries `"search": {"id", "title", "prompt"}` (`null` for project exports) and `"action"`
-is `null` for search candidates. In `labels.csv`, `action_name` falls back to the search title (else its prompt)
-and `prompt` holds the action description or search prompt; OpenLABEL `prompt` and action `name`/`type` follow
-the same fallback.
+is `null` for search candidates. Each item also carries one canonical **`action_name`** and its
+**`action_name_source`** (`action`, `short_name`, `prompt` or `none`). The label priority is: legacy action name,
+then a dataset search's short name, then its prompt. If the stored short name and prompt are identical ignoring
+case/whitespace (e.g. an auto-title or copied refined prompt), the prompt spelling is used once as the action
+label instead of becoming a second, slightly different label. `labels.csv` `action_name`, `manifest.json`
+`items[].action_name` and OpenLABEL `actions.<id>.type` always carry the same value; the label is never the
+short name and prompt concatenated. The detector instruction is stored separately as `prompt` (CSV `prompt`
+column, manifest `search.prompt`/`action.description`, OpenLABEL `action_data.text.prompt`). The mock flag and
+review timestamp remain separate; reviewer names are never exported.
 
 ## 3. `labels.csv`
 

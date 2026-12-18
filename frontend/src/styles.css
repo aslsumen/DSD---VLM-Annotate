@@ -1780,6 +1780,30 @@ a.dataset-card:hover {
   margin-top: 4px;
 }
 
+.refine-custom {
+  border-top: 1px dashed var(--color-divider);
+  padding-top: 10px;
+  margin-top: 2px;
+}
+.refine-custom > summary {
+  cursor: pointer;
+  list-style-position: inside;
+  padding: 2px 0;
+  user-select: none;
+}
+.refine-custom > summary:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+.refine-custom > .input {
+  margin-top: 8px;
+}
+.refine-custom > .muted {
+  display: block;
+  margin-top: 6px;
+}
+
 .review-decision-current {  display: flex;
   flex-direction: column;
   align-items: flex-start;

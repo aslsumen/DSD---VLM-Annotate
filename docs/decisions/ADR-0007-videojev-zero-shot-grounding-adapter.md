@@ -53,4 +53,4 @@ The adapter boundary, the DB-backed queue and the single worker (ADR-0001) are u
   YAML file (unset = engine defaults). The engine's own clip cutting is disabled; the backend cuts previews.
 - **Gemini verification is always off** in the adapter (it overrides the engine YAML, like `cut_clips`): the human reviewer takes its place, and no footage leaves the machine.
 - **Progress** is forwarded from the engine into the job's 0.05-0.35 progress band.
-- Qwen2.5-VL remains a registered stub and can still be implemented behind the same boundary.
+- Qwen2.5-VL was an unimplemented stub and has been removed from the selectable registry (post-Beta cleanup); it can return later behind the same boundary once actually implemented.

@@ -772,6 +772,21 @@ def _run_export_job(
         clip_name = None
         if candidate.clip_storage_key and storage.exists(candidate.clip_storage_key):
             clip_name = f"clips/candidate_{candidate.id:05d}.mp4"
+        action_obj = (
+            {
+                "id": action.id,
+                "name": action.name,
+                "description": action.description,
+            }
+            if action
+            else None
+        )
+        search_obj = (
+            {"id": search.id, "title": search.title, "prompt": search.prompt}
+            if search and export.dataset_id is not None
+            else None
+        )
+        action_label, action_label_source = _action_label(action_obj, search_obj)
         items.append(
             {
                 "candidate_id": candidate.id,
@@ -784,20 +799,15 @@ def _run_export_job(
                     "fps": video.fps,
                     "checksum_sha256": video.checksum_sha256,
                 },
-                "action": (
-                    {
-                        "id": action.id,
-                        "name": action.name,
-                        "description": action.description,
-                    }
-                    if action
-                    else None
-                ),
-                "search": (
-                    {"id": search.id, "title": search.title, "prompt": search.prompt}
-                    if search and export.dataset_id is not None
-                    else None
-                ),
+                # One canonical label for this item, shared by manifest.json,
+                # labels.csv, openlabel.json and the ML formats.  A dataset
+                # search's short name and its (possibly refined) prompt are
+                # distinct fields: the label is never the two concatenated,
+                # and the prompt is never emitted a second time as the label.
+                "action_name": action_label,
+                "action_name_source": action_label_source,
+                "action": action_obj,
+                "search": search_obj,
                 "job": {
                     "id": source_job.id,
                     "adapter_name": source_job.adapter_name,
@@ -893,6 +903,50 @@ def _csv_safe(value: Any) -> Any:
     return value
 
 
+def _clean_label(value: Any) -> str:
+    return " ".join(value.split()) if isinstance(value, str) else ""
+
+
+def _action_label(
+    action: dict[str, Any] | None, search: dict[str, Any] | None
+) -> tuple[str, str]:
+    """Return ``(label, source)`` for one exported item.
+
+    Priority is the same everywhere: legacy action name, then a dataset
+    search's short name, then its prompt.  Whitespace is collapsed but casing
+    is preserved (users see their own spelling).  The source is recorded so a
+    consumer can tell whether a short name was supplied or the prompt was the
+    only label available.  Calling this once and reusing ``action_name``
+    prevents exporters from disagreeing when both short name and prompt exist.
+    """
+    action_name = _clean_label((action or {}).get("name"))
+    if action_name:
+        return action_name, "action"
+    short_name = _clean_label((search or {}).get("title"))
+    prompt = _clean_label((action or {}).get("description")) or _clean_label(
+        (search or {}).get("prompt")
+    )
+    if short_name:
+        # If a caller persisted the prompt as the title (an auto-title or a
+        # copied refined prompt), prefer the prompt spelling rather than
+        # duplicating it under a second, slightly different action label.
+        if prompt and short_name.casefold() == prompt.casefold():
+            return prompt, "prompt"
+        return short_name, "short_name"
+    if prompt:
+        return prompt, "prompt"
+    return "", "none"
+
+
+def _action_prompt(
+    action: dict[str, Any] | None, search: dict[str, Any] | None
+) -> str:
+    """The action instruction sent to the detector (never a human name)."""
+    return _clean_label((action or {}).get("description")) or _clean_label(
+        (search or {}).get("prompt")
+    )
+
+
 def _labels_csv(items: list[dict[str, Any]]) -> str:
     buffer = io.StringIO()
     writer = csv.writer(buffer)
@@ -916,13 +970,17 @@ def _labels_csv(items: list[dict[str, Any]]) -> str:
     )
     for item in items:
         action, search = item["action"] or {}, item.get("search") or {}
+        label, _source = _action_label(action, search)
+        # Manifest items already carry the canonical label from export time.
+        # Direct unit callers may omit it; fall back to the same helper.
+        label = item.get("action_name") or label
         writer.writerow(
             [
                 item["candidate_id"],
                 item["verdict"],
                 item["video"]["id"],
                 _csv_safe(item["video"]["original_filename"]),
-                _csv_safe(action.get("name") or search.get("title") or search.get("prompt") or ""),
+                _csv_safe(label),
                 item["final"]["start_seconds"],
                 item["final"]["end_seconds"],
                 item["proposal"]["start_seconds"],
@@ -931,7 +989,7 @@ def _labels_csv(items: list[dict[str, Any]]) -> str:
                 _csv_safe(item["clip"]["file"] or ""),
                 item["reviewed_at"] or "",
                 _csv_safe(item["note"] or ""),
-                _csv_safe(action.get("description") or search.get("prompt") or ""),
+                _csv_safe(_action_prompt(action, search)),
             ]
         )
     return buffer.getvalue()
@@ -950,7 +1008,9 @@ def _openlabel_document(
     for item in items:
         video, action, final = item["video"], item["action"], item["final"]
         search = item.get("search") or {}
-        prompt = (action or {}).get("description") or search.get("prompt") or ""
+        label, _source = _action_label(action, search)
+        label = item.get("action_name") or label
+        prompt = _action_prompt(action, search)
         stream_key = f"video_{video['id']}"
         if stream_key not in streams:
             props: dict[str, Any] = {"video_id": video["id"]}
@@ -1000,10 +1060,9 @@ def _openlabel_document(
             {"name": "mock", "val": prov["mock"]},
         ]
         candidate_id = item["candidate_id"]
-        name = (action or {}).get("name") or search.get("title") or prompt
         actions[str(candidate_id)] = {
-            "name": f"{_slug(name) or 'action'}_{candidate_id}",
-            "type": name,
+            "name": f"{_slug(label) or 'action'}_{candidate_id}",
+            "type": label,
             "action_data": {"num": num, "text": text, "boolean": boolean},
         }
 
@@ -1035,7 +1094,11 @@ def _export_readme(project: Project | Dataset, items: list[dict[str, Any]]) -> s
         "labels.csv     flat label table for training/evaluation scripts\n"
         "openlabel.json the same labels as OpenLABEL 1.0.0 (one action per item)\n"
         "clips/         one H.264/AAC preview clip per item when extraction succeeded\n\n"
+        "action_name is the single canonical action label in every file (manifest.json item\n"
+        "action_name, labels.csv action_name, openlabel.json actions.<id>.type).  The prompt\n"
+        "is kept separately as the detector instruction; reviewer identity is never exported.\n\n"
         f"Items: {len(items)}; items produced by the MOCK adapter: {mock_items}.\n"
+        "MOCK items: random synthetic intervals for UI/workflow testing — not real AI detection.\n"
         "Mock items are NOT model predictions and must be labelled as such in any report.\n"
     )
 

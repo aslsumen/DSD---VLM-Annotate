@@ -8,6 +8,7 @@ import { ErrorNotice, Frame, Loading, Notice, PageHeader, ProgressBar, SearchChi
 import { api, toApiError, type ApiError } from "../lib/api";
 import { formatDateTime, percent } from "../lib/format";
 import { useApiData, useStatusPolling } from "../lib/hooks";
+import { MOCK_ADAPTER_LABEL } from "../lib/mockLabel";
 import { loadSearch } from "../lib/operations";
 import { countReview, hiddenCandidates, candidateCount, isActive, partialLoadMessage, summarizeSearch } from "../lib/search";
 import { useSession } from "../lib/session";
@@ -226,8 +227,9 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
       </Frame>
 
       {summary.adapters.includes("mock") ? (
-        <Notice tone="warning" title="Mock model">
-          These candidates come from the mock model: no video pixels were analysed.
+        <Notice tone="warning" title={MOCK_ADAPTER_LABEL}>
+          No video pixels were analysed. These candidates and their timestamps are placeholders for UI and
+          workflow testing only, not real AI detections.
         </Notice>
       ) : null}
 

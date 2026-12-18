@@ -235,3 +235,105 @@ def test_repeated_create_joins_the_pending_export(client, worker) -> None:
     assert worker.run_once() is True
     after = client.post(url, json={"include_unreviewed": True}).json()
     assert after["export"]["id"] != first["export"]["id"]
+
+
+def _export_reviewed_search(
+    client, worker, *, prompt: str, title: str | None
+) -> tuple[dict, dict, str, str, str]:
+    """Create one reviewed candidate and return manifest/row/openlabel/readme text."""
+    dataset = client.post(
+        "/api/v1/datasets", json={"name": "Canonical labels", "description": ""}
+    ).json()
+    client.post(
+        f"/api/v1/datasets/{dataset['id']}/videos",
+        files={"file": ("clip.mp4", make_video_bytes(), "video/mp4")},
+    )
+    payload: dict[str, object] = {"prompt": prompt}
+    if title is not None:
+        payload["title"] = title
+    search = client.post(f"/api/v1/datasets/{dataset['id']}/searches", json=payload).json()
+    assert worker.run_once() is True
+    candidate = client.get(f"/api/v1/searches/{search['id']}/candidates").json()[0]
+    saved = client.put(
+        f"/api/v1/candidates/{candidate['id']}/annotation",
+        json={
+            "verdict": "true_positive",
+            "note": "reviewed in dev mode",
+            "reviewer": "Secret Reviewer PII",
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    created = client.post(
+        f"/api/v1/datasets/{dataset['id']}/exports", json={}
+    )
+    assert created.status_code == 202, created.text
+    assert worker.run_once() is True
+    export_id = created.json()["export"]["id"]
+    download = client.get(f"/api/v1/exports/{export_id}/download")
+    assert download.status_code == 200, download.text
+    with zipfile.ZipFile(io.BytesIO(download.content)) as archive:
+        manifest_text = archive.read("manifest.json").decode()
+        rows_text = archive.read("labels.csv").decode()
+        openlabel_text = archive.read("openlabel.json").decode()
+        readme = archive.read("README.txt").decode()
+    return json.loads(manifest_text), json.loads(openlabel_text), rows_text, readme, openlabel_text
+
+
+def test_export_has_one_canonical_action_label_and_no_reviewer_pii(client, worker) -> None:
+    """Short name and refined prompt coexist without producing two labels.
+
+    Every export file must use the same human-facing label ("Waves") and keep
+    the prompt only in its prompt field.  The reviewer's name must never leak.
+    """
+    prompt = "a person waves at the camera"
+    manifest, openlabel, rows_text, readme, openlabel_text = _export_reviewed_search(
+        client, worker, prompt=prompt, title="Waves"
+    )
+    (item,) = manifest["items"]
+    assert item["action"] is None
+    assert item["search"] == {
+        "id": item["search"]["id"],
+        "title": "Waves",
+        "prompt": prompt,
+    }
+    assert item["action_name"] == "Waves"
+    assert item["action_name_source"] == "short_name"
+    assert item["action_name"] != prompt
+    assert prompt not in item["action_name"]
+
+    rows = list(csv.DictReader(io.StringIO(rows_text)))
+    assert [(row["action_name"], row["prompt"]) for row in rows] == [("Waves", prompt)]
+
+    action = openlabel["openlabel"]["actions"][str(item["candidate_id"])]
+    assert action["type"] == "Waves"
+    assert action["name"] == f"waves_{item['candidate_id']}"
+    text = {entry["name"]: entry["val"] for entry in action["action_data"]["text"]}
+    assert text["prompt"] == prompt
+    assert "reviewed_at" in text
+    assert "reviewer" not in text and "reviewer_name" not in text
+
+    for blob in (json.dumps(manifest), rows_text, openlabel_text, readme):
+        assert "Secret Reviewer PII" not in blob
+        assert "reviewer_name" not in blob
+    assert "not real AI detection" in readme
+
+
+def test_export_collapses_an_identical_title_and_prompt_to_one_label(client, worker) -> None:
+    """An auto-title/copied refined prompt must not appear as a second label."""
+    prompt = "A person opens a door."
+    manifest, openlabel, rows_text, _readme, _ = _export_reviewed_search(
+        client, worker, prompt=prompt, title=prompt
+    )
+    (item,) = manifest["items"]
+    assert item["action_name"] == prompt
+    assert item["action_name_source"] == "prompt"
+    assert item["search"]["title"] == prompt and item["search"]["prompt"] == prompt
+
+    rows = list(csv.DictReader(io.StringIO(rows_text)))
+    assert rows[0]["action_name"] == prompt
+    assert rows[0]["prompt"] == prompt
+    action = openlabel["openlabel"]["actions"][str(item["candidate_id"])]
+    assert action["type"] == prompt
+    # The action key is a slug plus the candidate id, never a concatenation of
+    # the short name and the prompt.
+    assert action["name"] == f"a_person_opens_a_door_{item['candidate_id']}"

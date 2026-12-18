@@ -101,6 +101,10 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("GEMINI_API_KEY", "VLM_GEMINI_API_KEY"),
     )
     gemini_model: str = "gemini-3.5-flash-lite"
+    # Comma-separated fallback models used only when the primary is temporarily
+    # unavailable (high demand / quota / 404).  The default action must not fail
+    # just because Google's newest lite model is having a demand spike.
+    gemini_fallback_models: str = "gemini-3.1-flash-lite,gemini-flash-lite-latest"
     gemini_refine_timeout_seconds: float = 120.0
     # Frame-sampling strategy for the Gemini grounding adapter (free-tier friendly).
     gemini_timeout_seconds: float = 120.0

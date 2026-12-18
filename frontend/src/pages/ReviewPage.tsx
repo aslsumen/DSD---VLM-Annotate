@@ -29,6 +29,7 @@ import { loadSearch } from "../lib/operations";
 import { api, fetchMedia, getStoredToken, candidateClipUrl, toApiError, videoStreamUrl, withAnnotation, type ApiError } from "../lib/api";
 import { formatClock, formatScore, formatTimestamp, percent } from "../lib/format";
 import { useApiData, useStoredBoolean, useStoredString } from "../lib/hooks";
+import { MOCK_ADAPTER_LABEL } from "../lib/mockLabel";
 import {
   countReview,
   finalBounds,
@@ -583,8 +584,8 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
       {data.error ? <ErrorNotice error={data.error} onRetry={data.reload} title="Refresh failed" /> : null}
       {adapters.includes("mock") ? (
         <div className="banner-mock" role="status">
-          <strong>Mock candidates.</strong> This search used the mock model: no video pixels were analysed, so
-          timestamps and scores are placeholders.
+          <strong>{MOCK_ADAPTER_LABEL}.</strong> This search used the mock adapter: no video pixels were
+          analysed, so timestamps and scores are random synthetic placeholders, not real AI detections.
         </div>
       ) : null}
 

@@ -188,7 +188,7 @@ backend/
   app/                 FastAPI app, models, services, adapters, worker
     api/               REST routers (auth, datasets, searches, projects, videos, jobs, candidates, exports)
     services/          storage, media (ffmpeg), pipeline (queue/export)
-    adapters/          VLMAdapter boundary: mock, videojev (real), Qwen2.5-VL (stub)
+adapters/          VLMAdapter boundary: mock (test), gemini (optional), videojev (real)
   alembic/             database migrations (initial schema verified)
   tests/               234 pytest tests (incl. search fan-out / status / scoping / listing / idempotency,
                        job-lifecycle sync on cancel / reaper / retry / video delete, review-filter combinations,
