@@ -127,6 +127,48 @@ export interface Video {
   created_at: string;
 }
 
+/** Stage in progress (only while the job runs, for its current attempt). */
+export interface JobStageLive {
+  stage: string;
+  started_at: string;
+  total: number;
+  done: number;
+  processed: number;
+  skipped: number;
+  failed: number;
+  cut_s: number;
+  model_s: number;
+  cache_hits: number;
+  oom_retries: number;
+  pass: number;
+  query_index: number;
+  query_count: number;
+}
+
+/** A finished stage; counters exist only for the stages that have them. */
+export interface JobStageSummary {
+  status: "done" | "empty" | "interrupted";
+  seconds: number;
+  total?: number;
+  processed?: number;
+  skipped?: number;
+  failed?: number;
+  cut_s?: number;
+  model_s?: number;
+  cache_hits?: number;
+  oom_retries?: number;
+  passes?: number;
+}
+
+export interface JobStages {
+  v: number;
+  attempt: number;
+  resumed: boolean;
+  plan: string[];
+  live: JobStageLive | null;
+  summary: Record<string, JobStageSummary>;
+}
+
 export interface Job {
   id: number;
   kind: JobKind;
@@ -142,6 +184,10 @@ export interface Job {
   adapter_version: string | null;
   error_code: string | null;
   error_message: string | null;
+  /** Stage detail of candidate proposal jobs; null for other jobs and runs before stages existed. */
+  stages?: JobStages | null;
+  /** Server clock when the response was built: stage elapsed times are measured against it. */
+  server_now?: string;
   available_at: string;
   created_at: string;
   started_at: string | null;
