@@ -47,6 +47,7 @@ def _export_out(export: DatasetExport, storage: LocalStorage) -> ExportOut:
 def create_export(
     project_id: int,
     payload: ExportCreate,
+    _principal: Principal = Depends(_dataset_exporter),
     session: Session = Depends(get_db),
     storage: LocalStorage = Depends(storage_dep),
     settings: Settings = Depends(settings_dep),
@@ -68,6 +69,7 @@ def create_export(
 @router.get("/projects/{project_id}/exports", response_model=list[ExportOut])
 def list_exports(
     project_id: int,
+    _principal: Principal = Depends(_dataset_exporter),
     session: Session = Depends(get_db),
     storage: LocalStorage = Depends(storage_dep),
 ) -> list[ExportOut]:

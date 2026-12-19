@@ -165,6 +165,13 @@ def get_current_principal(
     token = bearer_token(request)
 
     if token:
+        # The optional static deployment token authenticates as the synthetic
+        # administrator (there is no user row). It is intentionally not a
+        # session: /auth/me and media-cookie minting still require real sign-in.
+        if settings.api_token and secrets.compare_digest(
+            token.encode("utf-8"), settings.api_token.encode("utf-8")
+        ):
+            return Principal(user=None, role=UserRole.administrator, is_authenticated=False)
         return principal_for_token(session, token, settings)
 
     if settings.auth_required:

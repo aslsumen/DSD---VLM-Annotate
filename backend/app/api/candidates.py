@@ -19,11 +19,12 @@ from ..deps import (
     get_media_principal,
     get_optional_principal,
     get_project_or_404,
+    require_roles,
     storage_dep,
 )
 from ..errors import ApiError
 from ..frames import frame_span, snap_to_frames
-from ..models import Annotation, AnnotationClock, Candidate, Verdict, Video, utcnow
+from ..models import Annotation, AnnotationClock, Candidate, UserRole, Verdict, Video, utcnow
 from ..schemas import AnnotationOut, AnnotationUpsert, CandidateOut
 from ..services.media import FrameExtractor, MediaError
 from ..services.review import (
@@ -172,7 +173,9 @@ def _lost_update(
 @router.get("/projects/{project_id}/candidates", response_model=list[CandidateOut])
 def list_project_candidates(
     project_id: int,
-    principal: Principal = Depends(get_optional_principal),
+    principal: Principal = Depends(
+        require_roles(UserRole.administrator, UserRole.dataset_admin)
+    ),
     session: Session = Depends(get_db),
     video_id: int | None = Query(default=None),
     action_id: int | None = Query(default=None),

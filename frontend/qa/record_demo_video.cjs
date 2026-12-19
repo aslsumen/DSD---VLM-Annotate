@@ -84,6 +84,7 @@ async function main() {
     VLM_API_TOKEN: '',
     VLM_VLM_ADAPTER: 'mock',
     VLM_AUTO_CREATE_SCHEMA: 'false',
+    VLM_RATE_LIMIT_ENABLED: 'false',
     VLM_BOOTSTRAP_TOKEN: secret,
     PYTHONDONTWRITEBYTECODE: '1',
     ...extra,

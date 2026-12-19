@@ -30,6 +30,7 @@ async function main() {
   const backend = path.join(src, 'backend');
   const env = { ...process.env, TMPDIR: scratch, VLM_DATABASE_URL: 'sqlite:///' + db, VLM_DATA_DIR: path.join(scratch, 'data'),
     VLM_AUTH_REQUIRED: 'true', VLM_API_TOKEN: '', VLM_AUTO_CREATE_SCHEMA: 'false', VLM_VLM_ADAPTER: 'mock',
+    VLM_RATE_LIMIT_ENABLED: 'false',
     VLM_BOOTSTRAP_TOKEN: secret, PYTHONDONTWRITEBYTECODE: '1' };
   await run(python, ['-m', 'alembic', 'upgrade', 'head'], { cwd: backend, env });
   const child = spawn(python, ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', '0', '--no-access-log'], { cwd: backend, env });

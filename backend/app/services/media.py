@@ -327,11 +327,17 @@ def ffmpeg_available(ffmpeg_binary: str | None = None) -> bool:
 
 
 def media_info_json(ffmpeg_binary: str | None = None) -> dict[str, object]:
-    """Small diagnostics payload for /health."""
+    """Small diagnostics payload; never reveals a local executable path."""
+    unavailable: dict[str, object] = {
+        "available": False,
+        "ffmpeg": {"available": False, "version": None},
+        "version": None,
+        "capabilities": [],
+    }
     try:
         binary = resolve_ffmpeg_binary(ffmpeg_binary)
     except MediaError:
-        return {"ffmpeg": None, "available": False}
+        return unavailable
     version = None
     try:
         result = subprocess.run(
@@ -340,7 +346,16 @@ def media_info_json(ffmpeg_binary: str | None = None) -> dict[str, object]:
         version = result.stdout.splitlines()[0] if result.stdout else None
     except Exception:  # pragma: no cover - diagnostics only
         version = None
-    return {"ffmpeg": binary, "version": version, "available": True}
+    if not version:
+        return unavailable
+    # Keep only the human-readable version banner, never stdout with local paths.
+    version = version.replace(binary, "<ffmpeg>")
+    return {
+        "available": True,
+        "ffmpeg": {"available": True, "version": version},
+        "version": version,
+        "capabilities": ["probe", "clip-extraction", "frame-extraction", "thumbnail-extraction"],
+    }
 
 
 def _json_or_none(raw: str) -> dict[str, object] | None:

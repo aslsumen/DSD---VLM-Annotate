@@ -7,7 +7,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..access import DATASET_WRITE_ROLES, enforce_job_access, filter_visible_jobs
-from ..deps import Principal, get_db, get_job_or_404, get_optional_principal, get_project_or_404
+from ..deps import (
+    Principal,
+    get_current_principal,
+    get_db,
+    get_job_or_404,
+    get_optional_principal,
+    get_project_or_404,
+)
 from ..models import Annotation, Candidate, JobStatus, ProcessingJob
 from ..schemas import CandidateOut, JobOut
 from ..services.pipeline import cancel_job, retry_job
@@ -22,7 +29,7 @@ router = APIRouter(tags=["jobs"])
 
 @router.get("/jobs", response_model=list[JobOut])
 def list_jobs(
-    principal: Principal = Depends(get_optional_principal),
+    principal: Principal = Depends(get_current_principal),
     session: Session = Depends(get_db),
     project_id: int | None = Query(default=None),
     video_id: int | None = Query(default=None),

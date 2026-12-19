@@ -62,13 +62,16 @@ def _put(client, candidate_id: int, headers: dict[str, str], **body) -> object:
     )
 
 
-def _project_candidate(client, name: str = "Legacy project") -> int:
-    """A pre-cutover candidate: project-owned, so the legacy rules still apply."""
-    project = create_project(client, name)
-    action = create_action(client, project["id"])
-    video = upload_video(client, project["id"])
+def _project_candidate(client, token: str | None = None, name: str = "Legacy project") -> int:
+    """A pre-cutover project candidate; managers need a session under auth."""
+    headers = auth_header(token) if token else None
+    project = create_project(client, name, headers=headers)
+    action = create_action(client, project["id"], headers=headers)
+    video = upload_video(client, project["id"], headers=headers)
     job = client.post(
-        f"/api/v1/videos/{video['id']}/jobs", json={"action_id": action["id"]}
+        f"/api/v1/videos/{video['id']}/jobs",
+        json={"action_id": action["id"]},
+        headers=headers,
     )
     assert job.status_code == 202, job.text
     return _insert_candidates(job.json()["id"], video["id"], None)[0]
@@ -418,10 +421,10 @@ def test_a_headerless_delete_says_the_precondition_is_optional(auth_client) -> N
     assert cleared.headers["X-Review-Precondition"] == "optional"
 
 
-def test_a_sessionless_legacy_save_clears_the_owner(auth_client) -> None:
-    """Review finding: never pair a new display name with the previous owner id."""
+def test_a_sessionless_legacy_save_is_rejected_under_auth(auth_client) -> None:
+    """The old anonymous project write is closed; the stored owner is unchanged."""
     admin = bootstrap_admin(auth_client)
-    candidate_id = _project_candidate(auth_client)
+    candidate_id = _project_candidate(auth_client, admin["access_token"])
     signed = auth_client.put(
         f"/api/v1/candidates/{candidate_id}/annotation",
         json={"verdict": "true_positive"},
@@ -429,15 +432,22 @@ def test_a_sessionless_legacy_save_clears_the_owner(auth_client) -> None:
     )
     assert signed.status_code == 200, signed.text
     assert signed.json()["annotation"]["reviewer_user_id"] == admin["user"]["id"]
+    etag = signed.headers["ETag"]
 
     anonymous = auth_client.put(
         f"/api/v1/candidates/{candidate_id}/annotation",
         json={"verdict": "false_positive", "reviewer": "Old Client"},
     )
-    assert anonymous.status_code == 200, anonymous.text
-    annotation = anonymous.json()["annotation"]
-    assert annotation["reviewer_user_id"] is None
-    assert annotation["reviewer"] == "Old Client"
+    assert anonymous.status_code == 401, anonymous.text
+    assert anonymous.json()["code"] == "UNAUTHENTICATED"
+    # There is no GET annotation route; read the candidate to confirm the row survived.
+    detail = auth_client.get(
+        f"/api/v1/candidates/{candidate_id}", headers=auth_header(admin["access_token"])
+    )
+    assert detail.status_code == 200, detail.text
+    assert detail.headers["ETag"] == etag
+    assert detail.json()["annotation"]["reviewer_user_id"] == admin["user"]["id"]
+    assert detail.json()["annotation"]["verdict"] == "true_positive"
 
 
 def test_each_save_gets_a_distinct_validator_even_if_the_clock_repeats(
@@ -484,10 +494,10 @@ def test_each_save_gets_a_distinct_validator_even_if_the_clock_repeats(
     assert kept.json()["annotation"]["verdict"] == "true_positive"
 
 
-def test_a_signed_in_annotator_can_edit_and_clear_a_legacy_decision(auth_client) -> None:
-    """Review finding: the legacy project contract still allows 200 and 204."""
+def test_a_signed_in_manager_can_edit_and_clear_a_legacy_decision(auth_client) -> None:
+    """Signed-in managers retain the legacy edit/clear contract."""
     admin = bootstrap_admin(auth_client)
-    candidate_id = _project_candidate(auth_client)
+    candidate_id = _project_candidate(auth_client, admin["access_token"])
     with db.SessionLocal() as session:
         session.add(
             Annotation(
@@ -498,15 +508,11 @@ def test_a_signed_in_annotator_can_edit_and_clear_a_legacy_decision(auth_client)
         )
         session.commit()
 
-    invitation = invite_user(
-        auth_client, admin["access_token"], "legacy@example.com", role="annotator"
-    )
-    session = accept_invitation(auth_client, invitation["token"], "Legacy Annotator")
-    headers = auth_header(session["access_token"])
+    headers = auth_header(admin["access_token"])
 
     edited = _put(auth_client, candidate_id, headers, verdict="false_positive")
     assert edited.status_code == 200, edited.text
-    assert edited.json()["annotation"]["reviewer"] == "Legacy Annotator"
+    assert edited.json()["annotation"]["reviewer_user_id"] == admin["user"]["id"]
 
     cleared = auth_client.delete(
         f"/api/v1/candidates/{candidate_id}/annotation", headers=headers

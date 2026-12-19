@@ -114,7 +114,11 @@ def get_dataset(
 @router.get("/{dataset_id}/members", response_model=list[DatasetMemberOut])
 def list_members(
     dataset_id: int,
-    principal: Principal = Depends(get_current_principal),
+    # Requirements §2: only administrators and dataset administrators may see
+    # the annotator/member roster; annotators must not enumerate member emails.
+    principal: Principal = Depends(
+        require_roles(UserRole.administrator, UserRole.dataset_admin)
+    ),
     session: Session = Depends(get_db),
 ) -> list[DatasetMemberOut]:
     dataset = _get_dataset_or_404(session, dataset_id)

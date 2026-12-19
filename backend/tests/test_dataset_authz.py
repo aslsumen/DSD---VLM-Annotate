@@ -18,8 +18,9 @@ These tests pin the matrix those routes now follow:
   so the answer does not reveal that the dataset exists;
 * an **anonymous** caller is told to authenticate (``401``) once the row belongs
   to a dataset — there is nothing to hide, the caller simply has no identity;
-* **project-owned rows** (``dataset_id is None``) keep their historical,
-  unauthenticated behaviour, which is what the legacy tests rely on.
+* **project-owned rows** (``dataset_id is None``) are the legacy surface: under
+  session enforcement they require a signed-in manager (administrator or
+  dataset administrator); annotators get ``403`` and anonymous callers ``401``.
 
 Denials are also checked for side effects: a refused delete must leave the row
 and the stored bytes, a refused cancel must leave the job status, and a refused
@@ -344,30 +345,37 @@ def test_job_access_is_derived_from_the_owning_dataset(auth_client) -> None:
 
 def test_list_jobs_filters_dataset_jobs_per_membership(auth_client) -> None:
     admin = bootstrap_admin(auth_client)
+    manager = auth_header(admin["access_token"])
     dataset = _create_dataset(auth_client, admin["access_token"])
     _upload_dataset_video(auth_client, dataset["id"], admin["access_token"])
     search = _launch_search(auth_client, dataset["id"], admin["access_token"])
     dataset_job = search["videos"][0]["job_id"]
     people = _cast(auth_client, admin, dataset["id"])
 
-    # A project-owned job, which predates datasets and must stay visible to all.
+    # A project-owned job: managers (global admin or dataset admin) may see it;
+    # annotators and anonymous callers cannot reach the unscoped legacy surface.
     project = auth_client.post(
-        "/api/v1/projects", json={"name": "Legacy project", "description": "fixture"}
+        "/api/v1/projects",
+        json={"name": "Legacy project", "description": "fixture"},
+        headers=manager,
     )
     assert project.status_code == 201, project.text
     action = auth_client.post(
         f"/api/v1/projects/{project.json()['id']}/actions",
         json={"name": "wave", "description": "a person waves"},
+        headers=manager,
     )
     assert action.status_code == 201, action.text
     uploaded = auth_client.post(
         f"/api/v1/projects/{project.json()['id']}/videos",
         files={"file": ("legacy.mp4", make_video_bytes(), "video/mp4")},
+        headers=manager,
     )
     assert uploaded.status_code == 201, uploaded.text
     legacy = auth_client.post(
         f"/api/v1/videos/{uploaded.json()['id']}/jobs",
         json={"action_id": action.json()["id"]},
+        headers=manager,
     )
     assert legacy.status_code == 202, legacy.text
     legacy_job = legacy.json()["id"]
@@ -379,17 +387,20 @@ def test_list_jobs_filters_dataset_jobs_per_membership(auth_client) -> None:
 
     assert {dataset_job, legacy_job} <= listed(_headers(people, "admin"))
     assert {dataset_job, legacy_job} <= listed(_headers(people, "dataset_admin"))
-    assert {dataset_job, legacy_job} <= listed(_headers(people, "annotator"))
+    annotator_view = listed(_headers(people, "annotator"))
+    assert dataset_job in annotator_view
+    assert legacy_job not in annotator_view
 
-    # The outsider keeps the legacy job and loses the dataset one.
+    # An outsider dataset administrator has the manager role: it keeps the
+    # global legacy job but learns nothing about the dataset it is not in.
     outsider_view = listed(_headers(people, "outsider"))
     assert legacy_job in outsider_view
     assert dataset_job not in outsider_view
 
-    # Anonymous callers are filtered the same way, not rejected.
-    anonymous_view = listed()
-    assert legacy_job in anonymous_view
-    assert dataset_job not in anonymous_view
+    # Anonymous callers can no longer enumerate either job surface.
+    anonymous = auth_client.get("/api/v1/jobs")
+    assert anonymous.status_code == 401
+    assert anonymous.json()["code"] == "UNAUTHENTICATED"
 
 
 def test_job_whose_video_was_deleted_fails_closed(auth_client) -> None:
@@ -524,6 +535,7 @@ def test_search_candidate_listing_is_not_reachable_through_the_project_route(
     """The project candidate list is pinned to ``Video.project_id``, so it cannot
     surface dataset rows even though it carries no dataset guard."""
     admin = bootstrap_admin(auth_client)
+    manager = auth_header(admin["access_token"])
     dataset = _create_dataset(auth_client, admin["access_token"])
     video = _upload_dataset_video(auth_client, dataset["id"], admin["access_token"])
     search = _launch_search(auth_client, dataset["id"], admin["access_token"])
@@ -531,7 +543,9 @@ def test_search_candidate_listing_is_not_reachable_through_the_project_route(
     _insert_candidates(job_id, video["id"], search["id"])
 
     project = auth_client.post(
-        "/api/v1/projects", json={"name": "Unrelated", "description": "fixture"}
+        "/api/v1/projects",
+        json={"name": "Unrelated", "description": "fixture"},
+        headers=manager,
     )
     assert project.status_code == 201, project.text
     project_id = project.json()["id"]
@@ -540,84 +554,148 @@ def test_search_candidate_listing_is_not_reachable_through_the_project_route(
     own_video = auth_client.post(
         f"/api/v1/projects/{project_id}/videos",
         files={"file": ("own.mp4", make_video_bytes(), "video/mp4")},
+        headers=manager,
     )
     assert own_video.status_code == 201, own_video.text
 
-    assert auth_client.get(f"/api/v1/projects/{project_id}/candidates").json() == []
+    assert (
+        auth_client.get(
+            f"/api/v1/projects/{project_id}/candidates", headers=manager
+        ).json()
+        == []
+    )
 
     # Asking for the dataset video explicitly through the project route still
     # returns nothing: the ``Video.project_id`` predicate excludes it.
     sneaky = auth_client.get(
-        f"/api/v1/projects/{project_id}/candidates", params={"video_id": video["id"]}
+        f"/api/v1/projects/{project_id}/candidates",
+        params={"video_id": video["id"]},
+        headers=manager,
     )
     assert sneaky.status_code == 200
     assert sneaky.json() == []
 
 
 # --------------------------------------------------------------------------- #
-# 4. Legacy project-owned rows keep working without a token
+# 4. Legacy project-owned rows require a signed-in manager under auth
 # --------------------------------------------------------------------------- #
 
 
-def test_project_owned_rows_keep_their_unauthenticated_behaviour(auth_client) -> None:
-    """The whole legacy flow, with ``VLM_AUTH_REQUIRED`` on and no token sent.
+def test_project_owned_rows_require_a_manager_session(auth_client) -> None:
+    """Legacy project resources are no longer anonymous under enforced auth.
 
-    This is the regression that matters for the migration: the dataset guard
-    must not leak onto rows that belong to no dataset.
+    Anonymous -> 401; signed-in annotators -> 403 (unassigned legacy surface);
+    global and dataset administrators -> allowed; project rows remain isolated
+    from dataset rows.
     """
+    admin = bootstrap_admin(auth_client)
+    manager = auth_header(admin["access_token"])
+    inv = invite_user(auth_client, admin["access_token"], "ann@example.com", role="annotator")
+    ann = accept_invitation(auth_client, inv["token"], "Ann Annotator")
+    inv = invite_user(auth_client, admin["access_token"], "dana@example.com", role="dataset_admin")
+    dana = accept_invitation(auth_client, inv["token"], "Dana Manager")
+    ann_headers = auth_header(ann["access_token"])
+    manager_headers = auth_header(dana["access_token"])
+
     project = auth_client.post(
-        "/api/v1/projects", json={"name": "Legacy project", "description": "fixture"}
+        "/api/v1/projects",
+        json={"name": "Legacy project", "description": "fixture"},
+        headers=manager,
     )
     assert project.status_code == 201, project.text
     project_id = project.json()["id"]
-
     action = auth_client.post(
         f"/api/v1/projects/{project_id}/actions",
         json={"name": "wave", "description": "a person waves at the camera"},
+        headers=manager,
     )
     assert action.status_code == 201, action.text
-
     uploaded = auth_client.post(
         f"/api/v1/projects/{project_id}/videos",
         files={"file": ("legacy.mp4", make_video_bytes(), "video/mp4")},
+        headers=manager,
     )
     assert uploaded.status_code == 201, uploaded.text
     video = uploaded.json()
     assert video["dataset_id"] is None
-
-    assert auth_client.get(f"/api/v1/videos/{video['id']}").status_code == 200
-    assert auth_client.get(f"/api/v1/videos/{video['id']}/stream").status_code == 200
-
     created = auth_client.post(
-        f"/api/v1/videos/{video['id']}/jobs", json={"action_id": action.json()["id"]}
+        f"/api/v1/videos/{video['id']}/jobs",
+        json={"action_id": action.json()["id"]},
+        headers=manager,
     )
     assert created.status_code == 202, created.text
     job_id = created.json()["id"]
 
-    assert auth_client.get(f"/api/v1/jobs/{job_id}").status_code == 200
-    assert auth_client.get(f"/api/v1/jobs/{job_id}/candidates").status_code == 200
-    assert auth_client.get("/api/v1/jobs", params={"video_id": video["id"]}).status_code == 200
-    assert auth_client.get(f"/api/v1/projects/{project_id}/candidates").status_code == 200
+    legacy_gets = [
+        "/api/v1/projects",
+        f"/api/v1/videos/{video['id']}",
+        f"/api/v1/videos/{video['id']}/stream",
+        f"/api/v1/jobs/{job_id}",
+        f"/api/v1/jobs/{job_id}/candidates",
+        f"/api/v1/projects/{project_id}/candidates",
+    ]
+    for path in legacy_gets:
+        anonymous = auth_client.get(path)
+        assert anonymous.status_code == 401, (path, anonymous.text)
+        annotator = auth_client.get(path, headers=ann_headers)
+        assert annotator.status_code == 403, (path, annotator.text)
+    # The filtered job list is readable for a reviewer but contains no legacy job.
+    ann_jobs = auth_client.get("/api/v1/jobs", headers=ann_headers)
+    assert ann_jobs.status_code == 200
+    assert job_id not in {row["id"] for row in ann_jobs.json()}
+    post_cases = [
+        ("/api/v1/projects", {"name": "nope", "description": "probe"}),
+        (f"/api/v1/videos/{video['id']}/jobs", {"action_id": action.json()["id"]}),
+    ]
+    for path, body in post_cases:
+        anon_post = auth_client.post(path, json=body)
+        assert anon_post.status_code == 401, (path, anon_post.text)
+        ann_post = auth_client.post(path, json=body, headers=ann_headers)
+        assert ann_post.status_code == 403, (path, ann_post.text)
 
-    # Deleting a project video stays open, as it always was.
-    assert auth_client.delete(f"/api/v1/videos/{video['id']}").status_code == 204
+    # Managers may still operate the isolated legacy surface.
+    assert auth_client.get(f"/api/v1/videos/{video['id']}", headers=manager_headers).status_code == 200
+    assert auth_client.get(f"/api/v1/videos/{video['id']}/stream", headers=manager_headers).status_code == 200
+    assert auth_client.get(f"/api/v1/jobs/{job_id}", headers=manager_headers).status_code == 200
+    assert (
+        auth_client.get(f"/api/v1/projects/{project_id}/candidates", headers=manager_headers).status_code
+        == 200
+    )
+    assert auth_client.delete(f"/api/v1/videos/{video['id']}", headers=manager).status_code == 204
 
 
 def test_job_list_limit_applies_to_visible_rows(auth_client):
-    from tests.conftest import bootstrap_admin, create_action, create_project, upload_video
-
-    project = create_project(auth_client)
-    action = create_action(auth_client, project["id"])
-    video = upload_video(auth_client, project["id"])
-    before = auth_client.post(f"/api/v1/videos/{video['id']}/jobs", json={"action_id": action["id"]})
+    admin = bootstrap_admin(auth_client)
+    headers = auth_header(admin["access_token"])
+    project = auth_client.post(
+        "/api/v1/projects",
+        json={"name": "Legacy limit probe", "description": "fixture"},
+        headers=headers,
+    ).json()
+    action = auth_client.post(
+        f"/api/v1/projects/{project['id']}/actions",
+        json={"name": "wave", "description": "a person waves"},
+        headers=headers,
+    ).json()
+    video = auth_client.post(
+        f"/api/v1/projects/{project['id']}/videos",
+        files={"file": ("legacy.mp4", make_video_bytes(), "video/mp4")},
+        headers=headers,
+    ).json()
+    before = auth_client.post(
+        f"/api/v1/videos/{video['id']}/jobs",
+        json={"action_id": action["id"]},
+        headers=headers,
+    )
     assert before.status_code == 202, before.text
-    token = bootstrap_admin(auth_client)["access_token"]
-    dataset = _create_dataset(auth_client, token)["id"]
-    _upload_dataset_video(auth_client, dataset, token)
-    _launch_search(auth_client, dataset, token)
-    result = auth_client.get("/api/v1/jobs", params={"limit": 1})
+    dataset = _create_dataset(auth_client, admin["access_token"])["id"]
+    _upload_dataset_video(auth_client, dataset, admin["access_token"])
+    search = _launch_search(auth_client, dataset, admin["access_token"])
+    dataset_job = search["videos"][0]["job_id"]
+    result = auth_client.get("/api/v1/jobs", params={"limit": 1}, headers=headers)
     assert result.status_code == 200
-    assert [item["id"] for item in result.json()] == [before.json()["id"]], result.text
+    assert [item["id"] for item in result.json()] == [dataset_job], result.text
+    assert auth_client.get("/api/v1/jobs", headers=headers).json()[1]["id"] == before.json()["id"]
 
 
 # --------------------------------------------------------------------------- #

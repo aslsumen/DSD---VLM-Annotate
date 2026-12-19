@@ -25,9 +25,10 @@ from .api import (
     videos,
 )
 from .config import REPO_ROOT, Settings, get_settings
-from .deps import require_token
+from .deps import Principal, get_current_principal, require_token
 from .errors import error_body, register_error_handlers
 from .models import Base
+from .rate_limit import install_rate_limit_middleware
 from .services.media import FFmpegClipExtractor, FFmpegMediaProbe, media_info_json
 from .services.storage import LocalStorage
 
@@ -46,6 +47,7 @@ def create_app(
 ) -> FastAPI:
     settings = settings or get_settings()
     settings.ensure_directories()
+    docs_enabled = settings.expose_api_docs or not settings.auth_required
 
     app = FastAPI(
         title="VLM Annotate API",
@@ -54,8 +56,9 @@ def create_app(
             "Asynchronous VLM candidate proposals for long single-view RGB video, "
             "with human true/false-positive verification and dataset export."
         ),
-        docs_url="/api/docs",
-        openapi_url="/api/openapi.json",
+        docs_url="/api/docs" if docs_enabled else None,
+        openapi_url="/api/openapi.json" if docs_enabled else None,
+        redoc_url="/api/redoc" if docs_enabled else None,
     )
 
     app.state.settings = settings
@@ -80,6 +83,17 @@ def create_app(
                 "X-Review-Precondition",
             ],
         )
+
+    if settings.rate_limit_enabled:
+        install_rate_limit_middleware(app, settings)
+
+    @app.middleware("http")
+    async def _security_headers(request, call_next):  # type: ignore[no-untyped-def]
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        return response
 
     register_error_handlers(app)
 
@@ -136,7 +150,9 @@ def create_app(
     app.include_router(protected, prefix="/api/v1")
 
     @app.get("/api/v1/system/media", tags=["system"])
-    def media_diagnostics() -> dict[str, object]:
+    def media_diagnostics(
+        _principal: Principal = Depends(get_current_principal),
+    ) -> dict[str, object]:
         return media_info_json(settings.ffmpeg_binary)
 
     if FRONTEND_DIST.is_dir() and (FRONTEND_DIST / "index.html").is_file():
