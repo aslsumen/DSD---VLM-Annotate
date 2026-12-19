@@ -6,6 +6,14 @@ addition to** the legacy project/action one, so §9 is a superset rather than "a
 
 > **As-built detail for the implemented prototype:** [docs/as-built/IMPLEMENTED_BASELINE_2026-11-05.md](as-built/IMPLEMENTED_BASELINE_2026-11-05.md).
 
+> **2026-12-19 audit-remediation API/security delta (authoritative; supersedes older wording below where it conflicts).**
+> - **Fail-closed profile:** `Settings.auth_required` defaults **true**; `.env.example` sets `VLM_AUTH_REQUIRED=true` and `VLM_AUTO_CREATE_SCHEMA=false`; `vlm.ps1`/`vlm.sh` enforce auth-required by default and print the active mode. `-OpenLocal` / `--open-local` (or explicit `VLM_AUTH_REQUIRED=false`) is the only synthetic-admin open-development opt-out and must never be exposed. Open mode (and unit fixtures) retain legacy compatibility.
+> - **Legacy project surface under auth-required:** every `/api/v1/projects*` route, `/actions/*`, project uploads/videos/jobs/candidates and project exports require a signed-in **manager** (Administrator or Dataset Administrator): anonymous → `401 UNAUTHENTICATED`, signed-in Annotator → `403 FORBIDDEN`. Project-owned `/videos/{id}`, `/videos/{id}/stream`, `/jobs/{id}*`, `/candidates/{id}*`, `/exports/{id}*` enforce the same manager rule when `dataset_id is None`; dataset-owned rows keep the membership matrix (anonymous 401, annotator 403 where write-restricted, non-member 404, member/admin as designed). A static `Authorization: Bearer <VLM_API_TOKEN>` (when configured) acts as an API-only administrator, not a user session (`/auth/me` still 401).
+> - **Metadata and docs:** `GET /api/v1/health` remains public and returns only `database: "sqlite"` (dialect, never a path/URL). `GET /api/v1/adapters` and `GET /api/v1/system/media` require auth (401 anonymous); media diagnostics return availability/version/capabilities, never a local binary path. `/api/docs`, `/api/redoc`, `/api/openapi.json` return 404 under auth-required unless `VLM_EXPOSE_API_DOCS=true`; open local mode keeps them available. `/api/v1/adapters` marks `videojev` unavailable (`version: videojev-4b-unavailable`) unless `video_grounding` and `torch` are importable and the config exists.
+> - **Rate limiting / headers:** sliding-window in-process limiter (enabled by default; `VLM_RATE_LIMIT_ENABLED`, `VLM_RATE_LIMIT_WINDOW_SECONDS=60`, `VLM_RATE_LIMIT_MAX_REQUESTS=10`) applies to `POST /api/v1/auth/login`, `/auth/password-reset/request`, `/auth/password-reset/confirm`, `/prompts/refine` → `429 {"code":"RATE_LIMITED",...}` + `Retry-After`. Responses carry `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`.
+> - **Password reset request:** `POST /api/v1/auth/password-reset/request` returns **501 `EMAIL_DELIVERY_UNAVAILABLE`** by default (no mail transport; no orphan token created). Admin-generated single-use links via `POST /api/auth/password-reset/links` / `/auth/users/{id}/password-reset-link` and the `#/reset-password/<token>` UI remain the supported flow. Only explicit local `VLM_AUTH_DEV_LOG_RESET_TOKENS=true` restores the old 202/logged-dev-token behaviour.
+> - **Tests/evidence:** `backend/tests/test_security_matrix.py`, `test_rate_limit.py`, updated `test_dataset_authz.py`, `test_auth_refresh_reset.py`, `test_videojev.py`; full gates in `ACCEPTANCE_TEST_REPORT_2026-12.md` §1.2/§10.4.
+
 ## 1. Conventions
 
 - JSON bodies; UTF-8; ISO-8601 UTC timestamps.
@@ -30,7 +38,7 @@ addition to** the legacy project/action one, so §9 is a superset rather than "a
 | POST | `/api/auth/login` | `{email, password}` | 200 + session/token | Neutral error for unknown email or wrong password; 5 failures/15 min → 15 min block (NFR-14) |
 | POST | `/api/auth/logout` | — | 204 | Revokes the server-side session (NFR-12) |
 | POST | `/api/auth/refresh` | — (bearer session token) | 200 | Rotates the session; 24 h grace after expiry for Beta. Refuses an idle session with 401 `SESSION_INACTIVITY_EXPIRED`. Errors: 401 `INVALID_SESSION`, `SESSION_EXPIRED` |
-| POST | `/api/auth/password-reset/request` | `{email}` | 202 `{detail}` | Always 202 (does not reveal account existence) |
+| POST | `/api/auth/password-reset/request` | `{email}` | **501 `EMAIL_DELIVERY_UNAVAILABLE`** by default; 202 `{detail}` only when `VLM_AUTH_DEV_LOG_RESET_TOKENS=true` | No mail transport exists; default refuses to mint an undeliverable token and directs the user to an Administrator-generated link. The dev-log opt-in keeps the old token-in-log test flow and neutral 202 response |
 | POST | `/api/auth/password-reset/links` | `{user_id}` or `{email}` (Administrator) | 201 `PasswordResetLinkOut` | Admin-generated single-use link like an invitation; token shown once, 30-minute expiry; burns older open links for that account. Also `POST /api/auth/users/{id}/password-reset-link` |
 | POST | `/api/auth/password-reset/confirm` | `{token, new_password}` | 200 `{detail}` | Single-use token; burns all open links of the user and revokes all sessions. Errors: 400 `INVALID_RESET_TOKEN`, 422 `PASSWORD_TOO_SHORT` / `PASSWORD_TOO_LONG` |
 | GET | `/api/me` | — | 200 `{id, email, full_name, role, organization, datasets[]}` | Used by route guards |
@@ -133,16 +141,16 @@ Not called by the browser. Worker → engine:
 | Datasets (Sprint 3) | `POST/GET /api/v1/datasets`, `GET /api/v1/datasets/{id}`, `GET/POST /api/v1/datasets/{id}/members`, `DELETE /api/v1/datasets/{id}/members/{user_id}`, `POST/GET /api/v1/datasets/{id}/videos`, `POST/GET /api/v1/datasets/{id}/exports` |
 | Prompt refinement (optional) | `POST /api/v1/prompts/refine` with `{prompt, instructions?}` → `{refined_prompt, improvements[], suggestions[], model}`; `instructions` is optional extra guidance — when absent/blank the backend applies its built-in VLM rewrite instruction. Uses `GEMINI_API_KEY`; primary `VLM_GEMINI_MODEL` (`gemini-3.5-flash-lite`), with `VLM_GEMINI_FALLBACK_MODELS` tried only on transient provider/model-load errors. Returns `503 GEMINI_NOT_CONFIGURED` when absent; `504 GEMINI_TIMEOUT` and `502 GEMINI_REQUEST_FAILED` carry structured codes |
 | Searches (Sprint 3) | `POST /api/v1/datasets/{id}/searches` (202, fan-out, optional `Idempotency-Key`), `GET /api/v1/datasets/{id}/searches` (list, filters `status`, `limit`, `offset`), `GET /api/v1/searches/{id}` (aggregated status + per-video results), `POST /api/v1/datasets/{id}/searches/{search_id}/cancel` (200, idempotent once settled), `POST /api/v1/datasets/{id}/searches/{search_id}/retry` (202, re-queues only failed or canceled videos; `409 SEARCH_NOT_RETRYABLE` when none), `GET /api/v1/searches/{id}/candidates` (filters `review_state`, `verdict`; `limit` 1…1000, `offset`) |
-| System | `GET /api/v1/health`, `/api/v1/adapters`, `/api/v1/system/media`, `/api/docs` |
+| System | `GET /api/v1/health` (public, dialect only; no path), `/api/v1/adapters` + `/api/v1/system/media` (auth required, paths redacted), `/api/docs` + `/api/openapi.json` (404 under auth-required unless `VLM_EXPOSE_API_DOCS=true`) |
 
 **Session authentication (implemented).** The target contract in §2 uses `/api/auth`; the implementation is
 mounted at `/api/v1/auth`. Passwords are PBKDF2-HMAC-SHA256 with a per-user salt; only SHA-256 hashes of session
 and invitation tokens are stored. Sessions expire after `VLM_AUTH_SESSION_HOURS`; an authenticated request slides `user_sessions.last_activity_at` (throttled), and a session idle beyond `VLM_SESSION_INACTIVITY_TIMEOUT_SECONDS` (default 7200 s = 2 h) is revoked and answers 401 `SESSION_INACTIVITY_EXPIRED`; invitations are single-use and
 expire after `VLM_AUTH_INVITATION_HOURS`; `VLM_AUTH_MAX_FAILED_LOGINS` failures lock the account for
-`VLM_AUTH_LOCKOUT_MINUTES`. Enforcement is behind `VLM_AUTH_REQUIRED` (default `false`, so the current demo
+`VLM_AUTH_LOCKOUT_MINUTES`. Enforcement is behind `VLM_AUTH_REQUIRED` (default **`true`** since 2026-12-19; open local mode is explicit opt-out, so a fresh dev demo
 remains open): when enabled, the **auth, dataset and search** routes reject anonymous calls with
 `401 UNAUTHENTICATED`.
-The existing project/video/job routes still accept `VLM_API_TOKEN` for anonymous legacy work, but since 2026-11-25
+The legacy project/action routes are manager-gated under auth-required since 2026-12-19 (anonymous 401, annotator 403); the static `VLM_API_TOKEN` remains an API-only administrator escape hatch, but since 2026-11-25
 they also resolve a session principal and enforce the dataset boundary (see "Dataset authorization on the shared
 routes" below); media playback uses the session cookie described under "Media" above; the legacy `VLM_API_TOKEN` mode still cannot play media (R-18). Session refresh (rotation, 24 h Beta grace) and password reset
 (single-use tokens; dev-only: logged when VLM_AUTH_DEV_LOG_RESET_TOKENS is enabled until a delivery channel exists, tracked in #99) are implemented under `/api/v1` since 2026-12-11. Paging is `limit`/`offset` on the search list and
@@ -372,3 +380,17 @@ tests skip when the provider is unavailable). They are the part to carry into th
   `label_polarity` (`positive` for `true_positive`, `negative` for `false_positive`, `unreviewed` otherwise).
   Rejected candidates keep their clips as negative examples. Pending-export dedupe is scoped by
   `(dataset, include_unreviewed, format)`. No reviewer id/name is present in any format.
+
+## 2026-12-19 audit-remediation update — security boundary, metadata, rate limits and reset delivery
+
+See the authoritative delta blockquotes at the top of this file and `ACCEPTANCE_TEST_REPORT_2026-12.md` §1.2/§10.4. In brief:
+
+| Area | Implemented behaviour | Tests / evidence |
+|---|---|---|
+| Default profile | `auth_required=True`, docs off unless `VLM_EXPOSE_API_DOCS=true`, Alembic authority (`auto_create_schema=false` in `.env.example`/launchers), `VLM_API_TOKEN` empty by default | `test_security_matrix.py`; security probe evidence |
+| Legacy routes | `/projects*` + project-owned shared resources require a signed-in manager; anonymous → 401; annotator → 403; static token = API administrator only | `test_dataset_authz.py::test_project_owned_rows_require_a_manager_session`, matrix |
+| Public metadata | health → dialect only; adapters/media auth-required; no executable path in media payload | matrix + health/source checks |
+| Abuse controls | sliding window on login/reset/refine (`429 RATE_LIMITED`, `Retry-After`); three security headers on all responses | `test_rate_limit.py`, matrix header assertions |
+| Reset gap | default `POST /auth/password-reset/request` → `501 EMAIL_DELIVERY_UNAVAILABLE`; Admin single-use links remain functional; dev log flag explicitly local-only | `test_auth_refresh_reset.py`, `test_password_reset_links.py` |
+| Adapter truth | `videojev` availability requires `video_grounding` + `torch` + config; unavailable version string honest | `test_videojev.py` |
+| Dependency | Vite `7.3.8` (from `7.3.7`), lockfile updated; 0 audit findings at upgrade | `package.json`, `package-lock.json`, frontend build, final report |

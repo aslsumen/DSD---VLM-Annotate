@@ -1,7 +1,7 @@
 # Requirements Definition — working repository copy
 
 **Project:** VLM Annotate · **Customer:** Visage Technologies (Gordan Kreković)
-**Version:** 1.3 (repository working copy) · **Date:** 2026-12-09 · **Status:** review rules (REV-3, REV-5) aligned with the implementation merged in PR #88; D1–D5 and revised REV-5 confirmed by the Product Owner on 10 Dec 2026 ([Judith’s formal confirmation](https://github.com/aslsumen/DSD---VLM-Annotate/pull/91#issuecomment-7571246477))
+**Version:** 1.4 (repository working copy) · **Date:** 2026-12-19 · **Status:** audit-remediation re-baseline against the verified code/tests on `main`; review rules (REV-3, REV-5) from 10 Dec 2026 remain in force. Status column reflects evidence actually present on 2026-12-19; unexecuted/deferred items are marked partial or not implemented.
 **Supersedes:** this repository's v1.0 (2026-11-05). **Aligned with:** team's Requirements Definition v1.1
 (`docs/inputs/2026-11-12/VLM_Annotate_-_Requirements_Definition_v1.1.pdf`) **plus** the latest customer reply
 (CE-2).
@@ -15,8 +15,17 @@ Source codes: **CP** customer proposal · **CM** meeting 2026-10-30 · **CE-1** 
 email · **CM3** meeting 2026-12-04 (as recorded in `REVIEW_API_CONTRACT.md` §9) · **T** team.
 
 > **What v1.3 changes.** REV-3 and REV-5 replace the team v1.2 rules "decisions are final" and "one reviewer per
-> video" with reversible decisions, candidate-level ownership and authorized overrides. Rationale and API
-> behaviour: [REVIEW_API_CONTRACT.md](REVIEW_API_CONTRACT.md).
+> video" with reversible decisions, candidate-level ownership and authorized overrides. The 2026-12-18 post-Beta
+> contract update makes annotations **independent per signed-in reviewer** (no cross-user projection/override;
+> latest saved annotation wins at export); see [REVIEW_API_CONTRACT.md](REVIEW_API_CONTRACT.md).
+>
+> **What v1.4 changes.** The status column is re-baselined after the 2026-12-19 independent audit and remediation:
+> fail-closed session auth/RBAC, rate limiting, hashed passwords, lockout, inactivity, invitations and
+> admin-generated reset links are implemented and tested; `USR-7` (existing-user role changes/deactivation) and
+> email transport remain unimplemented/deferred. Export behaviour includes every reviewed candidate (rejected →
+> `label_polarity: negative`) rather than an accepted-only literal reading; that product decision is recorded as
+> partial against the original wording for customer sign-off. No product-footage/full 53-video/20–30-minute
+> validation is claimed.
 
 > **As-built detail for the implemented prototype:** [docs/as-built/IMPLEMENTED_BASELINE_2026-11-05.md](as-built/IMPLEMENTED_BASELINE_2026-11-05.md).
 
@@ -89,27 +98,27 @@ Status column: **I** implemented in the current repository · **P** partial · *
 
 | ID | Requirement | Priority | Source | Status |
 |---|---|---|---|---|
-| DET-1 | Zero-shot detection without training a model for the event | Must | CP/CM | **P** (`videojev` adapter integrated 2026-11-16; mock is still the default; 52-second real-model web smoke passed on the 8 GB laptop on 2026-11-23; KPI check on 53 held-out long videos 2026-12-04: coverage vs the 0.85 target is 0.903 cooking (CI lower bound 0.858, meets it; chance 0.21, review load 21%) and 0.895 driving (meets it on the number, weak over chance: chance 0.67, lift +22 points, review load 59%; lane changes at chance); boundary diagnostics: IoU ≥ 0.3 recall 0.863 / 0.475, CCR 0.79 / 0.87; see `video_grounding/docs/EVALUATION.md`; Charades-STA is reference only) |
+| DET-1 | Zero-shot detection without training a model for the event | Must | CP/CM | **P** (real `videojev` adapter + WSL2 GPU engine integrated; 40 s real web smoke passed 2026-12-18; matched 40/20/30 s real GPU KPI samples measured; 53-video 2026-12-04 result is historical reference only: coverage 0.903 cooking / 0.895 driving, IoU≥0.3 recall 0.863/0.475, not rerun; product footage and full 24 GB rerun not validated; Charades-STA reference only) |
 | DET-2 | Each candidate has start/end timestamps in the video, in minutes and seconds | Must | CP/CM | **I** (stored in seconds; UI formats) |
-| DET-3 | Search runs in the background; user sees queued/running/done/failed and can leave the page | Must | CM/T | **I** (per-video jobs; dataset-level search missing) |
+| DET-3 | Search runs in the background; user sees queued/running/done/failed and can leave the page | Must | CM/T | **I** (per-video jobs + dataset search fan-out with aggregated/history status, staged progress, cooperative cancel, retry/restart and progressive review; UI polls via HTTP, no SSE; verified by `test_searches.py`, `test_job_stages.py`, `test_phase4_progress_controls.py`, browser QA) |
 | DET-4 | Confidence score shown when available; candidates sortable by it | Could | T | **I** (score stored/sorted) |
 
 ### 3.4 Review (REV)
 
 | ID | Requirement | Priority | Source | Status |
 |---|---|---|---|---|
-| REV-1 | Candidate preview: thumbnail and playback at the candidate timestamps | Must | CP/CM | **P** (thumbnail from the server route, clips + source player; playback is not limited to the candidate interval: the preview clip adds context around it) |
+| REV-1 | Candidate preview: thumbnail and playback at the candidate timestamps | Must | CP/CM | **I** (server thumbnail route; Play selected interval vs Play full context with enforced bounds, frame stepping and synced timeline; preview clip adds context only in the separate preview mode; `test_frame_review_api.py`, `test_security_matrix.py`, browser QA) |
 | REV-2 | Adjust start/end timestamps | Must | CM | **I** (corrected boundaries) |
 | REV-3 | Accept or reject each candidate. The decision is **reversible**: it can be changed, or cleared to return the candidate to unreviewed (a cleared candidate is not a rejection) | Must | CP/CM/CM3 | **I** (as true/false positive; vocabulary alignment pending) |
 | REV-4 | Show reviewed/remaining counts | Should | T | **I** |
-| REV-5 | **Independent per-reviewer annotations.** Every reviewer (including Administrators and Dataset Administrators) has a separate decision per candidate and sees/edits/clears only their own; another reviewer's verdict is never projected to them and never blocks them. Concurrent same-reviewer edits must not silently overwrite each other (ETag/If-Match scoped to candidate+reviewer and monotonic across clear/recreate); exports take the latest reviewed decision per candidate. | Must | CM3/T | **I** (Phase 3 2026-12-18: composite unique, annotation clocks, caller-scoped projection; tests updated) |
+| REV-5 | **Independent per-reviewer annotations.** Every reviewer (including Administrators and Dataset Administrators) has a separate decision per candidate and sees/edits/clears only their own; another reviewer's verdict is never projected to them and never blocks them. Concurrent same-reviewer edits must not silently overwrite each other (ETag/If-Match scoped to candidate+reviewer and monotonic across clear/recreate); exports take the latest reviewed decision per candidate. | Must | CM3/T | **I** (2026-12-18 implementation: composite unique, annotation clocks, caller-scoped projection; verified by `test_independent_annotations.py`, `test_review_ownership.py`, `test_security_matrix.py`, browser QA; exports consolidate latest saved `reviewed_at`, tie-break highest id) |
 
 ### 3.5 Export and video metadata (EXP)
 
 | ID | Requirement | Priority | Source | Status |
 |---|---|---|---|---|
-| EXP-1 | Export accepted annotations of a dataset as **JSON** (dataset, video, prompt, start/end), based on the customer's OpenLABEL example; one action may have several intervals; only Admin/Dataset Admin. Only the latest saved decision is exported, with no review history (CM3) | Must | CM/CE | **P** (accepted-only selection is not implemented: the export includes every reviewed candidate, accepted or rejected, labelled by verdict; a cleared decision counts as unreviewed and is included only with `include_unreviewed=true`. Project export ZIP contains `openlabel.json`, OpenLABEL 1.0.0, one action per candidate; a dataset-scoped export exists since 2026-12-08 as `POST/GET /api/v1/datasets/{id}/exports` — it covers every search of the dataset and carries each item's search prompt; a per-search scope is still missing) |
-| EXP-2 | Optionally include rejected candidates as negatives | Could | T | **P** (rejected candidates are always included, labelled by verdict; there is no option to exclude them. Whether to keep them as negatives is open) |
+| EXP-1 | Export annotations of a dataset as **JSON** (dataset, video, prompt, start/end), based on the customer's OpenLABEL example; one action may have several intervals; only Admin/Dataset Admin; only the latest saved decision is exported, with no review history (CM3) | Must | CM/CE | **P** (dataset-scoped export in OpenLABEL 1.0.0 primary, ActivityNet-style JSON and THUMOS CSV implemented and passing tests; latest decision per candidate by `reviewed_at`, tie-break highest annotation id, no reviewer history; export includes **all reviewed candidates**, with rejected ones kept as `label_polarity: negative`, and `include_unreviewed=true` optionally adds unreviewed rows — this differs from the earlier literal “accepted-only” wording and needs customer sign-off; per-search export scope remains future) |
+| EXP-2 | Optionally include rejected candidates as negatives | Could | T | **I** (rejected candidates are always included as `negative` with their clips; the caller controls only whether unreviewed candidates are additionally included via `include_unreviewed`; export tests + inspected real three-format ZIPs; no option to omit rejected rows) |
 | EXP-3 | Automatic video summary and keyword tags for search/filter; may be included in export | Could (not MVP) | CM/CE | **N** |
 | EXP-4 | Review/edit summary and tags | Could (lowest) | CE-2 | **N** |
 
@@ -128,27 +137,27 @@ Status column: **I** implemented in the current repository · **P** partial · *
 | USR-3 | Administrator assigns datasets to any user; users see only assigned datasets | Must | CM/CE | **P** (assign and remove from the dataset page; annotators filtered) |
 | USR-4 | Dataset Administrator: almost all rights within own datasets; sees all annotators; assigns only within own datasets; **may invite users (CE-2)** | Should | CE-2 | **P** (create dataset, invite, add and remove annotators in the UI) |
 | USR-5 | Administrator (and Dataset Admin) enters email + role; system sends a single-use invitation; person sets password; account created | Must | T/CE-2 | **P** (single-use 48 h token, invite and accept in the UI; no mail transport yet) |
-| USR-6 | Password reset by email | Should | T | **P** (single-use token API 2026-12-11; dev-only until a delivery channel exists — no admin route/CLI/page to hand a link over with; tracked in #99) |
-| USR-7 | Deactivate a user | Should | T | **N** (field exists, no endpoint) |
+| USR-6 | Password reset by email | Should | T | **P** (Admin-generated single-use links and `#/reset-password/<token>` UI implemented; 30 min, shared password policy, burns other open links, revokes all sessions; `test_password_reset_links.py`, `test_auth_refresh_reset.py`, browser QA. No mail transport exists, so `POST /auth/password-reset/request` returns **501 `EMAIL_DELIVERY_UNAVAILABLE`** by default and no orphan token is minted; links are delivered out of band. Email delivery remains future work) |
+| USR-7 | Deactivate a user | Should | T | **N** (deferred; `User.is_active` exists and login checks it, but there is no deactivate/reactivate or existing-user role-change endpoint/UI. Roles are selected at invitation time only. Not claimed as delivered) |
 
 ## 4. Non-functional requirements
 
 | ID | Requirement | Target / validation | Priority | Status |
 |---|---|---|---|---|
-| NFR-1 | Desktop browsers Chrome, Firefox, Edge | Acceptance run in each | Must | **P** (Chrome headless only) |
-| NFR-2 | Review usable on smartphone | Chrome Android + Safari iOS | Could | **P** (responsive at 375 px; not tested on devices) |
-| NFR-3 | Search results within 24 h | Timed batch on the reference dataset | Must | **N** (no real detector) |
-| NFR-4 | Accept HD 720p/1080p | Upload/process 1080p MP4 | Must | **P** (accepted; not enforced/tested) |
-| NFR-5 | Detection quality measured by KPIs defined before testing | KPI report on a labelled set | Must | **P** (report on public held-out long videos, 2026-12-04: coverage vs 0.85 is 0.903 cooking (meets) and 0.895 driving (met on the number, but chance 0.67, lift +22, review load 59%); IoU ≥ 0.3 recall 0.863 / 0.475 is a boundary diagnostic; product footage not yet measured; `video_grounding/docs/EVALUATION.md`) |
-| NFR-6 | Model replaceable without changing the workflow | Same search with two models | Should | **P** (adapter interface; `mock`, `gemini` and `videojev` adapters, unimplemented Qwen2.5-VL stub removed; same search with two real models not tried) |
-| NFR-7 | Candidates from all videos of a dataset in one filterable list | Review ≥ 20 videos from one list | Could | **I** (one list across every video of a dataset, filterable by review state and verdict, paged with `limit`/`offset` since 2026-12-08; responses carry no total count yet) |
-| NFR-8 | Videos/annotations only on customer-approved infrastructure; external AI only with approval | Deployment review | Must | **P** (local storage; media only through authenticated routes or the media-only session cookie; legacy `VLM_API_TOKEN` playback open — R-18) |
+| NFR-1 | Desktop browsers Chrome, Firefox, Edge | Acceptance run in each | Must | **P** (current automated evidence is Playwright Chromium desktop 1280×720/1440×900; Firefox evidence exists only as limited earlier spot checks; Edge not run) |
+| NFR-2 | Review usable on smartphone | Chrome Android + Safari iOS | Could | **P** (responsive 390×844 verified in headless Chromium with ≥44 px touch targets and no overflow; physical Android/iOS devices not tested) |
+| NFR-3 | Search results within 24 h | Timed batch on the reference dataset | Must | **P** (real 40 s GPU smoke completed in 197.5 s and a real 600 s `long_10min` API+worker search in 334.9 s; the 20/30-minute and full 53-video GPU rerun were not executed in Dec 18–19, so a product-scale 24 h target remains unverified) |
+| NFR-4 | Accept HD 720p/1080p | Upload/process 1080p MP4 | Must | **P** (container/size/duration/probe validation implemented; synthetic 720p real-ffmpeg smoke and real sample clips; full 1080p/product-footage validation not evidenced) |
+| NFR-5 | Detection quality measured by KPIs defined before testing | KPI report on a labelled set | Must | **P** (2026-12-04 53-video stored historical reference: coverage 0.903 cooking / 0.895 driving against 0.85; driving chance 0.67, review load 59%; IoU≥0.3 recall 0.863/0.475; current Dec 18–19 real matched-sample KPIs + long_10min are stored; full rerun and product footage not done; see `MODEL_EVALUATION.md`, `docs/benchmarks/latest_benchmarks_summary.json`) |
+| NFR-6 | Model replaceable without changing the workflow | Same search with two models | Should | **P** (plug-and-play adapter protocol with `mock`, `gemini` and `videojev`; honest runtime availability; real matched sample evaluated for VideoJev and Gemini; a controlled same-full-search swap on product footage was not run. `VideoJevAdapter` reports unavailable when `video_grounding`/`torch` are absent) |
+| NFR-7 | Candidates from all videos of a dataset in one filterable list | Review ≥ 20 videos from one list | Could | **I** (one list across the dataset's videos, filterable by review state/verdict, full `offset` paging; tested for paging/an inserted row; ≥20-video real UI scale not exercised) |
+| NFR-8 | Videos/annotations only on customer-approved infrastructure; external AI only with approval | Deployment review | Must | **P** (local storage and configurable local/cloud adapters; signed media access via bearer/cookie; fail-closed auth and legacy route gating implemented 2026-12-19; external Gemini is opt-in via key/adapter. No approved production infrastructure/TLS deployment exists yet; deployment review remains open) |
 | NFR-9 | Failed search shows an error and can be restarted | Simulated model failure | Should | **I** |
-| NFR-10 | Installable by an outsider from the docs | Clean-machine install | Must | **P** (manual exists; no Docker) |
-| NFR-11 | Passwords hashed; invitation links single-use, expire in **48 h** | Reuse/expire test | Must | **N** |
-| NFR-12 | Sign-out from any page; protected pages/API refuse old session | Sign out and retry | Must | **N** |
-| NFR-13 | Session expires after inactivity (proposed 2 h); no silent loss of unsaved review changes | Inactivity test | Should | **N** |
-| NFR-14 | After 5 failed sign-ins within 15 min, block 15 min; message does not reveal whether the email exists | Wrong password ×5 | Should | **N** |
+| NFR-10 | Installable by an outsider from the docs | Clean-machine install | Must | **P** (Windows local workflow scripted + documented; WSL2 GPU recipe documented; clean-machine install with the final commit was not re-executed independently; Docker/production deployment is out of MVP scope) |
+| NFR-11 | Passwords hashed; invitation links single-use, expire in **48 h** | Reuse/expire test | Must | **I** (argon2id password hashing; invitation token hashed, single-use and 48 h expiry; reuse/expiry/password-policy tests in `test_auth.py`, `test_auth_refresh_reset.py`, `test_password_reset_links.py`; links delivered out of band because no mail transport exists) |
+| NFR-12 | Sign-out from any page; protected pages/API refuse old session | Sign out and retry | Must | **I** (logout revokes the session row, clears media cookie, evaporates local token across tabs; old session token rejected on `/auth/me`, datasets, admin, media; browser QA and `test_auth_refresh_reset.py`, `test_security_matrix.py` pass) |
+| NFR-13 | Session expires after inactivity (proposed 2 h); no silent loss of unsaved review changes | Inactivity test | Should | **I** (default 7200 s sliding `last_activity_at`; 401 `SESSION_INACTIVITY_EXPIRED`; readable 2-hour notice in browser QA; in-memory review drafts retained for same user/dataset/search/candidate; `test_session_inactivity.py` and frontend session tests pass) |
+| NFR-14 | After 5 failed sign-ins within 15 min, block 15 min; message does not reveal whether the email exists | Wrong password ×5 | Should | **I** (5 failures → 15 min lockout, generic `INVALID_CREDENTIALS` for unknown email vs wrong password; `test_auth.py`, browser/auth tests pass; default limiter also throttles login route) |
 
 ## 5. Detection engine requirements (ENG-1…ENG-13)
 

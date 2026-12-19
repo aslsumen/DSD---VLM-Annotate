@@ -33,6 +33,7 @@ async function start(label) {
   const backend = path.join(src, 'backend');
   const env = { ...process.env, TMPDIR: runtime, VLM_DATABASE_URL: 'sqlite:///' + db, VLM_DATA_DIR: path.join(runtime, 'data'),
     VLM_AUTH_REQUIRED: 'true', VLM_API_TOKEN: '', VLM_AUTO_CREATE_SCHEMA: 'false',
+    VLM_RATE_LIMIT_ENABLED: 'false',
     VLM_VLM_ADAPTER: 'mock', VLM_BOOTSTRAP_TOKEN: secret, PYTHONDONTWRITEBYTECODE: '1' };
   await run(python, ['-m', 'alembic', 'upgrade', 'head'], { cwd: backend, env });
   let child;

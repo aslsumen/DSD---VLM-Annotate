@@ -1,0 +1,134 @@
+=== Fresh audit-remediation browser QA (clean UTF-8) 2026-12-19 ===
+
+=== integration --beta ===
+BROWSER_EXECUTABLE C:\Users\tonig\AppData\Local\ms-playwright\chromium-1259\chrome-win64\chrome.exe
+BROWSER chromium 160.0.8195.19 win32 x64
+QA-004 empty Accepted list, decision PUTs: 0 saved: []
+PASS QA-004 filter and decision target
+QA-003 before submission, inline error: true disabled decisions: [ true, true ]
+PASS QA-003 feedback immediately after editing
+PASS REV-3 independent reviewers, conditional edit race, stale clear and create-only race
+PASS Legacy review bookmark identity
+
+RC=0 elapsed=27.0s
+
+=== integration --review-integrity ===
+BROWSER_EXECUTABLE C:\Users\tonig\AppData\Local\ms-playwright\chromium-1259\chrome-win64\chrome.exe
+BROWSER chromium 160.0.8195.19 win32 x64
+PASS independent reviewer rows: no cross-user leak, clear keeps the other row
+PASS parallel annotator creates: 200/200, independent rows preserved
+PASS same-user stale race, draft recovery, clear/recreate and read-failure paths
+
+RC=0 elapsed=20.3s
+
+=== integration --review-ux ===
+BROWSER_EXECUTABLE C:\Users\tonig\AppData\Local\ms-playwright\chromium-1259\chrome-win64\chrome.exe
+BROWSER chromium 160.0.8195.19 win32 x64
+Legacy ZIP observation {"preview":{"start_seconds":0,"end_seconds":3.941},"final":{"start_seconds":0.48,"end_seconds":1.84,"start_frame":12,"end_frame":45},"manifest_note":true,"csv_note":true,"openlabel_contains_review_note":false,"archiveUsesProposalPreview":false}
+PASS authenticated dataset export ZIP and timestamp recovery
+PASS frame review: stepping, set start/end, handles, clip view and saved frames {"start":19,"record":"seen"}
+PASS Frames | Seconds toggle: readouts, persistence, and a seconds save snapped to frames {"typed":[0.5,1.9],"stored":[0.52,1.92],"frames":[13,47],"before":["19","56"]}
+PASS seconds mode is unchanged for a video without a frame index
+PASS media cookie playback, source/clip switching, expiry, draft recovery, filtered successor and fresh account media
+PASS draft recovered after 503; cross-tab logout and account replacement discarded prior drafts
+PASS new search blocked during upload and pending upload canceled on session interruption
+PASS dataset administrator membership, two uploads, native search history, cancel/retry, protected source/clip and deletion
+
+RC=0 elapsed=91.6s
+
+=== session2-audit ===
+BROWSER_EXECUTABLE C:\Users\tonig\AppData\Local\ms-playwright\chromium-1259\chrome-win64\chrome.exe
+BROWSER chromium 160.0.8195.19 win32 x64
+PASS desktop: NewSearch mock disclaimer, no Qwen option, Improve prompt + optional instruction
+PASS desktop: canceled search clearly shows Canceled in history and search, remains restartable
+PASS desktop: progressive candidates are reviewable while the batch is still running
+PASS desktop review: Frames controls and Play selected interval/full context visible
+PASS desktop: Ana and Bea only see their own independent verdicts and notes in review UI
+PASS desktop: Export format selector sends thumos, export list shows THUMOS CSV + mock notice
+PASS mobile: NewSearch mock disclaimer, no Qwen option, Improve prompt + optional instruction
+PASS mobile: canceled search clearly shows Canceled in history and search, remains restartable
+PASS mobile: progressive candidates are reviewable while the batch is still running
+PASS mobile review: frame stepping/Set Start, Frames|Seconds toggle, all touch targets >=44px, no overflow
+PASS mobile: Ana and Bea only see their own independent verdicts and notes in review UI
+PASS mobile: Export format selector sends thumos, export list shows THUMOS CSV + mock notice
+PASS inactivity 401 code shows readable sign-out notice on Sign in
+PASS admin reset link UI (mobile 390x844): validation, update, revokes prior sessions, single-use
+PASS progressive search completes and mobile page reflects 2/2 processed
+SESSION2_QA {"checks":15,"passed":15,"searches":{"main":1,"canceled":2,"progressive":4}}
+
+RC=0 elapsed=43.0s
+
+=== session3_preflight ===
+BROWSER_EXECUTABLE C:\Users\tonig\AppData\Local\ms-playwright\chromium-1259\chrome-win64\chrome.exe
+BROWSER chromium 160.0.8195.19 win32 x64
+SHOT 01_login.png
+PASS login screen renders cleanly with all controls 
+SHOT 02_users_reset_modal.png
+SHOT 02b_invite_dialog.png
+PASS Admin Users, single-use reset-link modal and invitation dialog render cleanly 
+SHOT 03_admin_benchmarks_top.png
+SHOT 03_admin_benchmarks.png
+SHOT 03c_benchmarks_models_history.png
+SHOT 03d_benchmarks_contract.png
+PASS Admin Benchmarks tab renders 13 real runs, charts, audit, A/B, stress, historical label and contract 
+SHOT 03e_benchmarks_mobile.png
+SHOT 03f_benchmarks_mobile_full.png
+PASS Admin Benchmarks tab has no horizontal overflow on mobile 390×844 
+SHOT 04_dataset.png
+PASS Dataset view shows videos, searches, admin verifier placeholder note, no broken images 
+SHOT 04b_new_search.png
+SHOT 04c_new_search_improved.png
+PASS New Search shows mock disclaimer, no Qwen option, default Improve Prompt + custom instruction, Apply/Discard preview 
+SHOT 05_search_progress.png
+PASS Running batch shows granular progress, Cancel and progressive review entry 
+SHOT 05b_search_canceled.png
+SHOT 05c_dataset_canceled_history.png
+PASS Canceled search shows Canceled badge, explicit counts, Retry canceled and history row 
+SHOT 06_review_desktop.png
+SHOT 06b_review_desktop_full.png
+PASS Review desktop 1280×720 shows loaded video, thumbnails, synced timeline, playback/frame tools and note 
+SHOT 07_stale_412.png
+PASS Stale Tab B gets 412 Precondition Failed, keeps its draft, and does not overwrite Tab A 
+SHOT 07b_bruno_independent.png
+SHOT 07c_bruno_independent_saved.png
+PASS Bruno (separate annotator context) sees unreviewed / empty note, then saves an independent verdict 
+SHOT 08_review_mobile.png
+SHOT 08b_review_mobile_view.png
+PASS Mobile review 390×844 has no overflow, no broken images and touch targets ≥44 px {"Previous Frame":44,"Next Frame":44,"Set Start = Current Frame":44,"Set End = Current Frame":44,"Play selected interval":44,"Play full context":44,"Reject candidate (R)":87,"Accept candidate (A)":87}
+SHOT 09_export.png
+SHOT 09b_export_view.png
+PASS Export screen shows formats, primary OpenLABEL, negative polarity, mock notice, verifier note and a ready real THUMOS export 
+SHOT 01b_inactivity_notice.png
+PASS real 2 s inactivity timeout (production 2-hour copy) signs out on reload and shows readable banner on Sign in 
+PREFLIGHT_PASS 14 checks, 25 screenshots -> C:\Users\tonig\Desktop\GMIN\CUARTO DE CARRERA\ERASMUS\DSD\eval_results\preflight_visual_qa
+
+RC=0 elapsed=44.6s
+
+=== summary ===
+[
+  {
+    "label": "integration --beta",
+    "rc": 0,
+    "elapsed_s": 27.0
+  },
+  {
+    "label": "integration --review-integrity",
+    "rc": 0,
+    "elapsed_s": 20.3
+  },
+  {
+    "label": "integration --review-ux",
+    "rc": 0,
+    "elapsed_s": 91.6
+  },
+  {
+    "label": "session2-audit",
+    "rc": 0,
+    "elapsed_s": 43.0
+  },
+  {
+    "label": "session3_preflight",
+    "rc": 0,
+    "elapsed_s": 44.6
+  }
+]

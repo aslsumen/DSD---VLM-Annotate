@@ -98,15 +98,24 @@ def test_refresh_rejects_missing_or_invalid_token(auth_client) -> None:
     assert bogus.status_code == 401
 
 
-def test_reset_token_not_logged_without_explicit_opt_in(auth_client, caplog, monkeypatch) -> None:
-    """Without the explicit dev flag, no environment value logs reset tokens."""
+def test_reset_request_rejected_when_no_delivery_channel(auth_client, caplog, monkeypatch) -> None:
+    """Without the dev logging opt-in there is no transport: fail clearly, mint nothing."""
     bootstrap_admin(auth_client)
     monkeypatch.setattr(auth_client.app.state.settings, "auth_dev_log_reset_tokens", False)
     monkeypatch.setattr(auth_client.app.state.settings, "environment", "staging")
     with caplog.at_level(logging.INFO, logger="app.api.auth"):
         response = _request_reset(auth_client)
-    assert response.status_code == 202
+    assert response.status_code == 501
+    assert response.json()["code"] == "EMAIL_DELIVERY_UNAVAILABLE"
+    assert "Administrator" in response.json()["message"]
     assert not any("reset token" in r.getMessage() for r in caplog.records)
+    from app import db
+    from sqlalchemy import func, select
+
+    with db.SessionLocal() as session:
+        assert session.scalar(
+            select(func.count()).select_from(PasswordResetToken)
+        ) == 0
 
 
 def test_auth_dev_log_reset_tokens_defaults_off() -> None:

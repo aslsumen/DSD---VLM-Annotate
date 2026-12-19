@@ -1,4 +1,4 @@
-﻿Session-3 final zero-regression record (2026-12-18, Europe/Madrid)
+Session-3 final zero-regression record (2026-12-18, Europe/Madrid)
 Repo: VLM Annotate / DSD, release branch feat/post-beta-rc1 -> merged into main.
 
 [1] Backend (Windows root .venv, Python 3.14.4, torch absent)

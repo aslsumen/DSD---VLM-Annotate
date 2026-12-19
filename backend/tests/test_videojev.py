@@ -241,12 +241,28 @@ def test_missing_engine_is_unavailable(monkeypatch, tmp_path) -> None:
         vj.VideoJevAdapter().propose(_request(tmp_path))
 
 
-def test_registry_lists_videojev_without_engine(client, settings, tmp_path) -> None:
-    # The API process has no engine installed; the adapter must still be selectable there.
+def test_registry_marks_videojev_unavailable_without_engine(client, monkeypatch, tmp_path) -> None:
+    # Honest availability: without video_grounding + torch in this interpreter the
+    # adapter must not claim it can run jobs (previously available=true/unknown).
+    monkeypatch.setattr(vj, "_engine_importable", lambda: False)
     adapters = {a["name"]: a for a in client.get("/api/v1/adapters").json()["adapters"]}
-    assert adapters["videojev"]["available"] is True
+    assert adapters["videojev"]["available"] is False
+    assert adapters["videojev"]["version"] == "videojev-4b-unavailable"
     assert adapters["videojev"]["requires_gpu"] is True
     assert vj.VideoJevAdapter(str(tmp_path / "missing.yaml")).is_available() is False
+
+
+def test_videojev_availability_requires_engine_and_existing_config(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(vj, "_engine_importable", lambda: True)
+    monkeypatch.setattr(vj, "_engine_version", lambda: "test-engine")
+    missing = vj.VideoJevAdapter(str(tmp_path / "missing.yaml"))
+    assert missing.is_available() is False
+    config = tmp_path / "ok.yaml"
+    config.write_text("runtime: {}\n", encoding="utf-8")
+    ready = vj.VideoJevAdapter(str(config))
+    assert ready.is_available() is True
+    assert ready.version == "videojev-4b-test-engine"
+    assert vj.VideoJevAdapter(None).is_available() is True
 
 
 # --------------------------------------------------------------------------- #

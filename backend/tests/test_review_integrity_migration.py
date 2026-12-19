@@ -31,10 +31,17 @@ def migration_config():
 def test_successor_preserves_reviews_and_repairs_only_dangling_owners(
     auth_client, settings, tmp_path, monkeypatch, migration_config
 ):
-    _, _, people, ids = _dataset_review(auth_client)
-    ids.append(_project_candidate(auth_client))
-    for candidate_id in ids:
-        assert _put(auth_client, candidate_id, _headers(people, "annotator")).status_code == 200
+    admin, _, people, ids = _dataset_review(auth_client)
+    ids.append(_project_candidate(auth_client, admin["access_token"]))
+    for index, candidate_id in enumerate(ids):
+        # Dataset candidates are annotated by the member annotator; the legacy
+        # project candidate now requires a manager's session.
+        headers = (
+            _headers(people, "annotator")
+            if index < 2
+            else {"Authorization": f"Bearer {admin['access_token']}"}
+        )
+        assert _put(auth_client, candidate_id, headers).status_code == 200
 
     # Migrate a private copy so Alembic never changes the API fixture's schema.
     database = tmp_path / "reviews.sqlite"

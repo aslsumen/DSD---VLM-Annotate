@@ -513,8 +513,21 @@ def create_password_reset_link_for_user(
 def request_password_reset(
     payload: PasswordResetRequest, request: Request, session: Session = Depends(get_db)
 ) -> dict:
-    """Create a single-use reset token; identical response whether or not the email exists."""
+    """Dev-only email-less reset request; no transport means no orphaned tokens.
+
+    The product has no mail transport. An Administrator generates a single-use
+    link from Users -> Reset password and hands it over out of band. The
+    self-service endpoint only exists when the explicit local dev logging flag
+    is on (never on a real deployment).
+    """
     settings = request.app.state.settings
+    if not settings.auth_dev_log_reset_tokens:
+        raise ApiError(
+            501,
+            "EMAIL_DELIVERY_UNAVAILABLE",
+            "automatic password-reset email is not configured; ask an Administrator "
+            "to generate a single-use reset link from Users -> Reset password",
+        )
     email = normalise_email(payload.email)
     user = session.scalar(select(User).where(User.email == email))
     if user is not None and user.is_active:
@@ -531,8 +544,6 @@ def request_password_reset(
             # Local-dev delivery: no email service exists, so the token goes to
             # the server log. Off by default; enable only on throwaway dev installs.
             logger.warning("DEV password reset token for %s: %s", user.email, token)
-        else:
-            logger.info("Password reset requested (delivery pending email service)")
     return PASSWORD_RESET_RESPONSE
 
 

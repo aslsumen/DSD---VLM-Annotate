@@ -2,11 +2,11 @@
 
 **Status:** living document (2027-01-17 static deliverable will freeze this)
 **Verified environment:** Windows 11 · Python 3.14.4 · Node 24.22 · ffmpeg bundled via `imageio-ffmpeg`
-**Verified on:** 2026-11-16 with a clean `git clone` followed by the steps below (80 backend tests, 21 UI tests,
-26/26 smoke checks, API and worker running). Both suites have grown since — as of 2026-12-08 the backend reports
-**234 collected** (233 run, one skipped without `GEMINI_API_KEY`; see the test command below) and the frontend has
-9 vitest spec files (`npm test` in `frontend/`). macOS/Linux use the same steps with `.venv/bin/python` instead of
-`.venv\Scripts\python.exe`.
+**Verified on:** the full local workflow was exercised on Windows 11 throughout Sessions 1–3. As of the
+2026-12-19 audit remediation the backend reports **511 passed, 9 skipped** (4 opt-in live Gemini tests + 5 Windows
+symlink limits), the frontend has **27 Vitest files / 323 tests**, the WSL2 engine has **97 tests**, and
+`smoke_e2e.py` passes **26/26**. A clean-machine reinstall is a release checklist item; re-run §6 on your host.
+macOS/Linux use the same steps with `.venv/bin/python` instead of `.venv\Scripts\python.exe`.
 **GPU engine:** `video_grounding/` is optional, Linux/WSL2 only, and documented separately — it is **not**
 needed to run the web app.
 
@@ -68,7 +68,7 @@ python -m venv .venv
 # 2. pinned dependencies
 .\.venv\Scripts\python.exe -m pip install -r backend\requirements.lock.txt
 
-# 3. configuration (optional; defaults work locally)
+# 3. configuration (copy the fail-closed baseline, then add only your own GEMINI_API_KEY if needed)
 Copy-Item .env.example .env
 
 # 4. database schema
@@ -77,16 +77,23 @@ cd backend
 cd ..
 ```
 
-> **Run the migration before starting the API for the first time.** The API defaults to
-> `VLM_AUTO_CREATE_SCHEMA=true`; if it starts on an empty database it creates the tables *without* Alembic's
-> version row, and any later `alembic upgrade head` fails with `table ... already exists`. Recovery: stop the
-> API/worker, delete the development database (`<data dir>/vlm_annotate.db`, no real data), rerun the migration, and
-> start the API again.
+> **Run migrations first and treat Alembic as the schema authority.** `Settings.auto_create_schema` defaults
+> **false**, `.env.example` and both launchers set `VLM_AUTO_CREATE_SCHEMA=false` and run `alembic upgrade head`
+> before starting. Only isolated pytest fixtures and `scripts/smoke_e2e.py` explicitly opt in to automatic
+> creation on their disposable databases. If an older profile ever starts with automatic creation on an empty DB,
+> it creates tables without an Alembic version row; recovery is to stop the API/worker, delete the disposable
+> development DB, run `alembic upgrade head`, and start again. Never delete a real data dir.
 >
-> **Keep `VLM_API_TOKEN` unset for demos**: browsers cannot send the bearer header to `<video>`, so playback
-> returns 401 when this legacy token is enabled (known limitation R-18). Signed-in sessions (`VLM_AUTH_REQUIRED=true`) are not affected: the app sets a media-only cookie after sign-in and `<video>` streams normally.
-
-### 3.1 First administrator
+> **Fresh-clone/fail-closed baseline (2026-12-19).** `.env.example` sets `VLM_AUTH_REQUIRED=true`,
+> `VLM_AUTO_CREATE_SCHEMA=false`, `VLM_EXPOSE_API_DOCS=false`, `VLM_RATE_LIMIT_ENABLED=true`, and an empty
+> `VLM_API_TOKEN`. The launchers enforce `VLM_AUTH_REQUIRED=true` by default even if `.env` omits it. If `.env`
+> explicitly sets `VLM_AUTH_REQUIRED=false` (or you pass `-OpenLocal` / `--open-local`), the launcher prints
+> `Auth mode: OPEN LOCAL DEVELOPMENT` and serves the synthetic-administrator profile; never expose that profile.
+>
+> **Keep `VLM_API_TOKEN` unset for browser demos.** Browsers cannot send the bearer header to `<video>`, so
+> playback returns 401 when the static token is enabled (known limitation R-18). Signed-in sessions use a
+> media-only cookie after sign-in and play video normally. The static token, when deliberately enabled, is an
+> API-only administrator credential and is not a user session (`/auth/me` still requires sign-in).### 3.1 First administrator
 
 A new database has no users. Create the first administrator from the command line (no token needed; it writes
 to the database directly and may be repeated to add more administrators):
@@ -158,7 +165,10 @@ cd ..
 # open http://127.0.0.1:8000
 ```
 
-The API serves the SPA at `/` and the REST API at `/api/v1`; interactive docs are at `/api/docs`.
+The API serves the SPA at `/` and the REST API at `/api/v1`. Interactive docs (`/api/docs`, `/api/redoc`,
+`/api/openapi.json`) are **disabled (404)** in the fail-closed profile unless `VLM_EXPOSE_API_DOCS=true`; they
+remain available in explicit open local mode. `/api/v1/adapters` and `/api/v1/system/media` require sign-in when
+auth is required; `/api/v1/health` stays public and reveals only the database dialect (`sqlite`), never a path.
 
 ## 5. Configuration
 
@@ -169,11 +179,14 @@ Environment variables (prefix `VLM_`) or a `.env` file at the repository root. T
 | Variable | Default | Purpose |
 |---|---|---|
 | `VLM_DATA_DIR` | `./data` | The one data-source knob: database, `storage/videos`, `storage/clips`, `storage/exports`, `logs/` and `run/` live under it. Relative paths resolve against the repository root, not the working directory |
-| `VLM_DATABASE_URL` | *(empty)* | Optional override. Empty = `sqlite:///<VLM_DATA_DIR>/vlm_annotate.db`; a relative SQLite path resolves against the repository root; PostgreSQL supported |
-| `VLM_AUTH_DEV_LOG_RESET_TOKENS` | `false` | **Local development only.** Logs password-reset tokens to the API console so the reset flow can be completed without a mail service. Never set on a real deployment. Reset is **dev-only** until a delivery channel exists (tracked in #99): there is no admin route, CLI or reset page to hand a link over with, so the token is only visible in this dev log |
+| `VLM_DATABASE_URL` | *(empty)* | Optional override. Empty = `sqlite:///<VLM_DATA_DIR>/vlm_annotate.db`; a relative SQLite path resolves against the repository root. SQLite is the verified runtime. A PostgreSQL URL is a documented extension point, but no PostgreSQL driver is pinned in `requirements.lock.txt` and it was not exercised in acceptance; install the matching driver before using one |
+| `VLM_AUTH_DEV_LOG_RESET_TOKENS` | `false` | **Local development only.** When `true`, the public `POST /auth/password-reset/request` mints a token and logs it to the API console for email-less testing. Never enable on a real deployment. With the default `false`, that endpoint returns **501 `EMAIL_DELIVERY_UNAVAILABLE`** and creates no token; administrators instead generate a single-use link from **Users → Reset password** (`POST /auth/users/{id}/password-reset-link`), shown once in the UI (30 min, revokes sessions) and handed over out of band. There is no mail transport yet (tracked in #99) |
 | `VLM_ENV_FILE` | *(empty)* | Env file to load instead of the repository `.env` (what `--env-file` sets); read by the app, Alembic and the worker |
-| `VLM_API_TOKEN` | *(empty)* | When set, all `/api/v1` routes require `Authorization: Bearer <token>`. **Known limitation:** browsers cannot send this header for `<video>` playback, so stream/clip requests will 401 — do not enable it for demos that need video. Session sign-in (`VLM_AUTH_REQUIRED`) plays video through a media-only cookie and has no such limit |
-| `VLM_AUTH_REQUIRED` | `false` | Session auth for the `/api/v1/auth`, `/api/v1/datasets` and `/api/v1/searches` routes, **and** for any dataset-owned row reached through the legacy video/job/candidate routes (anonymous → 401). Project-owned rows (`dataset_id is None`) stay open either way. Set `true` to reject anonymous calls |
+| `VLM_API_TOKEN` | *(empty)* | Optional API-only static administrator bearer. When set, `/api/v1` requests with this bearer pass the token guard and role checks as a synthetic administrator (not a user session); requests without it still follow the session rules below. **Known limitation:** browsers cannot send this header to `<video>`, so stream/clip requests 401 if only the static token is supplied — keep it empty for browser demos. Session sign-in plays media via the cookie |
+| `VLM_AUTH_REQUIRED` | `true` (code, launchers and `.env.example`); open mode only by explicit opt-out | Fail-closed session auth. When true: dataset/search/review/export routes, `/adapters`, `/system/media`, and **legacy `/projects*` plus project-owned `/videos`, `/jobs`, `/candidates` and project exports** require a signed-in manager (anonymous → 401, annotator → 403, non-member → 404 for dataset rows). API docs are off unless `VLM_EXPOSE_API_DOCS=true`. Set false only for explicit local development (`-OpenLocal` / `--open-local`), which yields the synthetic administrator profile; never expose it |
+| `VLM_EXPOSE_API_DOCS` | `false` | With auth required, serve `/api/docs`, `/api/redoc` and `/api/openapi.json` only when explicitly true. Open local mode keeps docs on |
+| `VLM_RATE_LIMIT_ENABLED` | `true` | In-process sliding-window limiter on `POST /auth/login`, `POST /auth/password-reset/request`, `POST /auth/password-reset/confirm` and `POST /prompts/refine`; returns `429 RATE_LIMITED` + `Retry-After`. Per-process, not a distributed limiter. Automated multi-login suites set it false explicitly |
+| `VLM_RATE_LIMIT_WINDOW_SECONDS` / `VLM_RATE_LIMIT_MAX_REQUESTS` | `60` / `10` | Window and per-client+route budget |
 | `VLM_BOOTSTRAP_TOKEN` | *(empty)* | One-time secret for `POST /api/v1/auth/bootstrap`, the HTTP route for creating the first administrator. Disabled when empty; `scripts/vlm.sh admin` does not need it |
 | `VLM_AUTH_SESSION_HOURS` | `12` | Absolute session lifetime |
 | `VLM_AUTH_INVITATION_HOURS` | `48` | Invitation lifetime (single use) |
@@ -181,7 +194,7 @@ Environment variables (prefix `VLM_`) or a `.env` file at the repository root. T
 | `VLM_AUTH_LOCKOUT_MINUTES` | `15` | Lockout duration |
 | `VLM_MAX_UPLOAD_BYTES` | `2147483648` (2 GiB) | Upload cap |
 | `VLM_MAX_VIDEO_DURATION_SECONDS` | `14400` (4 h) | Hard duration cap |
-| `VLM_VLM_ADAPTER` | `mock` | Default adapter: `mock` or `videojev` (see 5.1) |
+| `VLM_VLM_ADAPTER` | `mock` | Default adapter: explicit synthetic `mock`, cloud `gemini`, or local GPU `videojev` (see 5.1). The UI lists `videojev` as available only in an interpreter that can import both `video_grounding` and `torch` and has a valid config; the Windows root `.venv` reports it unavailable (`videojev-4b-unavailable`) |
 | `VLM_VIDEOJEV_CONFIG` | *(empty)* | Path to a `video_grounding` YAML settings file; empty = engine defaults |
 | `VLM_CLIP_PADDING_SECONDS` | `1.0` | Preview padding around a candidate |
 | `VLM_CLIP_MAX_DURATION_SECONDS` | `90` | Maximum preview clip length |
@@ -191,7 +204,7 @@ Environment variables (prefix `VLM_`) or a `.env` file at the repository root. T
 | `VLM_WORKER_HEARTBEAT_SECONDS` | `30` | Worker heartbeat interval; a running job is reclaimed after 3 missed beats. Only changes how fast a crashed job is retried |
 | `VLM_CORS_ORIGINS` | localhost:5173/4173 | JSON list for the dev frontend |
 | `VLM_FFMPEG_BINARY` | *(auto)* | Override the ffmpeg executable |
-| `VLM_AUTO_CREATE_SCHEMA` | `true` | Dev convenience; use Alembic in production |
+| `VLM_AUTO_CREATE_SCHEMA` | `false` (code, `.env.example`, launchers) | Schema authority is Alembic for any real/demo data directory. Automatic creation is only for isolated tests/smoke harnesses, which explicitly set it `true` |
 | `GEMINI_API_KEY` | *(empty)* | Optional. Enables prompt refinement (`POST /api/v1/prompts/refine`) and the `gemini` grounding adapter. Never commit it |
 | `VLM_GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini Flash model used for the adapter and prompt refinement |
 | `VLM_GEMINI_REFINE_TIMEOUT_SECONDS` | `120` | Timeout for one refinement request (free tier can be slow) |
@@ -206,28 +219,36 @@ Environment variables (prefix `VLM_`) or a `.env` file at the repository root. T
 
 ### 5.1 Real inference with the `videojev` adapter (worker only)
 
-**Platform:** the engine runs on **Linux or WSL2** with an NVIDIA GPU and CUDA. It is not supported natively on
-Windows: run it inside WSL2. The web app does not need it.
+**Platform:** the engine runs on **Linux or WSL2** with an NVIDIA GPU and CUDA (verified on an RTX 4060 Laptop
+8 GB under WSL2 with torch 2.8.0+cu128). It is not supported natively on Windows and must never be installed into
+the Windows root `.venv`. The web app runs without it.
 
-The API process needs nothing extra. The **worker** venv must have the engine (Python 3.12, CUDA torch installed
-first, see `video_grounding/docs/COMPATIBILITY.md`):
+**Verified WSL2 launch recipe (mock API stays on Windows if you prefer):**
 
 ```bash
-pip install -e ./video_grounding[videojev]
-VLM_VLM_ADAPTER=videojev VLM_VIDEOJEV_CONFIG=video_grounding/configs/<file>.yaml python -m app.worker --loop
+# WSL2 Ubuntu, from the repository root mounted at /mnt/c/...; engine venv already has torch + editable package
+export PYTHONPATH="$PWD/backend"
+export VLM_DATA_DIR="$PWD/data"
+export VLM_VLM_ADAPTER=videojev
+export VLM_VIDEOJEV_CONFIG="$PWD/models/videojev-8gb.yaml"
+cd backend
+../video_grounding/.venv/bin/python -m alembic upgrade head
+# terminal A — API (add VLM_AUTH_REQUIRED=true; local data already has accounts)
+../video_grounding/.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+# terminal B — worker (same exports/cwd)
+../video_grounding/.venv/bin/python -m app.worker --loop
 ```
 
-The API process only checks that `VLM_VIDEOJEV_CONFIG` (if set) exists, so it can enqueue `videojev` jobs
-without the engine. A worker without the engine fails such a job at once with `ADAPTER_UNAVAILABLE`.
-Engine state per job is kept in
-`data/storage/engine/job-<id>/` and reused on retry; delete a job's directory to force a rescan. The adapter
-always turns off Gemini verification and engine clip cutting, whatever the YAML says.
+Only one worker may run per GPU machine and data dir. Local model weights (`models/VideoJev-4B`, ~8.5 GB) and
+eval media are gitignored and are not downloaded automatically. `VideoJevAdapter.is_available()` now requires
+`video_grounding` + `torch` importable in the running worker interpreter and an existing config file; on the
+Windows root `.venv` `/api/v1/adapters` truthfully reports `available: false`, `version: videojev-4b-unavailable`
+instead of advertising an engine the worker cannot run. If an already-enqueued `videojev` job reaches a worker
+without the engine it still fails explicitly with `ADAPTER_UNAVAILABLE` (non-retryable model-config error).
 
-The adapter also caches each video's visual features under `data/storage/engine/features/video-<id>/`, so later
-searches on the same video run faster. Size the data volume for the cap (`feature_cache.max_gb`, default 50 GB;
-least recently used entries are evicted; a 5 min video searched once took about 2 GB). To disable or shrink it, set
-`feature_cache: {dir: null}` or a smaller `max_gb` in the YAML named by `VLM_VIDEOJEV_CONFIG`. Details:
-[ARCHITECTURE.md](ARCHITECTURE.md#visual-feature-cache).
+Engine state per job is kept in `data/storage/engine/job-<id>/` and reused on retry; delete a job's directory to
+force a rescan. The adapter always turns off Gemini verification and engine clip cutting, whatever the YAML says.
+The feature cache lives under `data/storage/engine/features/video-<id>/`; size the data volume for `max_gb`.
 
 ### 5.2 Prompt refinement and the `gemini` adapter
 
@@ -250,25 +271,40 @@ for the free-tier quotas and token strategy.
 It is listed as unavailable when the key is absent, so the
 mock adapter remains the safe default for demos and CI.
 
-To check a GPU host end to end with the real model (API and worker running, several minutes per video):
+To check a GPU host end to end with the real model (API and worker running, several minutes per video; pass
+`--token <bearer>` if you authenticate with a token rather than signing in):
 
 ```bash
 python scripts/smoke_videojev.py --base-url http://127.0.0.1:8000 --action "person opens a door" a.mp4 b.mp4
 ```
 
+The verified 40 s real-GPU smoke and matched-clip KPI artifacts are in `docs/evidence/smoke-videojev-real-20261218.log`
+and `eval_results/`; they are **not** rerun by the automated suite.
+
 ## 6. Verify the installation
 
 ```powershell
-# automated checks
-.\.venv\Scripts\python.exe -m pytest backend -q            # expect 233 passed, 1 skipped
-.\.venv\Scripts\python.exe scripts\smoke_e2e.py            # expect 26/26 checks
-
-# ffmpeg diagnostics
-Invoke-RestMethod http://127.0.0.1:8000/api/v1/system/media
+# automated checks (from repository root; backend config lives in backend/)
+cd backend
+..\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider          # expect 511 passed, 9 skipped
+..\.venv\Scripts\python.exe -m ruff check app tests
+..\.venv\Scripts\python.exe -m alembic heads; ..\.venv\Scripts\python.exe -m alembic current; ..\.venv\Scripts\python.exe -m alembic check
+cd ..
+.\.venv\Scripts\python.exe scripts\smoke_e2e.py                     # expect 26/26 checks (isolated open profile)
+cd frontend; npm test; npm run build                                  # expect 27 files / 323 tests + build
 ```
 
-Then, in the browser: create a project, add an action, upload a short mp4, start processing, wait for
-candidates, label one, export, download the ZIP.
+WSL2 GPU engine checks are in §5.1. The media diagnostics endpoint requires sign-in in the fail-closed profile:
+
+```powershell
+# after signing in (or from the browser/API client with Authorization: Bearer <session token>)
+Invoke-RestMethod http://127.0.0.1:8000/api/v1/system/media -Headers @{ Authorization = "Bearer <session>" }
+# -> available/version/capabilities only; no local executable path is returned
+```
+
+Then, in the browser: sign in, open a dataset, upload a short mp4, start a search, wait for candidates, review one,
+export and download the ZIP. For a synthetic workflow without real AI, select/enable the clearly labelled mock
+adapter; verify the banner before recording or demonstrating.
 
 ## 7. Database operations
 

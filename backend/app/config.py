@@ -38,16 +38,27 @@ class Settings(BaseSettings):
     # in it.  Relative paths resolve against the repository root, never the cwd.
     database_url: str = ""
     data_dir: Path = REPO_ROOT / "data"
-    auto_create_schema: bool = True
+    # Alembic is the schema authority. Only isolated tests/smoke harnesses opt
+    # in explicitly to Base.metadata.create_all; a normal server never creates
+    # tables implicitly on an empty/partially migrated database.
+    auto_create_schema: bool = False
 
     # --- access control ----------------------------------------------
     # When set, every /api/v1 route except /health requires
     # `Authorization: Bearer <token>`.  Empty means "development, open".
     api_token: str | None = None
-    # Sprint 3 session authentication.  Off by default so the existing demo
-    # keeps working; set VLM_AUTH_REQUIRED=true to enforce sign-in on the new
-    # auth and dataset routes (existing project routes stay on the static token).
-    auth_required: bool = False
+    # Fail closed by default: a server starts with session enforcement ON unless
+    # an operator explicitly opts into development open mode
+    # (VLM_AUTH_REQUIRED=false or the launchers' -OpenLocal / --open-local flag).
+    auth_required: bool = True
+    # Interactive API docs are disabled on a fail-closed server unless explicitly
+    # exposed with VLM_EXPOSE_API_DOCS=true. They remain on in open local mode.
+    expose_api_docs: bool = False
+    # Lightweight in-process sliding-window limiter for credential and paid
+    # provider routes (login, reset request/confirm, prompt refinement).
+    rate_limit_enabled: bool = True
+    rate_limit_window_seconds: float = 60.0
+    rate_limit_max_requests: int = 10
     # One-time bootstrap secret for the first administrator (POST /auth/bootstrap).
     bootstrap_token: str | None = None
     auth_session_hours: int = 12

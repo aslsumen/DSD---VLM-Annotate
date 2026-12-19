@@ -19,11 +19,19 @@ from ..deps import (
     get_project_or_404,
     get_video_or_404,
     probe_dep,
+    require_roles,
     settings_dep,
     storage_dep,
 )
 from ..errors import ApiError
-from ..models import ActionDefinition, Candidate, ProcessingJob, Video, VideoStatus
+from ..models import (
+    ActionDefinition,
+    Candidate,
+    ProcessingJob,
+    UserRole,
+    Video,
+    VideoStatus,
+)
 from ..schemas import JobCreate, JobOut, VideoOut
 from ..services.media import MediaError, MediaProbe
 from ..services.pipeline import (
@@ -60,6 +68,9 @@ def _sniff_container(header: bytes) -> str:
 async def upload_video(
     project_id: int,
     file: UploadFile = File(..., description="Single-view RGB video (mp4/mov/m4v/webm/mkv)"),
+    _principal: Principal = Depends(
+        require_roles(UserRole.administrator, UserRole.dataset_admin)
+    ),
     session: Session = Depends(get_db),
     storage: LocalStorage = Depends(storage_dep),
     probe: MediaProbe = Depends(probe_dep),
@@ -193,7 +204,13 @@ async def ingest_video(
 
 
 @router.get("/projects/{project_id}/videos", response_model=list[VideoOut])
-def list_videos(project_id: int, session: Session = Depends(get_db)) -> list[Video]:
+def list_videos(
+    project_id: int,
+    _principal: Principal = Depends(
+        require_roles(UserRole.administrator, UserRole.dataset_admin)
+    ),
+    session: Session = Depends(get_db),
+) -> list[Video]:
     get_project_or_404(session, project_id)
     return list(
         session.scalars(

@@ -169,8 +169,9 @@ export function ForgotPasswordPage() {
           session of the account.
         </p>
         <p className="muted small">
-          No email is sent automatically yet, so the link is shown once to the Administrator
-          (the same delivery pattern as invitations).
+          Self-service password-reset emails are unavailable because no mail transport is
+          configured; the API rejects those requests with EMAIL_DELIVERY_UNAVAILABLE. The link is
+          shown once to the Administrator (the same delivery pattern as invitations).
         </p>
         <a className="btn btn-secondary align-start" href="#/signin">
           Back to sign in

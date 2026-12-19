@@ -1541,3 +1541,71 @@ so it survives uvicorn's default log config); no mail transport, links handed ov
 
 **Open items / blockers:** rate limit on the reset-request route, expired-token pruning, successor revocation
 on rotated-token reuse (follow-up issue), reset/refresh UI (Emma, from the updated contract).
+
+## 2026-12-19 — Independent audit remediation: fail-closed security, hygiene, honest docs and course deliverables
+
+**Trigger.** An independent read-only audit of `main` @ `1896816` on 2026-12-19 confirmed the core product and tests
+but found: default/open authentication and legacy project API exposure under auth, path leaks on public diagnostics,
+no rate limiting, an undeliverable self-service reset path, a false-positive `VideoJevAdapter.is_available()`,
+hardcoded recording password, a test temp-tree leak, corrupted mixed-encoding evidence, and stale/contradictory
+documentation/registers. Vite `7.3.7` was also the subject of GitHub Dependabot critical alert #36.
+
+**Branch:** `fix/audit-remediation`, created from `main` `1896816`.
+
+- **Phase 1 (`778d5f3`):** fail-closed `auth_required=True`; launchers `.ps1`/`.sh` default to auth-required + empty
+  static token + Alembic authority and print the active mode, with explicit `-OpenLocal`/`--open-local`; `.env.example`
+  baseline updated; legacy `/projects*` and project-owned/shared resources require a manager session (401 anon / 403
+  annotator); static API token = API-only admin; `/adapters` + `/system/media` auth-gated and path-redacted; API docs
+  disabled under auth-required unless `VLM_EXPOSE_API_DOCS=true`; health returns dialect only; rate-limit middleware on
+  login/reset/refine (429 + Retry-After); security headers; reset request returns 501 `EMAIL_DELIVERY_UNAVAILABLE` by
+  default with admin-generated single-use links retained and dev-log opt-in preserved; `VideoJevAdapter` availability
+  now requires importable `video_grounding` + `torch` + valid config (honest `videojev-4b-unavailable`); Vite upgraded
+  `7.3.7 → 7.3.8` (Dependabot #36 advisory; `npm audit` 0). New `tests/test_security_matrix.py` (full-role/public/
+  legacy matrix) and `tests/test_rate_limit.py`; updated dataset-authz, review-ownership/migration, reset and VideoJev
+  tests. **Verified:** backend ruff clean; **511 passed, 9 skipped in 172.37 s**; frontend **27 files / 323 tests**,
+  `npm run build` OK; engine suite unchanged (97 passed on 2026-12-19 audit).
+- **Phase 2 (`e464e00`):** conftest disposes DB and removes its temp tree at session finish/atexit (zero leftover
+  `vlm-annotate-tests-*` after runs); recording script derives an ephemeral per-run password (or `VLM_DEMO_PASSWORD`)
+  instead of a literal; `docs/evidence/session3-browser-qa.txt` recovered to clean UTF-8 with no NUL bytes, and the
+  other legacy UTF-16/BOM evidence `.txt` files normalised to clean UTF-8 line endings. `node --check` passes.
+- **Phase 3 (this documentation commit):** truth pass across README, TEST_PLAN, INSTALLATION_MANUAL, REQUIREMENTS,
+  FINAL_MVP_SCOPE, ACCEPTANCE_TEST_REPORT, RELEASE_NOTES, API_CONTRACTS and this log; explicit known-limitations and
+  evidence boundaries, including that the 53-video 2026-12-04 result is historical and 20/30-minute runs were not done.
+- **Phase 4 (following commit):** missing Week 06–08 reports, Sprint 3/4 reviews/retrospectives, Sprint 5 backlog,
+  refreshed living backlog/burndown, reconciled deliverable registers and slide-by-slide Markdown blueprints
+  (`presentations/source/`); no PPTX/Office binaries generated.
+- **Phase 5 (final evidence commit):** fresh full verification on the final tree (backend, frontend build, engine,
+  smoke, browser QA + visual preflight, Alembic, isolated auth probe, live-Gemini opt-in attempt), cleanup, secret/
+  binary/UTF-8 scan, push branch, merge `main` and report CI/Dependabot status.
+
+**Known limitations carried forward (not claimed fixed):** no mail transport — admin-generated single-use reset links
+are handed over manually and self-service request is 501 by default; existing-user role changes/deactivation
+(`USR-7`) deferred; full 53-video/20–30-minute GPU reruns and product-footage accuracy not done; rate limiter is
+in-process and not distributed; `/api/v1` legacy compatibility still requires manager role under auth; no AWS/
+managed deployment. The acceptance report and final response record exact final-tree verification and any skipped or
+provider-dependent check honestly.
+
+### Phase-5 final verification record (2026-12-19, final tree)
+
+- **Backend:** ruff clean; full `pytest -q -p no:cacheprovider` **511 passed, 9 skipped in 190.71 s**; opt-in
+  `VLM_RUN_LIVE_GEMINI=1 tests/test_prompt_refinement.py` **15 passed in 6.76 s** (4 live tests executed; they are
+  skipped by default so offline CI stays deterministic). Alembic heads/current `a3d5c7e9b1f2`, check clean. Default
+  `auto_create_schema` changed to **false** (only tests/smoke opt in) after the initial audit pass; backend rerun
+  included the change.
+- **Frontend:** **27 files / 323 tests** (2.33 s), `npm run build` TypeScript + **Vite 7.3.8** (1.08 s); lockfile
+  upgraded from 7.3.7; `npm audit` 0 at upgrade.
+- **Engine:** WSL2 `video_grounding/.venv` pytest **97 passed in 46.10 s** (torch 2.8.0+cu128, CUDA available).
+- **Smoke:** `scripts/smoke_e2e.py` **26/26**; fresh evidence `docs/evidence/smoke-e2e-20261219-180758.json` +
+  `audit-remediation-smoke-e2e-20261219.json`.
+- **Browser QA / preflight:** `integration.cjs --beta` (27.0 s), `--review-integrity` (20.3 s), `--review-ux` (91.6 s),
+  `session2-audit` (43.0 s, 15/15), `session3_preflight` (44.6 s, 14/14 checks, 25 screenshots, zero errors) all RC 0;
+  clean UTF-8 evidence `docs/evidence/audit-remediation-browser-qa-20261219.txt`,
+  `audit-remediation-preflight-20261219.json`, screenshots `eval_results/preflight_visual_qa_audit/`.
+- **Isolated default probe:** `SECURITY_PROBE_OK` — `/projects` GET/POST, `/datasets`, `/admin/benchmarks`, `/system/media`,
+  `/adapters`, `/auth/me` 401; docs/redoc/openapi 404; health 200 with `database: sqlite` and no path; VideoJev unavailable;
+  no orphan tokens/paths exposed. Full log in `docs/evidence/audit-remediation-final-zero-regression.txt` and machine
+  summary `docs/evidence/audit-remediation-verification-20261219.json`.
+- **Cleanup:** `tmp/`, test temp trees, `backend/pytest-of-tonig`, scratch DBs and QA servers removed; live DB read-only
+  verified unchanged at `a3d5c7e9b1f2` (integrity `ok`, FK 0, counts preserved).
+- **Branch/merge/CI/Dependabot:** final commit(s), `main` merge SHA, exact GitHub Actions run URLs/statuses and alert #36
+  state are reported in the final GitHub release report; CI status is not asserted here before the push completes.
