@@ -1,5 +1,65 @@
 # Release Notes
 
+## Unreleased — Post-Beta RC audit remediation (2026-12-19)
+
+The release candidate on `main` (branch `fix/audit-remediation` merged after the Session-3 merge `1896816`) closes the
+independent audit findings and prepares the remaining course deliverables as Markdown. It is a **self-hosted/local
+MVP**: no managed cloud deployment, mail transport or full Verifier workflow is included.
+
+### Security and configuration (breaking for explicitly open development scripts)
+
+- **Sign-in is fail-closed by default.** `Settings.auth_required` defaults `true`; `.env.example` sets
+  `VLM_AUTH_REQUIRED=true`, `VLM_AUTO_CREATE_SCHEMA=false`, `VLM_EXPOSE_API_DOCS=false`, `VLM_RATE_LIMIT_ENABLED=true`
+  and empty `VLM_API_TOKEN`. `scripts/vlm.ps1`/`vlm.sh` enforce auth-required and Alembic authority, print the active
+  mode, and provide explicit `-OpenLocal` / `--open-local` (or `VLM_AUTH_REQUIRED=false`) for local synthetic-admin
+  development only. The old anonymous default is gone.
+- **Legacy project API closed under auth-required.** `/api/v1/projects*`, `/actions/*`, project uploads/exports and
+  project-owned `/videos`, `/jobs`, `/candidates` now require a signed-in Administrator or Dataset Administrator
+  (anonymous **401**, Annotator **403**). Signed-in dataset annotators keep their membership-based access to dataset
+  resources; media-cookie playback for signed-in users is preserved. Static `VLM_API_TOKEN`, when explicitly set, is an
+  API-only administrator, not a session.
+- **Metadata/docs hardening.** `/api/v1/health` remains public and returns only the database dialect; `/adapters` and
+  `/system/media` require auth and never expose local binary paths; `/api/docs`, `/api/redoc` and
+  `/api/openapi.json` return 404 under auth-required unless `VLM_EXPOSE_API_DOCS=true`; baseline security headers
+  (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`) are sent on every response.
+- **Abuse/cost controls.** In-process sliding-window limiter (default 10/min per client+route; configurable) on login,
+  reset request, reset confirm and prompt refinement → `429 RATE_LIMITED` with `Retry-After`. It is not distributed.
+- **Password-reset delivery gap made explicit.** With no mail transport, `POST /auth/password-reset/request` now returns
+  **501 `EMAIL_DELIVERY_UNAVAILABLE`** and creates no undeliverable token by default. Administrators generate
+  single-use links from **Users → Reset password** (30 min, shown once, revokes sessions); `VLM_AUTH_DEV_LOG_RESET_TOKENS=true`
+  remains an explicit local-development-only opt-in for logged dev tokens.
+- **Honest VideoJev availability.** `VideoJevAdapter.is_available()` requires `video_grounding` + `torch` importable in
+  the running worker and an existing config; the Windows root `.venv` now reports `available: false` /
+  `videojev-4b-unavailable` instead of advertising an engine it cannot run. The WSL2 GPU launch recipe is documented.
+- **Dependency:** Vite upgraded **7.3.7 → 7.3.8** (`^7.3.8` in `package.json`/lockfile), addressing GitHub Dependabot
+  alert #36 (GHSA-p4f5-76q4-ffq7); `npm audit` reported 0 vulnerabilities at upgrade.
+
+### Course/hygiene and documentation
+
+- Added full-route security matrix + rate-limit tests; updated legacy/auth/review/VideoJev tests for the new policy.
+- Test-temp trees are disposed at pytest session finish/atexit; recording-script demo password is ephemeral per run (or
+  `VLM_DEMO_PASSWORD`); legacy UTF-16/BOM/NUL evidence logs normalised to clean UTF-8; no `.env`, keys, weights, datasets,
+  DBs, videos or Office binaries generated/committed by the remediation.
+- Truth pass on README, TEST_PLAN (v2.0), INSTALLATION_MANUAL, REQUIREMENTS (v1.4), FINAL_MVP_SCOPE_AND_FUTURE_WORK,
+  API_CONTRACTS, IMPLEMENTATION_LOG and this report; missing Week 06–08 reports, Sprint 3/4 reviews/retros, Sprint 5
+  backlog/living artifacts, reconciled deliverable registers and slide-by-slide Markdown blueprints (`docs/`, `presentations/source/`).
+  **No PPTX/Office files were generated; all course-page uploads remain manual and marked `PENDING HUMAN UPLOAD CONFIRMATION`.**
+
+### Verification snapshot (2026-12-19 final tree; exact timings/evidence in the acceptance report and `docs/evidence/audit-remediation-*`)
+
+- Backend: **511 passed, 9 skipped** (4 opt-in live-Gemini + 5 Windows symlink limits), ruff clean, Alembic single head
+  `a3d5c7e9b1f2`, `alembic check` clean.
+- Frontend: **27 files / 323 tests**, TypeScript + Vite 7.3.8 production build. Browser QA (4 suites) and 14-check visual
+  preflight re-run fresh on the final tree; `smoke_e2e.py` **26/26**; WSL2 engine **97 passed**.
+- Live DB `data/vlm_annotate.db` was **not modified** by the remediation and remains at `a3d5c7e9b1f2` (integrity `ok`).
+
+### Known limitations / not done
+
+No 53-video GPU rerun (2026-12-04 result stays historical), no 20/30-minute GPU runs, no product-footage accuracy
+claim, no email transport, no existing-user deactivation/role changes (`USR-7`), no full Verifier workflow, no AWS/
+managed deployment/TLS, no multi-browser/physical-device certification, per-process limiter only. See
+`docs/ACCEPTANCE_TEST_REPORT_2026-12.md` and `docs/FINAL_MVP_SCOPE_AND_FUTURE_WORK.md`.
+
 ## Unreleased — Beta: member removal, server thumbnails, full candidate paging (2026-12-09)
 
 ### Added
