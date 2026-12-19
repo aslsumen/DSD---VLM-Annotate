@@ -1607,5 +1607,9 @@ provider-dependent check honestly.
   summary `docs/evidence/audit-remediation-verification-20261219.json`.
 - **Cleanup:** `tmp/`, test temp trees, `backend/pytest-of-tonig`, scratch DBs and QA servers removed; live DB read-only
   verified unchanged at `a3d5c7e9b1f2` (integrity `ok`, FK 0, counts preserved).
-- **Branch/merge/CI/Dependabot:** final commit(s), `main` merge SHA, exact GitHub Actions run URLs/statuses and alert #36
-  state are reported in the final GitHub release report; CI status is not asserted here before the push completes.
+- **Branch/merge/CI/Dependabot:** branch commits `778d5f3` (security), `e464e00` (hygiene), `7c0d5e3` (docs truth),
+  `5b8b961` (course/blueprints), `af6e6e4` (fresh evidence + fail-closed `auto_create_schema=false`) pushed; merged
+  `--no-ff` into `main` as **`1bdb47d6bf975665ddfb8c0f6d7269207ed24f1e`**. On `1bdb47d`: Frontend CI run 50515724356
+  **success**, Backend CI run 50515724354 **success**, Push on main/CodeQL run 50515723930 **success** (all three
+  analysis languages). Dependabot #36 (GHSA-p4f5-76q4-ffq7, vite) **fixed** at 2026-12-19T17:12:47Z (not dismissed).
+  A docs-only release-record commit with these links follows on `main`.

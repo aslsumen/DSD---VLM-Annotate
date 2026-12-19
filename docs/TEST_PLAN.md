@@ -106,3 +106,8 @@ Entry: clean worktree; dependencies/Node versions present; isolated test data; n
 Exit: backend + frontend + engine suites green (or skips explicitly identified), build green, smoke 26/26, browser
 QA and visual preflight green on the final tree, Alembic clean, secret/binary scan clean, live DB integrity `ok`.
 Any unexecuted boundary is listed as **PARTIAL/BLOCKED/UNVERIFIED** in the acceptance report, never as passed.
+
+
+## Final release record
+
+- Verified `main` code tree: `1bdb47d6bf975665ddfb8c0f6d7269207ed24f1e` (merged 2026-12-19). GitHub Actions on it: Frontend CI run 50515724356 success, Backend CI run 50515724354 success, Push on main/CodeQL run 50515723930 success. Dependabot #36 (GHSA-p4f5-76q4-ffq7, vite) **fixed** at 2026-12-19T17:12:47Z.

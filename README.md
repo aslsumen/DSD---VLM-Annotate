@@ -255,6 +255,15 @@ protection; multi-format dataset exports; read-only Admin Benchmarks; and an opt
 plus a Gemini adapter for prompt refinement and cloud detection. The explicit **mock** adapter remains the default
 for safe demos and CI.
 
+**Verified release (2026-12-19):** `main` verified code tree is merge commit
+[`1bdb47d6bf975665ddfb8c0f6d7269207ed24f1e`](https://github.com/aslsumen/DSD---VLM-Annotate/commit/1bdb47d6bf975665ddfb8c0f6d7269207ed24f1e)
+(`fix/audit-remediation` were commits `778d5f3`, `e464e00`, `7c0d5e3`, `5b8b961`, `af6e6e4`). GitHub Actions on that
+tree: [Frontend CI](https://github.com/aslsumen/DSD---VLM-Annotate/actions/runs/50515724356) success,
+[Backend CI](https://github.com/aslsumen/DSD---VLM-Annotate/actions/runs/50515724354) success,
+[Push on main / CodeQL](https://github.com/aslsumen/DSD---VLM-Annotate/actions/runs/50515723930) success;
+[Dependabot alert #36](https://github.com/aslsumen/DSD---VLM-Annotate/security/dependabot/36) is **fixed** (vite 7.3.8).
+A documentation-only release-record commit follows; see the final release report for its SHA.
+
 **Fresh gates on the final tree (2026-12-19):** backend **511 passed, 9 skipped in 190.71 s** (4 opt-in live-Gemini
 tests **executed separately and passed: 15 passed in 6.76 s**; 5 Windows symlink host limits skipped), ruff clean;
 frontend **27 files / 323 tests** + TypeScript/Vite build; WSL2 GPU engine **97 passed in 46.10 s**; `smoke_e2e.py`

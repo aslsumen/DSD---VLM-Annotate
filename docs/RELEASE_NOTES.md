@@ -59,6 +59,13 @@ MVP**: no managed cloud deployment, mail transport or full Verifier workflow is 
   counts preserved). `tmp/` scratch and test temp trees removed; no DSD servers/ports left. Evidence:
   `docs/evidence/audit-remediation-verification-20261219.json` and `audit-remediation-final-zero-regression.txt`.
 
+### GitHub release record (2026-12-19)
+
+- **Verified `main` code tree:** merge commit **`1bdb47d6bf975665ddfb8c0f6d7269207ed24f1e`** (from `fix/audit-remediation` commits `778d5f3`, `e464e00`, `7c0d5e3`, `5b8b961`, `af6e6e4`).
+- **GitHub Actions on `1bdb47d`:** Frontend CI [50515724356](https://github.com/aslsumen/DSD---VLM-Annotate/actions/runs/50515724356) **success**; Backend CI [50515724354](https://github.com/aslsumen/DSD---VLM-Annotate/actions/runs/50515724354) **success**; Push on main / CodeQL [50515723930](https://github.com/aslsumen/DSD---VLM-Annotate/actions/runs/50515723930) **success** (actions/python/javascript-typescript).
+- **Dependabot alert #36** (GHSA-p4f5-76q4-ffq7, vite): state **fixed**, `fixed_at` 2026-12-19T17:12:47Z, not dismissed.
+- A documentation-only release-record commit follows; exact final `main` HEAD is reported in the GitHub release report supplied with the handover.
+
 ### Known limitations / not done
 
 No 53-video GPU rerun (2026-12-04 result stays historical), no 20/30-minute GPU runs, no product-footage accuracy
