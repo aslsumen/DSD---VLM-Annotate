@@ -73,8 +73,7 @@ Safety notes for test runs:
 | Engine | `video_grounding/tests/` (20 files, 97 tests) | Grounding pipeline, timebase, coverage, fusion, caching/resume, OOM/memory, adapters, acceptance/held-out evaluators, KPI scorer |
 | Browser QA | `frontend/qa/integration.cjs`, `session2-audit.cjs`, `session3_preflight.cjs`; evidence `docs/evidence/audit-remediation-browser-qa-20261219.txt`, `audit-remediation-preflight-20261219.json` | Real Chromium flows against isolated auth-required servers; 25 screenshots in ignored `eval_results/preflight_visual_qa_audit/` |
 
-**Counts:** backend **511 passed, 9 skipped** (4 opt-in live Gemini + 5 symlink host limits; 2 min 52 s on Windows
-2026-12-19); frontend **27 files / 323 tests passed**; engine **97 passed** (WSL2); `smoke_e2e.py` **26/26**.
+**Counts (final audit-remediation tree, 2026-12-19):** backend **511 passed, 9 skipped in 190.71 s** (4 opt-in live-Gemini tests run separately with `VLM_RUN_LIVE_GEMINI=1`: **15 passed in 6.76 s**; 5 Windows symlink host limits skipped); frontend **27 files / 323 tests** + Vite 7.3.8 build; engine **97 passed in 46.10 s** (WSL2); `smoke_e2e.py` **26/26**; four Playwright suites + 14/14 preflight **PASS**; isolated fail-closed probe **PASS**.
 Parametrised tests mean collected functions and passed counts differ; quote pytest's summary.
 
 ## 4. Fresh results (2026-12-19 audit remediation)
@@ -82,14 +81,14 @@ Parametrised tests mean collected functions and passed counts differ; quote pyte
 | Gate | Command | Actual result | Evidence |
 |---|---|---|---|
 | Backend lint | `ruff check app tests --no-cache` | **PASS — All checks passed** | recorded in final audit-remediation evidence |
-| Backend suite | `pytest -q -p no:cacheprovider` (root `.venv`, Python 3.14.4, torch absent) | **PASS — 511 passed, 9 skipped in 172.37 s** | Phase 1 full run; final Phase 5 fresh run recorded in `docs/evidence/audit-remediation-final-zero-regression.txt` |
+| Backend suite | `pytest -q -p no:cacheprovider` (root `.venv`, Python 3.14.4, torch absent) | **PASS — 511 passed, 9 skipped in 190.71 s** | `docs/evidence/audit-remediation-final-zero-regression.txt` |
 | Alembic | `alembic heads` / `current` / `check` | **PASS — single head `a3d5c7e9b1f2`; no new upgrade operations** | `docs/evidence/audit-remediation-*.txt`; live DB unchanged at `a3d5c7e9b1f2` |
 | Frontend unit | `npm test` | **PASS — 27 files / 323 tests** | 2026-12-19 run |
 | Frontend build | `npm run build` | **PASS — tsc --noEmit + Vite 7.3.8 build** | output hashes in final evidence |
-| Engine | WSL2 `.venv` pytest | **PASS — 97 passed** | final audit-remediation run |
+| Engine | WSL2 `.venv` pytest | **PASS — 97 passed in 46.10 s** | `docs/evidence/audit-remediation-engine-wsl-pytest-20261219.txt` |
 | `smoke_e2e.py` | isolated real-ffmpeg flow | **PASS — 26/26** | `docs/evidence/audit-remediation-smoke-e2e-20261219.json` |
-| Browser QA | four browser suites + preflight | Phase 5 final results in `docs/evidence/audit-remediation-browser-qa-20261219.txt` and `audit-remediation-preflight-20261219.json` | clean UTF-8; 25 screenshots |
-| Live Gemini opt-in | `VLM_RUN_LIVE_GEMINI=1` | reported honestly in acceptance report/final evidence; not required for offline gates | never used as a pass substitute for skipped tests |
+| Browser QA | four browser suites + preflight | **PASS — all five commands RC 0**, preflight 14/14, 25 screenshots | `docs/evidence/audit-remediation-browser-qa-20261219.txt`, `audit-remediation-preflight-20261219.json` |
+| Live Gemini opt-in | `VLM_RUN_LIVE_GEMINI=1 pytest -q tests/test_prompt_refinement.py` | **PASS — 15 passed in 6.76 s** (all 4 opt-in live tests executed) | `docs/evidence/audit-remediation-final-zero-regression.txt`; not required for offline gates |
 | Real GPU evidence | existing stored artifacts | 40 s real smoke PASS; 53-video 2026-12-04 historical reference; **not rerun** 2026-12-19 | `docs/evidence/smoke-videojev-real-20261218.log`, `eval_results/`, `video_grounding/docs/EVALUATION.md` |
 
 ## 5. Known gaps / not exercised

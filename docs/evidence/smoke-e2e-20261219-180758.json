@@ -1,0 +1,266 @@
+{
+  "generated_at": "2026-12-19T18:07:58+0100",
+  "environment": "windows-local",
+  "workspace": "C:\\Users\\tonig\\Desktop\\GMIN\\CUARTO DE CARRERA\\ERASMUS\\DSD\\tmp\\qa-smoke\\vlm-annotate-smoke-s7s57os8",
+  "duration_seconds": 4.0,
+  "checks_passed": 26,
+  "checks_total": 26,
+  "checks": [
+    {
+      "check": "ffmpeg produced a source video",
+      "status": "PASS",
+      "detail": {
+        "bytes": 3680863
+      }
+    },
+    {
+      "check": "upload accepted",
+      "status": "PASS",
+      "detail": "{\"id\":1,\"project_id\":1,\"dataset_id\":null,\"original_filename\":\"synthetic_2min.mp4\",\"content_type\":\"video/mp4\",\"size_bytes\":3680863,\"checksum_sha256\":\"bef45bc068c7d4fba12d71bff3907819c0bf75396ea4a628da58557b1d875b35\",\"duration_seconds\":120.0,\"width\":640,\"height\":360,\"fps\":25.0,\"frame_count\":3000,\"stat"
+    },
+    {
+      "check": "real ffmpeg probe found the duration",
+      "status": "PASS",
+      "detail": 120.0
+    },
+    {
+      "check": "job accepted asynchronously (202)",
+      "status": "PASS",
+      "detail": "{\"id\":1,\"kind\":\"candidate_proposal\",\"status\":\"queued\",\"project_id\":1,\"video_id\":1,\"action_id\":1,\"export_id\":null,\"progress\":0.0,\"attempts\":0,\"max_attempts\":3,\"adapter_name\":\"mock\",\"adapter_version\":null,\"error_code\":null,\"error_message\":null,\"diagnostics\":{},\"stages\":null,\"server_now\":\"2026-12-19T17"
+    },
+    {
+      "check": "worker processed one job",
+      "status": "PASS",
+      "detail": null
+    },
+    {
+      "check": "job succeeded",
+      "status": "PASS",
+      "detail": {
+        "id": 1,
+        "kind": "candidate_proposal",
+        "status": "succeeded",
+        "project_id": 1,
+        "video_id": 1,
+        "action_id": 1,
+        "export_id": null,
+        "progress": 1.0,
+        "attempts": 1,
+        "max_attempts": 3,
+        "adapter_name": "mock",
+        "adapter_version": "1.0.0",
+        "error_code": null,
+        "error_message": null,
+        "diagnostics": {
+          "adapter_batches": null,
+          "adapter_name": "mock",
+          "adapter_validated_count": 4,
+          "exhaustive": false,
+          "provider_raw_count": 4,
+          "provider_requests": null,
+          "token_usage": {},
+          "worker_ranked_count": 4
+        },
+        "stages": {
+          "v": 1,
+          "attempt": 1,
+          "resumed": false,
+          "plan": [
+            "queued",
+            "analyzing",
+            "finalizing",
+            "clips"
+          ],
+          "live": null,
+          "summary": {
+            "queued": {
+              "status": "done",
+              "seconds": 0.0
+            },
+            "analyzing": {
+              "status": "done",
+              "seconds": 0.0
+            },
+            "finalizing": {
+              "status": "done",
+              "seconds": 0.0
+            },
+            "clips": {
+              "status": "done",
+              "seconds": 1.2,
+              "processed": 4,
+              "skipped": 0,
+              "failed": 0,
+              "cut_s": 0.0,
+              "model_s": 0.0,
+              "cache_hits": 0,
+              "oom_retries": 0,
+              "total": 4
+            }
+          }
+        },
+        "server_now": "2026-12-19T17:07:58.255383Z",
+        "available_at": "2026-12-19T17:07:56.974859Z",
+        "created_at": "2026-12-19T17:07:56.976100Z",
+        "started_at": "2026-12-19T17:07:56.987036Z",
+        "finished_at": "2026-12-19T17:07:58.242225Z"
+      }
+    },
+    {
+      "check": "candidates returned",
+      "status": "PASS",
+      "detail": 4
+    },
+    {
+      "check": "candidate 1 interval inside the source video",
+      "status": "PASS",
+      "detail": [
+        5.108,
+        24.239
+      ]
+    },
+    {
+      "check": "candidate 2 interval inside the source video",
+      "status": "PASS",
+      "detail": [
+        51.395,
+        58.409
+      ]
+    },
+    {
+      "check": "candidate 3 interval inside the source video",
+      "status": "PASS",
+      "detail": [
+        71.962,
+        76.164
+      ]
+    },
+    {
+      "check": "candidate 4 interval inside the source video",
+      "status": "PASS",
+      "detail": [
+        108.829,
+        115.955
+      ]
+    },
+    {
+      "check": "all preview clips extracted with real ffmpeg",
+      "status": "PASS",
+      "detail": [
+        "ready",
+        "ready",
+        "ready",
+        "ready"
+      ]
+    },
+    {
+      "check": "clip endpoint serves mp4 bytes",
+      "status": "PASS",
+      "detail": {
+        "status": 200,
+        "bytes": 389666
+      }
+    },
+    {
+      "check": "extracted clip is decodable and has the expected duration",
+      "status": "PASS",
+      "detail": {
+        "clip_duration": 21.16,
+        "expected": 21.131
+      }
+    },
+    {
+      "check": "annotation stored",
+      "status": "PASS",
+      "detail": "{\"id\":1,\"job_id\":1,\"search_id\":null,\"video_id\":1,\"action_id\":1,\"start_seconds\":5.108,\"end_seconds\":24.239,\"preview_start_seconds\":4.108,\"preview_end_seconds\":25.239,\"rank\":1,\"score\":0.955,\"model_notes\":\"MOCK PROPOSAL \u2014 no video pixels were analysed. slot=1/4\",\"clip_status\":\"ready\",\"clip_error\":null,"
+    },
+    {
+      "check": "export queued",
+      "status": "PASS",
+      "detail": "{\"export\":{\"id\":1,\"project_id\":1,\"dataset_id\":null,\"format\":\"zip\",\"status\":\"queued\",\"include_unreviewed\":false,\"item_count\":0,\"size_bytes\":null,\"error_message\":null,\"created_at\":\"2026-12-19T17:07:58.500317Z\",\"finished_at\":null,\"has_file\":false},\"job\":{\"id\":2,\"kind\":\"dataset_export\",\"status\":\"queued\""
+    },
+    {
+      "check": "worker processed the export",
+      "status": "PASS",
+      "detail": null
+    },
+    {
+      "check": "export ready",
+      "status": "PASS",
+      "detail": {
+        "id": 1,
+        "project_id": 1,
+        "dataset_id": null,
+        "format": "zip",
+        "status": "ready",
+        "include_unreviewed": false,
+        "item_count": 1,
+        "size_bytes": 61909,
+        "error_message": null,
+        "created_at": "2026-12-19T17:07:58.500317Z",
+        "finished_at": "2026-12-19T17:07:58.723217Z",
+        "has_file": true
+      }
+    },
+    {
+      "check": "export contains exactly the reviewed item",
+      "status": "PASS",
+      "detail": 1
+    },
+    {
+      "check": "export downloadable",
+      "status": "PASS",
+      "detail": null
+    },
+    {
+      "check": "archive has manifest, labels and clip",
+      "status": "PASS",
+      "detail": [
+        "clips/candidate_00001.mp4",
+        "manifest.json",
+        "labels.csv",
+        "openlabel.json",
+        "README.txt"
+      ]
+    },
+    {
+      "check": "archive carries the corrected boundaries",
+      "status": "PASS",
+      "detail": {
+        "final": {
+          "start_seconds": 5.6,
+          "end_seconds": 8.6,
+          "start_frame": 140,
+          "end_frame": 214
+        },
+        "sent": [
+          5.608,
+          8.608
+        ]
+      }
+    },
+    {
+      "check": "archive preserves the model proposal separately",
+      "status": "PASS",
+      "detail": null
+    },
+    {
+      "check": "provenance labels the mock adapter",
+      "status": "PASS",
+      "detail": null
+    },
+    {
+      "check": "one clip inside the archive",
+      "status": "PASS",
+      "detail": [
+        "clips/candidate_00001.mp4"
+      ]
+    },
+    {
+      "check": "archived clip is non-trivial",
+      "status": "PASS",
+      "detail": 58526
+    }
+  ],
+  "note": "Candidate intervals come from the deterministic MOCK adapter: no pixels were analysed. Probe, clip extraction, annotation, export and archive verification are real."
+}

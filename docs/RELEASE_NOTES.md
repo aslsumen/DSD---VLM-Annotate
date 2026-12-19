@@ -47,11 +47,17 @@ MVP**: no managed cloud deployment, mail transport or full Verifier workflow is 
 
 ### Verification snapshot (2026-12-19 final tree; exact timings/evidence in the acceptance report and `docs/evidence/audit-remediation-*`)
 
-- Backend: **511 passed, 9 skipped** (4 opt-in live-Gemini + 5 Windows symlink limits), ruff clean, Alembic single head
-  `a3d5c7e9b1f2`, `alembic check` clean.
-- Frontend: **27 files / 323 tests**, TypeScript + Vite 7.3.8 production build. Browser QA (4 suites) and 14-check visual
-  preflight re-run fresh on the final tree; `smoke_e2e.py` **26/26**; WSL2 engine **97 passed**.
-- Live DB `data/vlm_annotate.db` was **not modified** by the remediation and remains at `a3d5c7e9b1f2` (integrity `ok`).
+- Backend: **511 passed, 9 skipped in 190.71 s**, ruff clean; Alembic single head/current `a3d5c7e9b1f2`, `alembic check`
+  clean. The 4 opt-in live-Gemini tests were executed separately with `VLM_RUN_LIVE_GEMINI=1`: **15 passed in 6.76 s**
+  (remaining 5 skips are Windows symlink host limits).
+- Frontend: **27 files / 323 tests in 2.33 s**, TypeScript + Vite 7.3.8 production build in 1.08 s. Fresh browser QA:
+  `integration --beta` RC 0, `--review-integrity` RC 0, `--review-ux` RC 0, `session2-audit` RC 0 (15/15), visual
+  preflight **14/14 checks / 25 screenshots / zero errors**. `smoke_e2e.py` **26/26**; WSL2 engine **97 passed in 46.10 s**.
+- Isolated default probe: auth required, empty static token, docs 404, API 401s for projects/datasets/admin/media/adapters,
+  health 200 dialect-only with no path, `videojev` unavailable/`videojev-4b-unavailable`, `auto_create_schema=false`.
+- Live DB `data/vlm_annotate.db` was **not modified** by the remediation and remains at `a3d5c7e9b1f2` (integrity `ok`, FK 0,
+  counts preserved). `tmp/` scratch and test temp trees removed; no DSD servers/ports left. Evidence:
+  `docs/evidence/audit-remediation-verification-20261219.json` and `audit-remediation-final-zero-regression.txt`.
 
 ### Known limitations / not done
 

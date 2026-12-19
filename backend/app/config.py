@@ -38,7 +38,10 @@ class Settings(BaseSettings):
     # in it.  Relative paths resolve against the repository root, never the cwd.
     database_url: str = ""
     data_dir: Path = REPO_ROOT / "data"
-    auto_create_schema: bool = True
+    # Alembic is the schema authority. Only isolated tests/smoke harnesses opt
+    # in explicitly to Base.metadata.create_all; a normal server never creates
+    # tables implicitly on an empty/partially migrated database.
+    auto_create_schema: bool = False
 
     # --- access control ----------------------------------------------
     # When set, every /api/v1 route except /health requires

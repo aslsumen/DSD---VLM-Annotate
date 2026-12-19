@@ -255,14 +255,16 @@ protection; multi-format dataset exports; read-only Admin Benchmarks; and an opt
 plus a Gemini adapter for prompt refinement and cloud detection. The explicit **mock** adapter remains the default
 for safe demos and CI.
 
-**Fresh gates at 2026-12-19:** backend **511 passed, 9 skipped** (4 opt-in live Gemini + 5 symlink host limits),
-ruff clean; frontend **27 files / 323 tests**, TypeScript + Vite production build; WSL2 GPU engine **97 passed**;
-`smoke_e2e.py` **26/26**; Playwright browser QA and 14-check visual preflight run on the final tree (see
-[ACCEPTANCE_TEST_REPORT_2026-12.md](docs/ACCEPTANCE_TEST_REPORT_2026-12.md) and `docs/evidence/`). Vite is pinned at
-`7.3.8` (patched for GHSA-p4f5-76q4-ffq7); `npm audit` reports 0 vulnerabilities.
+**Fresh gates on the final tree (2026-12-19):** backend **511 passed, 9 skipped in 190.71 s** (4 opt-in live-Gemini
+tests **executed separately and passed: 15 passed in 6.76 s**; 5 Windows symlink host limits skipped), ruff clean;
+frontend **27 files / 323 tests** + TypeScript/Vite build; WSL2 GPU engine **97 passed in 46.10 s**; `smoke_e2e.py`
+**26/26**; fresh Playwright **integration `--beta` / `--review-integrity` / `--review-ux` / `session2-audit` (15/15)**
+and **visual preflight 14/14 with 25 screenshots**, clean UTF-8 logs and no errors; isolated fail-closed security probe
+**PASS**. Evidence: [ACCEPTANCE_TEST_REPORT_2026-12.md](docs/ACCEPTANCE_TEST_REPORT_2026-12.md) §7/§10.4,
+`docs/evidence/audit-remediation-*`, machine summary `docs/evidence/audit-remediation-verification-20261219.json`.
+Vite is pinned at **7.3.8** (patched for GHSA-p4f5-76q4-ffq7); `npm audit` at upgrade reported 0 vulnerabilities.
 
-**Security baseline (2026-12-19):** `Settings.auth_required` defaults **true**, launchers enforce it, `.env.example`
-sets `VLM_AUTO_CREATE_SCHEMA=false`; legacy `/projects*` and project-owned `/videos`, `/jobs`, `/candidates` and
+**Security baseline (2026-12-19):** `Settings.auth_required` defaults **true** and `Settings.auto_create_schema` defaults **false**; launchers enforce sign-in and Alembic authority, `.env.example` sets `VLM_AUTO_CREATE_SCHEMA=false`; legacy `/projects*` and project-owned `/videos`, `/jobs`, `/candidates` and
 exports are manager-only under session auth (anonymous → 401, annotator → 403). Public health exposes only the DB
 dialect, media diagnostics never expose local binary paths, API docs are off unless `VLM_EXPOSE_API_DOCS=true`,
 security headers are set and the credential/paid routes are rate-limited. `POST /auth/password-reset/request`

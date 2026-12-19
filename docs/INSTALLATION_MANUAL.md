@@ -77,11 +77,12 @@ cd backend
 cd ..
 ```
 
-> **Run migrations first and treat Alembic as the schema authority.** `.env.example` and both launchers set
-> `VLM_AUTO_CREATE_SCHEMA=false` and run `alembic upgrade head` before starting. The programmatic `Settings`
-> default remains `true` only for isolated tests/smoke harnesses. If an older profile ever starts with automatic
-> creation on an empty DB, it creates tables without an Alembic version row; recovery is to stop the API/worker,
-> delete the disposable development DB, run `alembic upgrade head`, and start again. Never delete a real data dir.
+> **Run migrations first and treat Alembic as the schema authority.** `Settings.auto_create_schema` defaults
+> **false**, `.env.example` and both launchers set `VLM_AUTO_CREATE_SCHEMA=false` and run `alembic upgrade head`
+> before starting. Only isolated pytest fixtures and `scripts/smoke_e2e.py` explicitly opt in to automatic
+> creation on their disposable databases. If an older profile ever starts with automatic creation on an empty DB,
+> it creates tables without an Alembic version row; recovery is to stop the API/worker, delete the disposable
+> development DB, run `alembic upgrade head`, and start again. Never delete a real data dir.
 >
 > **Fresh-clone/fail-closed baseline (2026-12-19).** `.env.example` sets `VLM_AUTH_REQUIRED=true`,
 > `VLM_AUTO_CREATE_SCHEMA=false`, `VLM_EXPOSE_API_DOCS=false`, `VLM_RATE_LIMIT_ENABLED=true`, and an empty
@@ -203,7 +204,7 @@ Environment variables (prefix `VLM_`) or a `.env` file at the repository root. T
 | `VLM_WORKER_HEARTBEAT_SECONDS` | `30` | Worker heartbeat interval; a running job is reclaimed after 3 missed beats. Only changes how fast a crashed job is retried |
 | `VLM_CORS_ORIGINS` | localhost:5173/4173 | JSON list for the dev frontend |
 | `VLM_FFMPEG_BINARY` | *(auto)* | Override the ffmpeg executable |
-| `VLM_AUTO_CREATE_SCHEMA` | code default `true`; `.env.example` and launchers set `false` | Schema authority is Alembic for any real/demo data directory. Automatic creation is only for isolated tests/smoke harnesses |
+| `VLM_AUTO_CREATE_SCHEMA` | `false` (code, `.env.example`, launchers) | Schema authority is Alembic for any real/demo data directory. Automatic creation is only for isolated tests/smoke harnesses, which explicitly set it `true` |
 | `GEMINI_API_KEY` | *(empty)* | Optional. Enables prompt refinement (`POST /api/v1/prompts/refine`) and the `gemini` grounding adapter. Never commit it |
 | `VLM_GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini Flash model used for the adapter and prompt refinement |
 | `VLM_GEMINI_REFINE_TIMEOUT_SECONDS` | `120` | Timeout for one refinement request (free tier can be slow) |

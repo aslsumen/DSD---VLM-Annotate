@@ -1584,3 +1584,28 @@ are handed over manually and self-service request is 501 by default; existing-us
 in-process and not distributed; `/api/v1` legacy compatibility still requires manager role under auth; no AWS/
 managed deployment. The acceptance report and final response record exact final-tree verification and any skipped or
 provider-dependent check honestly.
+
+### Phase-5 final verification record (2026-12-19, final tree)
+
+- **Backend:** ruff clean; full `pytest -q -p no:cacheprovider` **511 passed, 9 skipped in 190.71 s**; opt-in
+  `VLM_RUN_LIVE_GEMINI=1 tests/test_prompt_refinement.py` **15 passed in 6.76 s** (4 live tests executed; they are
+  skipped by default so offline CI stays deterministic). Alembic heads/current `a3d5c7e9b1f2`, check clean. Default
+  `auto_create_schema` changed to **false** (only tests/smoke opt in) after the initial audit pass; backend rerun
+  included the change.
+- **Frontend:** **27 files / 323 tests** (2.33 s), `npm run build` TypeScript + **Vite 7.3.8** (1.08 s); lockfile
+  upgraded from 7.3.7; `npm audit` 0 at upgrade.
+- **Engine:** WSL2 `video_grounding/.venv` pytest **97 passed in 46.10 s** (torch 2.8.0+cu128, CUDA available).
+- **Smoke:** `scripts/smoke_e2e.py` **26/26**; fresh evidence `docs/evidence/smoke-e2e-20261219-180758.json` +
+  `audit-remediation-smoke-e2e-20261219.json`.
+- **Browser QA / preflight:** `integration.cjs --beta` (27.0 s), `--review-integrity` (20.3 s), `--review-ux` (91.6 s),
+  `session2-audit` (43.0 s, 15/15), `session3_preflight` (44.6 s, 14/14 checks, 25 screenshots, zero errors) all RC 0;
+  clean UTF-8 evidence `docs/evidence/audit-remediation-browser-qa-20261219.txt`,
+  `audit-remediation-preflight-20261219.json`, screenshots `eval_results/preflight_visual_qa_audit/`.
+- **Isolated default probe:** `SECURITY_PROBE_OK` — `/projects` GET/POST, `/datasets`, `/admin/benchmarks`, `/system/media`,
+  `/adapters`, `/auth/me` 401; docs/redoc/openapi 404; health 200 with `database: sqlite` and no path; VideoJev unavailable;
+  no orphan tokens/paths exposed. Full log in `docs/evidence/audit-remediation-final-zero-regression.txt` and machine
+  summary `docs/evidence/audit-remediation-verification-20261219.json`.
+- **Cleanup:** `tmp/`, test temp trees, `backend/pytest-of-tonig`, scratch DBs and QA servers removed; live DB read-only
+  verified unchanged at `a3d5c7e9b1f2` (integrity `ok`, FK 0, counts preserved).
+- **Branch/merge/CI/Dependabot:** final commit(s), `main` merge SHA, exact GitHub Actions run URLs/statuses and alert #36
+  state are reported in the final GitHub release report; CI status is not asserted here before the push completes.

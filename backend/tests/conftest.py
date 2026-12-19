@@ -45,6 +45,9 @@ os.environ["VLM_VLM_ADAPTER"] = "mock"
 # Existing unit/API tests exercise the explicit open developer profile; the
 # fail-closed production default is covered by auth_app / the security matrix.
 os.environ["VLM_AUTH_REQUIRED"] = "false"
+# Test fixtures create/drop their own schema; opt in explicitly to what is a
+# fail-closed Alembic-only default everywhere else.
+os.environ["VLM_AUTO_CREATE_SCHEMA"] = "true"
 # Dedicated limiter tests opt in; keep the shared fixtures free of cross-test state.
 os.environ["VLM_RATE_LIMIT_ENABLED"] = "false"
 
