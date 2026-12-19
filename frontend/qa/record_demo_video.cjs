@@ -19,7 +19,7 @@
  * Run from the repo root:  node frontend/qa/record_demo_video.cjs
  */
 const { spawn, execFile } = require('node:child_process');
-const { randomUUID } = require('node:crypto');
+const { randomBytes, randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
@@ -37,7 +37,10 @@ const scratchRoot = path.join(src, 'tmp');
 const serverRoot = path.join(scratchRoot, 'demo-video-recording');
 const idleRoot = path.join(scratchRoot, 'demo-video-recording-idle');
 const secret = 'Synthetic-Demo-' + randomUUID();
-const demoPassword = 'Demo-Passw0rd!2026';
+// Ephemeral per-run account password for the disposable recording DB; never a
+// shared credential. An operator may inject VLM_DEMO_PASSWORD for local runs.
+const demoPassword = process.env.VLM_DEMO_PASSWORD
+  || `D-${randomBytes(24).toString('base64url')}-a9!Z`;
 const adminEmail = 'demo-admin@example.test';
 const anaEmail = 'demo-ana@example.test';
 const brunoEmail = 'demo-bruno@example.test';

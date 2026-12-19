@@ -6,11 +6,37 @@ application factory cannot touch the repository's real data directory.
 
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
 import tempfile
+import time
 from pathlib import Path
 
 TEST_ROOT = Path(tempfile.mkdtemp(prefix="vlm-annotate-tests-"))
+
+
+def _cleanup_test_root() -> None:
+    """Best-effort removal at interpreter exit; Windows may still hold a handle."""
+    try:
+        from app import db as db_module
+
+        db_module.engine.dispose()
+    except Exception:  # pragma: no cover - interpreter shutdown order
+        pass
+    for _ in range(4):
+        shutil.rmtree(TEST_ROOT, ignore_errors=True)
+        if not TEST_ROOT.exists():
+            return
+        time.sleep(0.05)
+
+
+atexit.register(_cleanup_test_root)
+
+
+def pytest_sessionfinish(session, exitstatus) -> None:
+    """Remove the isolated test tree after the last test, before atexit."""
+    _cleanup_test_root()
 os.environ["VLM_DATA_DIR"] = str(TEST_ROOT / "data")
 os.environ["VLM_DATABASE_URL"] = f"sqlite:///{(TEST_ROOT / 'test.db').as_posix()}"
 os.environ["VLM_ENVIRONMENT"] = "test"

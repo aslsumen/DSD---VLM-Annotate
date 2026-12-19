@@ -1,4 +1,4 @@
-﻿{
+{
   "schema_version": "a3d5c7e9b1f2",
   "users": 3,
   "datasets": 3,
