@@ -51,6 +51,8 @@ export function memberErrorMessage(error: ApiError, email: string): string {
   switch (error.code) {
     case "USER_NOT_FOUND":
       return `No account uses ${email}. Invite this person, then add them once they have created their account.`;
+    case "ACCOUNT_DISABLED":
+      return `${email} is deactivated. An Administrator must reactivate the account before it can be added.`;
     case "MEMBER_EXISTS":
       return `${email} is already a member of this dataset.`;
     case "INVALID_EMAIL":
