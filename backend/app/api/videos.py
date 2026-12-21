@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, File, Header, Request, Response, UploadF
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..access import DATASET_WRITE_ROLES, enforce_video_access
+from ..access import DATASET_WRITE_ROLES, enforce_video_access, lock_dataset
 from ..adapters.registry import get_adapter
 from ..config import Settings
 from ..deps import (
@@ -95,6 +95,7 @@ async def ingest_video(
     subdir: str,
     project_id: int | None,
     dataset_id: int | None,
+    dataset_etag: str | None = None,
     session: Session,
     storage: LocalStorage,
     probe: MediaProbe,
@@ -193,13 +194,18 @@ async def ingest_video(
         frame_count=metadata.frame_count,
         status=VideoStatus.ready,
     )
-    session.add(video)
     try:
+        # Do not hold a database lock during upload or probing. Recheck the
+        # generation before publishing the stored file, and clean it up on failure.
+        if dataset_id is not None:
+            current = lock_dataset(session, dataset_id)
+            if current.deletion_etag != dataset_etag:
+                raise ApiError(409, "DATASET_CHANGED", "The dataset changed during upload.")
+        session.add(video)
         session.commit()
     except Exception:
         storage.delete(stored.key)
         raise
-    session.refresh(video)
     return video
 
 

@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+
+import pytest
 from app import db
+from app.api import datasets, exports, searches, videos
 from app.models import (
     Annotation,
     Candidate,
@@ -14,7 +19,7 @@ from app.models import (
     SearchVideo,
     Video,
 )
-from sqlalchemy import func, select
+from sqlalchemy import event, func, insert, select
 from tests.conftest import (
     accept_invitation,
     auth_header,
@@ -24,6 +29,12 @@ from tests.conftest import (
     make_engine_dirs,
     make_video_bytes,
 )
+
+
+def _delete(client, dataset):
+    return client.delete(
+        f"/api/v1/datasets/{dataset['id']}", headers={"If-Match": dataset["deletion_etag"]}
+    )
 
 
 def _upload(client, dataset_id: int, name: str, headers: dict | None = None) -> dict:
@@ -77,7 +88,7 @@ def test_delete_removes_the_dataset_and_everything_derived_from_it(client, worke
     assert all(storage.path_for(key).exists() for key in [*video_keys, export_key])
     assert _count(Annotation, Annotation.candidate_id.in_(candidate_ids)) == 1
 
-    response = client.delete(f"/api/v1/datasets/{dataset_id}")
+    response = _delete(client, doomed["dataset"])
     assert response.status_code == 204, response.text
 
     assert client.get(f"/api/v1/datasets/{dataset_id}").status_code == 404
@@ -117,7 +128,7 @@ def test_delete_is_refused_while_a_search_runs_and_allowed_once_canceled(client)
     ).json()
     assert search["status"] == "queued"
 
-    refused = client.delete(f"/api/v1/datasets/{dataset['id']}")
+    refused = _delete(client, dataset)
     assert refused.status_code == 409
     body = refused.json()
     assert body["code"] == "DATASET_BUSY"
@@ -127,7 +138,7 @@ def test_delete_is_refused_while_a_search_runs_and_allowed_once_canceled(client)
 
     canceled = client.post(f"/api/v1/datasets/{dataset['id']}/searches/{search['id']}/cancel")
     assert canceled.status_code == 200, canceled.text
-    assert client.delete(f"/api/v1/datasets/{dataset['id']}").status_code == 204
+    assert _delete(client, dataset).status_code == 204
     assert client.get(f"/api/v1/datasets/{dataset['id']}").status_code == 404
 
 
@@ -141,7 +152,7 @@ def test_delete_is_refused_while_an_export_is_queued(client, worker) -> None:
     )
     assert export.status_code == 202, export.text
 
-    refused = client.delete(f"/api/v1/datasets/{dataset['id']}")
+    refused = _delete(client, dataset)
     assert refused.status_code == 409
     assert refused.json()["details"] == {"searches": 0, "jobs": 0, "exports": 1}
     assert client.get(f"/api/v1/datasets/{dataset['id']}").status_code == 200
@@ -149,7 +160,7 @@ def test_delete_is_refused_while_an_export_is_queued(client, worker) -> None:
 
 def test_delete_an_empty_dataset(client) -> None:
     dataset = client.post("/api/v1/datasets", json={"name": "Empty", "description": ""}).json()
-    assert client.delete(f"/api/v1/datasets/{dataset['id']}").status_code == 204
+    assert _delete(client, dataset).status_code == 204
     assert client.get("/api/v1/datasets").json() == []
 
 
@@ -175,6 +186,9 @@ def test_delete_needs_a_manager_with_access(auth_client) -> None:
     outsider = account("out@example.com", "dataset_admin", member=False)
     manager = account("dana@example.com", "dataset_admin", member=True)
     url = f"/api/v1/datasets/{dataset['id']}"
+    assert auth_client.get("/api/v1/datasets/stats", headers=auth_header(outsider)).json() == []
+    stats = auth_client.get("/api/v1/datasets/stats", headers=auth_header(annotator)).json()
+    assert [row["deletion_etag"] for row in stats] == [dataset["deletion_etag"]]
 
     assert auth_client.delete(url).status_code == 401
     refused = auth_client.delete(url, headers=auth_header(annotator))
@@ -185,6 +199,159 @@ def test_delete_needs_a_manager_with_access(auth_client) -> None:
     assert hidden.json()["code"] == "DATASET_NOT_FOUND"
     assert auth_client.get(url, headers=auth_header(admin_token)).status_code == 200
 
-    assert auth_client.delete(url, headers=auth_header(manager)).status_code == 204
+    assert auth_client.delete(url, headers={**auth_header(manager), "If-Match": dataset["deletion_etag"]}).status_code == 204
     assert auth_client.get(url, headers=auth_header(admin_token)).status_code == 404
     assert auth_client.delete("/api/v1/datasets/99999", headers=auth_header(admin_token)).status_code == 404
+
+
+def test_delete_requires_current_generation_even_for_same_name(client):
+    url = "/api/v1/datasets"
+    original = client.post(url, json={"name": "Same"}).json()
+    path = f"{url}/{original['id']}"
+    assert client.delete(path).status_code == 428
+    assert client.delete(path, headers={"If-Match": "*"}).status_code == 412
+    assert _delete(client, original).status_code == 204
+    replacement = client.post(url, json={"name": "Same"}).json()
+    if db.engine.dialect.name == "sqlite":
+        assert replacement["id"] == original["id"]
+    stale = dict(replacement, deletion_etag=original["deletion_etag"])
+    response = _delete(client, stale)
+    assert response.status_code == 412
+    assert response.json()["code"] == "DATASET_CHANGED"
+    assert client.get(f"{url}/{replacement['id']}").json() == replacement
+
+
+@pytest.mark.parametrize("operation", ["upload", "search", "export"])
+def test_delete_blocks_new_work_during_inventory(client, monkeypatch, operation):
+    dataset = client.post("/api/v1/datasets", json={"name": "Race"}).json()
+    path = f"/api/v1/datasets/{dataset['id']}"
+    directory = client.app.state.storage.path_for(f"videos/dataset-{dataset['id']}")
+    previous = {path for path in directory.rglob("*") if path.is_file()}
+    _upload(client, dataset["id"], "before.mp4")
+    inventory = Event()
+    writing = Event()
+    record = datasets.record_deletions
+    lock = datasets.lock_dataset
+
+    def pause_inventory(*args, **kwargs):
+        inventory.set()
+        assert writing.wait(10)
+        return record(*args, **kwargs)
+
+    def signal_write(*args, **kwargs):
+        writing.set()
+        return lock(*args, **kwargs)
+
+    monkeypatch.setattr(datasets, "record_deletions", pause_inventory)
+    module = {"upload": videos, "search": searches, "export": exports}[operation]
+    monkeypatch.setattr(module, "lock_dataset", signal_write)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        deletion = pool.submit(_delete, client, dataset)
+        assert inventory.wait(10)
+        if operation == "upload":
+            response = client.post(
+                path + "/videos", files={"file": ("during.mp4", make_video_bytes(), "video/mp4")}
+            )
+        elif operation == "search":
+            response = client.post(path + "/searches", json={"prompt": "wave"})
+        else:
+            response = client.post(path + "/exports", json={})
+        assert deletion.result(timeout=10).status_code == 204
+    assert response.status_code == 404, response.text
+    assert response.json()["code"] == "DATASET_NOT_FOUND"
+    assert _count(ProcessingJob) == 0
+    assert {path for path in directory.rglob("*") if path.is_file()} == previous
+
+
+def test_delete_large_dataset_bounds_cleanup(client):
+    dataset = client.post("/api/v1/datasets", json={"name": "Large"}).json()
+    # More than one inventory batch. Simulate a low SQLite bind limit without
+    # making every CI run create tens of thousands of files.
+    with db.SessionLocal() as session:
+        session.execute(insert(Video), [
+            dict(dataset_id=dataset["id"], original_filename="test.mp4",
+                 storage_key=f"videos/{index}.mp4", content_type="video/mp4",
+                 size_bytes=128, checksum_sha256="0" * 64)
+            for index in range(1100)
+        ])
+        session.commit()
+    reads = []
+
+    def parameters(conn, cursor, statement, params, context, many):
+        if statement.lstrip().startswith("SELECT"):
+            reads.append(len(params))
+
+    event.listen(db.engine, "before_cursor_execute", parameters)
+    try:
+        assert _delete(client, dataset).status_code == 204
+    finally:
+        event.remove(db.engine, "before_cursor_execute", parameters)
+    assert max(reads) < 1000
+    assert _count(Video) == 0
+    assert _count(PendingDeletion) == 2200 - 32
+
+
+def test_cleanup_failure_does_not_change_success(client, monkeypatch):
+    dataset = client.post("/api/v1/datasets", json={"name": "Deferred"}).json()
+    _upload(client, dataset["id"], "old.mp4")
+    flush = datasets.flush_pending_deletions
+
+    def unavailable(*args, **kwargs):
+        raise RuntimeError("sweep unavailable")
+
+    monkeypatch.setattr(datasets, "flush_pending_deletions", unavailable)
+    assert _delete(client, dataset).status_code == 204
+    assert _count(PendingDeletion) == 2
+    with db.SessionLocal() as session:
+        assert flush(session, client.app.state.storage) == 2
+
+
+def test_failed_inventory_rolls_back_delete(client, monkeypatch):
+    dataset = client.post("/api/v1/datasets", json={"name": "Rollback"}).json()
+    _upload(client, dataset["id"], "keep.mp4")
+    record = datasets.record_deletions
+
+    def interrupted(session, **kwargs):
+        record(session, **kwargs)
+        session.flush()
+        raise RuntimeError("inventory interrupted")
+
+    monkeypatch.setattr(datasets, "record_deletions", interrupted)
+    with pytest.raises(RuntimeError, match="inventory interrupted"):
+        _delete(client, dataset)
+    assert _count(PendingDeletion) == 0
+    assert _count(Video) == 1
+    assert client.get(f"/api/v1/datasets/{dataset['id']}").status_code == 200
+
+
+def test_dataset_stats_are_scoped_to_viewer(client, worker):
+    data = _reviewed_dataset(client, worker, "Stats")
+    stats = client.get("/api/v1/datasets/stats")
+    assert stats.status_code == 200, stats.text
+    assert stats.json() == [{
+        "deletion_etag": data["dataset"]["deletion_etag"],
+        "videos": 2, "searches": 1, "reviewed": 1, "total": _count(Candidate),
+    }]
+
+
+def test_delete_refuses_queued_video_job_without_search(client):
+    from app.services.pipeline import enqueue_candidate_job
+
+    dataset = client.post("/api/v1/datasets", json={"name": "Processing"}).json()
+    video = _upload(client, dataset["id"], "pending.mp4")
+    with db.SessionLocal() as session:
+        enqueue_candidate_job(
+            session,
+            video=session.get(Video, video["id"]),
+            action=None,
+            adapter_name="mock",
+            params={},
+            idempotency_key=None,
+            max_attempts=1,
+        )
+        session.commit()
+    response = _delete(client, dataset)
+    assert response.status_code == 409
+    assert response.json()["details"] == {"searches": 0, "jobs": 1, "exports": 0}
+    assert _count(PendingDeletion) == 0
+    assert _count(Video) == 1

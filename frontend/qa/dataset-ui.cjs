@@ -502,6 +502,22 @@ c.commit()
   // Datasets list: search by name, ignoring case and accents.
   for (const name of ['Kitchen Vidéos QA', 'Warehouse QA']) await s.json('post', '/datasets', 201, {...admin, data: {name}});
   await context(async (_, p) => {
+    await open(s, p, '#/', await login(s, emailB));
+    const box = p.getByRole('searchbox', {name: 'Search datasets by name'});
+    await box.fill(fixture.name);
+    await p.locator('.dataset-card__name').filter({hasText: fixture.name}).first().waitFor();
+    await box.fill('Warehouse QA');
+    await p.getByText('No dataset matches this search').waitFor();
+  });
+  await context(async (_, p) => {
+    const transient = await s.json('post', '/datasets', 201, {...admin, data: {name: 'Temporary card'}});
+    // The filter must work before statistics arrive.
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    await p.route('**/api/v1/datasets/stats', async route => {
+      await pending;
+      await route.continue();
+    });
     await open(s, p, '#/', await login(s));
     const cards = p.locator('.dataset-card__name');
     await cards.filter({hasText: 'Warehouse QA'}).waitFor();
@@ -515,8 +531,33 @@ c.commit()
     await p.getByRole('button', {name: 'Clear search'}).click();
     await p.waitForFunction(n => document.querySelectorAll('.dataset-card__name').length === n, all);
     assert.equal(await box.inputValue(), '');
+    await s.call('delete', '/datasets/' + transient.id, 204, {
+      headers: {...admin.headers, 'If-Match': transient.deletion_etag},
+    });
+    release();
+    await p.locator('.dataset-card__stats .figure').filter({hasText: /^0$/}).first().waitFor();
+    assert.equal(await cards.count(), all - 1);
+    assert.equal(await cards.filter({hasText: transient.name}).count(), 0);
   });
   console.log('PASS datasets are searched by name, ignoring case and accents');
+
+  // A stale confirmation must not delete a replacement with the same name and SQLite ID.
+  await context(async (_, p) => {
+    const data = {name: 'Reused number'};
+    const original = await s.json('post', '/datasets', 201, {...admin, data});
+    const path = '/datasets/' + original.id;
+    await open(s, p, '#/workspace' + path, await login(s));
+    await p.getByRole('button', {name: 'Delete dataset'}).click();
+    await dialog(p).getByLabel('Type ' + data.name + ' to confirm').fill(data.name);
+    await s.call('delete', path, 204, {headers: {...admin.headers, 'If-Match': original.deletion_etag}});
+    const replacement = await s.json('post', '/datasets', 201, {...admin, data});
+    assert.equal(replacement.id, original.id);
+    await dialog(p).getByRole('button', {name: 'Delete dataset'}).click();
+    await p.getByText('DATASET_CHANGED', {exact: true}).waitFor();
+    await dialog(p).waitFor({state: 'detached'});
+    assert.equal((await s.json('get', path, 200, admin)).deletion_etag, replacement.deletion_etag);
+  });
+  console.log('PASS stale confirmation preserves the replacement dataset');
 
   // Deleting a dataset: refused while a search runs, then removes videos, searches, decisions and exports.
   const doomed = await freshFixture();
@@ -536,7 +577,8 @@ c.commit()
     const remove = p.getByRole('button', {name: 'Delete dataset'});
     await remove.waitFor();
     assert.ok(await remove.isDisabled());
-    const busy = await s.json('delete', doomedBase, 409, admin);
+    const current = await s.json('get', doomedBase, 200, admin);
+    const busy = await s.json('delete', doomedBase, 409, {headers: {...admin.headers, 'If-Match': current.deletion_etag}});
     assert.equal(busy.code, 'DATASET_BUSY');
     await s.call('post', doomedBase + '/searches/' + running.id + '/cancel', 200, admin);
     await p.waitForFunction(() => !document.querySelector('.page-header button.btn-danger')?.disabled, null, {timeout: 20_000});

@@ -12,8 +12,10 @@ MVP**: no managed cloud deployment, mail transport or full Verifier workflow is 
 - `DELETE /api/v1/datasets/{id}` (Administrator or Dataset Administrator with access) deletes a dataset with its
   videos, searches, candidates, preview clips, review decisions, exports and memberships; the stored files are queued
   for removal in the same transaction. It answers `409 DATASET_BUSY` while a search, a video job or an export is
-  queued or running. The dataset page has **Delete dataset**, confirmed by typing the dataset name. No database
-  migration.
+  queued or running. The dataset page asks for the name and sends the selected dataset’s `deletion_etag` in
+  `If-Match`. API clients must supply this header. Missing and stale tags return 428 and 412 respectively.
+  The worker finishes file removal in batches. No database migration is needed.
+- Names can be filtered while `GET /api/v1/datasets/stats` loads counts for all accessible cards.
 
 ### Security and configuration (breaking for explicitly open development scripts)
 

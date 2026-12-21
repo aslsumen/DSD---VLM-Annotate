@@ -45,6 +45,14 @@ describe("datasetDeleteErrorMessage", () => {
     expect(datasetDeleteErrorMessage(new ApiError(409, code, "server"))).toMatch(text);
   });
 
+  it("identifies a standalone job or export", () => {
+    const busy = (jobs: number, exports: number) => datasetDeleteErrorMessage(
+      new ApiError(409, "DATASET_BUSY", "busy", { searches: 0, jobs, exports }),
+    );
+    expect(busy(1, 0)).toMatch(/Video processing/);
+    expect(busy(0, 1)).toMatch(/An export/);
+  });
+
   it("falls back to the server message", () => {
     expect(datasetDeleteErrorMessage(new ApiError(500, "HTTP_500", "Internal error"))).toBe("Internal error");
   });

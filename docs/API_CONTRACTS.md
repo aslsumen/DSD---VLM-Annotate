@@ -60,7 +60,7 @@ addition to** the legacy project/action one, so §9 is a superset rather than "a
 | GET | `/api/datasets` | `?page=` | 200 paginated (assigned only) |
 | GET | `/api/datasets/{id}` | — | 200 `{dataset, videos[], searches[]}` |
 | PATCH | `/api/datasets/{id}` | `{name?, assigned_user_ids?}` | 200 (today membership is `POST /datasets/{id}/members`; there is no `PATCH` and no way to revoke a membership yet) |
-| DELETE | `/api/datasets/{id}` | — | 204 (cascade videos/searches/candidates/memberships) — implemented as `DELETE /api/v1/datasets/{id}` (2026-12-21), also removing review decisions and exports; `409 DATASET_BUSY` while work is queued or running |
+| DELETE | `/api/datasets/{id}` | `If-Match: <deletion_etag>` | 204 (cascade videos/searches/candidates/memberships) — implemented as `DELETE /api/v1/datasets/{id}` (2026-12-21), also removing review decisions and exports; `409 DATASET_BUSY` while work is queued or running |
 | POST | `/api/datasets/{id}/videos` | multipart `file` (MP4, 720p/1080p, ≤5 min MVP / ≤30 min Should) | 201 `Video(status=ready)` after probe |
 | GET | `/api/datasets/{id}/videos` | `?page=` | 200 paginated |
 | GET | `/api/videos/{id}/playback-url` | — | Not implemented (design option: signed, short-lived URL) |
@@ -138,7 +138,7 @@ Not called by the browser. Worker → engine:
 | Review | `GET /api/v1/projects/{id}/candidates`, `GET /api/v1/candidates/{id}`, `PUT/DELETE /api/v1/candidates/{id}/annotation`, `GET /api/v1/candidates/{id}/clip`, `GET /api/v1/candidates/{id}/thumbnail`; candidate responses project only the caller's own independent annotation (`review_state`, `review_version`, ETag) |
 | Export | `POST/GET /api/v1/projects/{id}/exports`, `POST/GET /api/v1/datasets/{id}/exports`, `GET/DELETE /api/v1/exports/{id}`, `GET /api/v1/exports/{id}/download` |
 | Auth (Sprint 3) | `POST /api/v1/auth/bootstrap` (`X-Bootstrap-Token`, first admin only), `POST /api/v1/auth/login`, `POST /api/v1/auth/accept-invitation`, `GET /api/v1/auth/me`, `POST /api/v1/auth/logout`, `POST /api/v1/auth/refresh`, `POST /api/v1/auth/invitations`, `GET /api/v1/auth/users`, `POST /api/v1/auth/password-reset/request`, `POST /api/v1/auth/password-reset/confirm`, `POST /api/v1/auth/password-reset/links` (Administrator), `POST /api/v1/auth/users/{id}/password-reset-link` (Administrator) |
-| Datasets (Sprint 3) | `POST/GET /api/v1/datasets`, `GET /api/v1/datasets/{id}`, `DELETE /api/v1/datasets/{id}` (204, Administrator or Dataset Administrator with access; removes videos, searches, candidates, review decisions, exports and memberships, and queues their files for removal; `409 DATASET_BUSY` with `{searches, jobs, exports}` counts while a search, video job or export is queued or running), `GET/POST /api/v1/datasets/{id}/members`, `DELETE /api/v1/datasets/{id}/members/{user_id}`, `POST/GET /api/v1/datasets/{id}/videos`, `POST/GET /api/v1/datasets/{id}/exports` |
+| Datasets (Sprint 3) | `POST/GET /api/v1/datasets`, `GET /api/v1/datasets/{id}`, `GET /api/v1/datasets/stats`, `DELETE /api/v1/datasets/{id}` (requires `If-Match`, 204, Administrator or Dataset Administrator with access; removes videos, searches, candidates, review decisions, exports and memberships, and queues their files for removal; `409 DATASET_BUSY` with `{searches, jobs, exports}` counts while a search, video job or export is queued or running), `GET/POST /api/v1/datasets/{id}/members`, `DELETE /api/v1/datasets/{id}/members/{user_id}`, `POST/GET /api/v1/datasets/{id}/videos`, `POST/GET /api/v1/datasets/{id}/exports` |
 | Prompt refinement (optional) | `POST /api/v1/prompts/refine` with `{prompt, instructions?}` → `{refined_prompt, improvements[], suggestions[], model}`; `instructions` is optional extra guidance — when absent/blank the backend applies its built-in VLM rewrite instruction. Uses `GEMINI_API_KEY`; primary `VLM_GEMINI_MODEL` (`gemini-3.5-flash-lite`), with `VLM_GEMINI_FALLBACK_MODELS` tried only on transient provider/model-load errors. Returns `503 GEMINI_NOT_CONFIGURED` when absent; `504 GEMINI_TIMEOUT` and `502 GEMINI_REQUEST_FAILED` carry structured codes |
 | Searches (Sprint 3) | `POST /api/v1/datasets/{id}/searches` (202, fan-out, optional `Idempotency-Key`), `GET /api/v1/datasets/{id}/searches` (list, filters `status`, `limit`, `offset`), `GET /api/v1/searches/{id}` (aggregated status + per-video results), `POST /api/v1/datasets/{id}/searches/{search_id}/cancel` (200, idempotent once settled), `POST /api/v1/datasets/{id}/searches/{search_id}/retry` (202, re-queues only failed or canceled videos; `409 SEARCH_NOT_RETRYABLE` when none), `GET /api/v1/searches/{id}/candidates` (filters `review_state`, `verdict`; `limit` 1…1000, `offset`) |
 | System | `GET /api/v1/health` (public, dialect only; no path), `/api/v1/adapters` + `/api/v1/system/media` (auth required, paths redacted), `/api/docs` + `/api/openapi.json` (404 under auth-required unless `VLM_EXPOSE_API_DOCS=true`) |
@@ -163,6 +163,20 @@ paths that change no frozen endpoint — §8's "decide in Sprint 3" is resolved 
 Behavioural guarantees of that API (timestamps, unreviewed semantics, error envelope, range streaming) are
 tested by the pytest suite (see [TEST_PLAN.md](TEST_PLAN.md) for the current inventory; the four live-Gemini
 tests skip when the provider is unavailable). They are the part to carry into the new contract.
+
+**Dataset list and deletion.** Dataset responses include an opaque `deletion_etag` that identifies the dataset
+by its ID and UTC creation time. The list can be filtered immediately. `GET /api/v1/datasets/stats` returns
+one row per accessible dataset with `deletion_etag`, `videos`, `searches`, `total` candidates and `reviewed`
+candidates for the current reviewer. Match rows by tag so a reused ID never inherits an older card.
+
+For `DELETE /api/v1/datasets/{id}`, send the exact `deletion_etag` from the confirmed dataset in the
+`If-Match` header, including the double quotes. Missing headers return `428 DATASET_PRECONDITION_REQUIRED`.
+A stale tag or wildcard returns `412 DATASET_CHANGED`. Refresh and ask for confirmation again before retrying.
+The tag identifies a particular creation of the dataset and remains stable as its contents change.
+
+The server checks access, identity and active work under a dataset lock. A `204` means the database deletion
+and the file cleanup queue have committed together. The request attempts a bounded first batch. The worker
+removes remaining files and retries temporary storage failures.
 
 **Client use (2026-12-07, updated 2026-12-09).** The dataset page uses `GET/POST /api/v1/datasets/{id}/members`
 (`{email}`) and `DELETE /api/v1/datasets/{id}/members/{user_id}` (204; `404 MEMBER_NOT_FOUND`; a Dataset

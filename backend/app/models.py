@@ -595,6 +595,11 @@ class Dataset(Base):
         UTCDateTime, default=utcnow, onupdate=utcnow, nullable=False
     )
 
+    @property
+    def deletion_etag(self) -> str:
+        """Bind a delete confirmation to this creation, even when SQLite recycles an ID."""
+        return f'"dataset-{self.id}-{self.created_at.isoformat(timespec="microseconds")}"'
+
 
 class DatasetMembership(Base):
     """Which users may see and annotate a dataset (roles remain global)."""

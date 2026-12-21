@@ -78,7 +78,7 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
   const [deletingVideo, setDeletingVideo] = useState<Video | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [toast, setToast] = useState("");
-  const [deletingDataset, setDeletingDataset] = useState(false);
+  const [deleteTag, setDeleteTag] = useState<string | null>(null);
   const [datasetBusy, setDatasetBusy] = useState(false);
   const [datasetError, setDatasetError] = useState<string | null>(null);
   const [confirmName, setConfirmName] = useState("");
@@ -140,18 +140,25 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
   function openDatasetDelete() {
     setDatasetError(null);
     setConfirmName("");
-    setDeletingDataset(true);
+    setDeleteTag(dataset.deletion_etag);
   }
 
   async function removeDataset() {
-    if (datasetBusy) return;
+    if (datasetBusy || !deleteTag || deleteTag !== dataset.deletion_etag ||
+        !confirmsDatasetName(dataset.name, confirmName)) return;
     setDatasetBusy(true);
     setDatasetError(null);
     try {
-      await api.deleteDataset(datasetId);
+      await api.deleteDataset(datasetId, deleteTag);
       navigate("/");
     } catch (failure) {
-      setDatasetError(datasetDeleteErrorMessage(toApiError(failure)));
+      const error = toApiError(failure);
+      if (error.status === 412 || error.status === 404) {
+        setDeleteTag(null);
+        setActionError(error);
+      } else {
+        setDatasetError(datasetDeleteErrorMessage(error));
+      }
       setDatasetBusy(false);
       reload();
     }
@@ -419,14 +426,14 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
         </Dialog>
       ) : null}
 
-      {deletingDataset ? (
+      {deleteTag && deleteTag === dataset.deletion_etag ? (
         <Dialog
           title={`Delete ${dataset.name}?`}
-          onClose={() => setDeletingDataset(false)}
+          onClose={() => setDeleteTag(null)}
           busy={datasetBusy}
           actions={
             <>
-              <button type="button" className="btn btn-ghost" disabled={datasetBusy} onClick={() => setDeletingDataset(false)}>
+              <button type="button" className="btn btn-ghost" disabled={datasetBusy} onClick={() => setDeleteTag(null)}>
                 Cancel
               </button>
               <button

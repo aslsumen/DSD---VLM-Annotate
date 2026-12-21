@@ -12,6 +12,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ..access import lock_dataset
 from ..adapters.registry import get_adapter
 from ..config import Settings
 from ..deps import (
@@ -336,9 +337,7 @@ def create_search(
         default=None, alias="Idempotency-Key", max_length=100
     ),
 ) -> SearchDetailOut:
-    dataset = session.get(Dataset, dataset_id)
-    if dataset is None:
-        raise ApiError(404, "DATASET_NOT_FOUND", f"dataset {dataset_id} does not exist")
+    dataset = lock_dataset(session, dataset_id)
     _require_access(session, principal, dataset)
 
     # None = "every ready video"; a list is compared on replay to detect a
@@ -592,7 +591,12 @@ def retry_search(
         # race reuse the winner's job, but two concurrent inserts of the same key
         # fail the unique constraint at flush time and poison the transaction.
         # The compare-and-swap below already guarantees one surviving job.
-        eligible = True
+        if not eligible:
+            # Retry inserts jobs referencing videos, not the parent dataset.
+            # Serialize with dataset deletion before installing any replacements.
+            dataset = lock_dataset(session, dataset_id)
+            _require_access(session, principal, dataset)
+            eligible = True
         new_job = enqueue_candidate_job(
             session,
             video=video,

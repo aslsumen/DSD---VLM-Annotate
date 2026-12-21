@@ -32,8 +32,12 @@ export function datasetDeletionSummary(videos: number, searches: number): string
 
 export function datasetDeleteErrorMessage(error: ApiError): string {
   switch (error.code) {
-    case "DATASET_BUSY":
-      return "A search or an export of this dataset is still queued or running. Cancel the search or wait for it to finish, then delete the dataset.";
+    case "DATASET_BUSY": {
+      const { searches, jobs, exports } = error.details ?? {};
+      if (jobs && !searches && !exports) return "Video processing is still queued or running. Wait for it to finish before deleting this dataset.";
+      if (exports && !searches && !jobs) return "An export is still queued or running. Wait for it to finish before deleting this dataset.";
+      return "A search, video job or export is still queued or running. Cancel active searches or wait for processing to finish.";
+    }
     case "DATASET_NOT_FOUND":
       return "This dataset no longer exists.";
     default:

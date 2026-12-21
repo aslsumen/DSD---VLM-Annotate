@@ -43,7 +43,16 @@ export interface Project {
   updated_at: string;
 }
 
+export interface DatasetStats {
+  deletion_etag: string;
+  videos: number;
+  searches: number;
+  total: number;
+  reviewed: number;
+}
+
 export interface Dataset {
+  deletion_etag: string;
   id: number;
   name: string;
   description: string;
