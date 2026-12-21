@@ -862,6 +862,14 @@ textarea.input {
   vertical-align: middle;
   max-width: 320px;
 }
+/* Users table: a long name or email wraps inside its cell instead of widening the table.
+   The minimum width keeps ordinary names whole: "anywhere" alone lets the column shrink. */
+.user-identity {
+  min-width: 11rem;
+}
+.user-identity > span {
+  overflow-wrap: anywhere;
+}
 .table tbody tr:hover {
   background: color-mix(in srgb, var(--color-text) 4%, transparent);
 }
@@ -949,12 +957,15 @@ textarea.input {
   font-family: var(--font-heading);
   font-weight: 600;
   font-size: 21px;
+  /* Long account names and emails in titles such as "Change role of …". */
+  overflow-wrap: anywhere;
 }
 .dialog-body {
   font-size: 14px;
   display: flex;
   flex-direction: column;
   gap: 10px;
+  overflow-wrap: anywhere;
 }
 .dialog-actions {
   display: flex;

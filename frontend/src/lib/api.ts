@@ -553,6 +553,10 @@ export const api = {
 
   listUsers: (signal?: AbortSignal): Promise<User[]> => request<User[]>("/auth/users", { signal }),
 
+  /** Administrator only (USR-7): change an account's global role or (de)activate it. */
+  updateUser: (userId: number, changes: { role?: UserRole; is_active?: boolean }): Promise<User> =>
+    request<User>(`/auth/users/${userId}`, { method: "PATCH", body: changes }),
+
   /** Admin-only verified benchmarks + plug-and-play adapter evaluation contract. */
   getAdminBenchmarks: (signal?: AbortSignal): Promise<AdminBenchmarks> =>
     request<AdminBenchmarks>("/admin/benchmarks", { signal }),

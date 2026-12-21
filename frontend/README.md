@@ -115,7 +115,7 @@ Dataset Administrators and Annotators see their memberships. The server checks e
 | `#/workspace/datasets/:id/searches/:searchId` | Poll `GET /searches/{id}` after each previous load settles. The parent supplies the state and counts. Its linked jobs supply model, progress and errors. Managers can cancel active work and retry failed jobs. Canceled jobs are terminal on this backend. |
 | `#/workspace/datasets/:id/searches/:searchId/review` | Read candidates from the selected search and save decisions through `PUT /candidates/{id}/annotation`. |
 | `#/export` | Managers see the dataset export availability notice. Project ZIP export remains available through the legacy project API. |
-| `#/users` | Manage invitations and, for administrators, list users. |
+| `#/users` | Manage invitations and list users. Administrators see every account and can change, deactivate or reset it. Dataset Administrators see Dataset Administrators and Annotators, read-only. Annotators have no Users page. |
 
 Legacy project links and pre-cutover dataset/search bookmarks open the dataset list. Project IDs, action IDs, dataset IDs and search IDs belong to separate namespaces. This change does not convert legacy records.
 

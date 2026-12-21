@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from ..access import lock_dataset
 from ..config import Settings
+from ..db import reserve_sqlite_writer
 from ..deps import (
     Principal,
     get_current_principal,
@@ -303,11 +304,17 @@ def add_member(
     dataset = lock_dataset(session, dataset_id)
     _require_access(session, principal, dataset)
 
+    reserve_sqlite_writer(session)
     user: User | None = None
     if payload.user_id is not None:
-        user = session.get(User, payload.user_id)
+        user = session.get(User, payload.user_id, with_for_update=True, populate_existing=True)
     elif payload.email:
-        user = session.scalar(select(User).where(User.email == normalise_email(payload.email)))
+        user = session.scalar(
+            select(User)
+            .where(User.email == normalise_email(payload.email))
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
     else:
         raise ApiError(422, "MEMBER_TARGET_REQUIRED", "provide user_id or email")
     if user is None:
@@ -319,6 +326,8 @@ def add_member(
             "FORBIDDEN",
             "dataset administrators can only add annotators",
         )
+    if not user.is_active:
+        raise ApiError(409, "ACCOUNT_DISABLED", "reactivate this account before adding it")
     if _is_member(session, dataset.id, user.id):
         raise ApiError(409, "MEMBER_EXISTS", "the user is already a member of this dataset")
 

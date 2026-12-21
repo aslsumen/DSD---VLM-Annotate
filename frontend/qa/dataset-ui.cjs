@@ -228,7 +228,7 @@ exports.runDatasetUi = async function runDatasetUi({
   // The server enforces the same rule as the hidden button.
   const self = (await s.json('get', base + '/members', 200, admin)).find(m => m.email === manager);
   await s.call('delete', base + '/members/' + self.user_id, 403, {headers: auth(await login(s, manager))});
-  console.log('PASS dataset administrator adds and removes Annotators only, and never lists accounts');
+  console.log('PASS dataset administrator adds and removes Annotators only; the members panel never lists accounts');
 
   // Annotator: no membership management.
   await context(async (_, p) => {
@@ -241,6 +241,137 @@ exports.runDatasetUi = async function runDatasetUi({
     assert.deepEqual(reads, []);
   });
   console.log('PASS annotator sees no member controls');
+
+  // Users page (USR-7): an Administrator changes a role, deactivates and reactivates an account.
+  const staff = 'ui-staff@example.test';
+  await invite(staff, 'annotator');
+  const staffToken = await login(s, staff);
+  const account = async () => (await s.json('get', '/auth/users', 200, admin)).find(u => u.email === staff);
+  await context(async (_, p) => {
+    await open(s, p, '#/users', await login(s));
+    const staffName = 'QA ui-staff';
+    await p.getByRole('button', {name: 'Change role of ' + staffName}).waitFor();
+    // Their own row: another Administrator has to change it.
+    assert.ok(await p.getByRole('button', {name: 'Change role of Synthetic Administrator'}).isDisabled());
+    assert.ok(await p.getByRole('button', {name: 'Deactivate Synthetic Administrator'}).isDisabled());
+
+    const staffRow = p.locator('tr').filter({hasText: staff});
+    let releaseReset;
+    const pendingReset = new Promise(resolve => { releaseReset = resolve; });
+    await p.route('**/auth/password-reset/links', async route => {
+      await pendingReset;
+      await route.continue();
+    }, {times: 1});
+    await staffRow.getByRole('button', {name: 'Reset password'}).click();
+    try {
+      await staffRow.getByText('Generating…').waitFor();
+      assert.ok(await staffRow.getByRole('button', {name: /^Change role/}).isDisabled());
+      assert.ok(await staffRow.getByRole('button', {name: /^Deactivate/}).isDisabled());
+      assert.ok(await p.getByRole('button', {name: 'Invite user'}).isDisabled());
+    } finally {
+      releaseReset();
+    }
+    await dialog(p).getByRole('button', {name: 'Done'}).click();
+    await p.getByRole('button', {name: 'Change role of ' + staffName}).click();
+    await dialog(p).getByText(staff, {exact: true}).waitFor();
+    assert.ok(await dialog(p).getByRole('button', {name: 'Save role'}).isDisabled());
+    await dialog(p).getByRole('radio', {name: 'Dataset Administrator', exact: true}).click();
+    await dialog(p).getByText('keep the datasets they are a member of', {exact: false}).waitFor();
+    await dialog(p).getByRole('button', {name: 'Save role'}).click();
+    await p.getByRole('status').getByText(staffName + ' is now a Dataset Administrator.').waitFor();
+    assert.equal((await account()).role, 'dataset_admin');
+    // The open session gets the new role on its next request.
+    assert.equal((await s.json('get', '/auth/me', 200, {headers: auth(staffToken)})).role, 'dataset_admin');
+
+    await p.getByRole('button', {name: 'Deactivate ' + staffName}).click();
+    await dialog(p).getByText('signed out everywhere', {exact: false}).waitFor();
+    await dialog(p).getByText(staff, {exact: true}).waitFor();
+    await p.route('**/auth/users', route => route.fulfill({
+      status: 503, json: {code: 'SERVICE_UNAVAILABLE', message: 'List temporarily unavailable'},
+    }), {times: 1});
+    await dialog(p).getByRole('button', {name: 'Deactivate account'}).click();
+    await p.getByText('List temporarily unavailable').waitFor();
+    await staffRow.getByText('Deactivated', {exact: true}).waitFor();
+    assert.ok(await staffRow.getByRole('button', {name: 'Reset password'}).isDisabled());
+    await p.getByRole('status').getByText(staffName + ' is deactivated and was signed out everywhere.').waitFor();
+    await p.getByRole('button', {name: 'Reactivate ' + staffName}).waitFor();
+    assert.equal((await account()).is_active, false);
+    await s.call('get', '/auth/me', 401, {headers: auth(staffToken)});
+    const refused = await s.json('post', '/auth/login', 403, {data: {email: staff, password}});
+    assert.equal(refused.code, 'ACCOUNT_DISABLED');
+
+    await p.getByRole('button', {name: 'Reactivate ' + staffName}).click();
+    await dialog(p).getByText(staff, {exact: true}).waitFor();
+    await dialog(p).getByRole('button', {name: 'Reactivate account'}).click();
+    await p.getByRole('status').getByText(staffName + ' can sign in again.').waitFor();
+    assert.equal((await account()).is_active, true);
+  });
+  await login(s, staff);
+  console.log('PASS administrator changes a role, deactivates and reactivates an account from the Users page');
+
+  // A Dataset Administrator sees their level and below, read-only; an Annotator sees no account list.
+  await context(async (_, p) => {
+    await open(s, p, '#/users', await login(s, manager));
+    const rows = p.locator('.table tbody tr');
+    await rows.filter({hasText: manager}).waitFor();
+    const listed = await rows.allInnerTexts();
+    for (const email of [manager, staff, emailB]) assert.ok(listed.some(row => row.includes(email)), email);
+    for (const email of [emailA, 'ui-global-admin@example.test']) assert.ok(!listed.some(row => row.includes(email)), email);
+    await p.getByText('Dataset Administrators and Annotators', {exact: false}).first().waitFor();
+    assert.equal(await p.getByRole('columnheader', {name: 'Actions'}).count(), 0);
+    assert.equal(await p.getByRole('button', {name: /^(Change role|Deactivate|Reactivate|Reset password)/}).count(), 0);
+    await p.getByRole('button', {name: 'Invite user'}).waitFor();
+  });
+  await context(async (_, p) => {
+    const listings = [];
+    p.on('request', q => { if (q.url().endsWith('/auth/users')) listings.push(q.url()); });
+    await open(s, p, '#/', await login(s, emailB));
+    const nav = p.getByRole('navigation', {name: 'Primary'});
+    await nav.getByText('Datasets', {exact: true}).waitFor();
+    assert.equal(await nav.getByText('Users', {exact: true}).count(), 0);
+    await p.goto(s.base + '/#/users');
+    await p.getByText('Only Administrators and Dataset Administrators can', {exact: false}).waitFor();
+    assert.deepEqual(listings, []);
+  });
+  console.log('PASS dataset administrator lists their level and below read-only; annotator sees no user list');
+
+  // Long account names wrap in the Users table and its dialogs on a phone-sized screen.
+  const longEmail = 'maximiliana.wolfeschlegelsteinhausenbergerdorff@example-organisation.test';
+  const longName = 'Maximiliana Wolfeschlegelsteinhausenbergerdorff-Featherstonehaugh';
+  const longInvite = await s.json('post', '/auth/invitations', 201, {...admin, data: {email: longEmail, role: 'annotator'}});
+  await s.call('post', '/auth/accept-invitation', 201, {data: {token: longInvite.token, full_name: longName, password}});
+  await context(async (_, p) => {
+    await p.setViewportSize({width: 390, height: 844});
+    await open(s, p, '#/users', await login(s));
+    const row = p.locator('tr').filter({hasText: longEmail});
+    await row.waitFor();
+    const spill = locator => locator.evaluateAll(nodes => nodes.filter(n => n.scrollWidth > n.clientWidth + 1).map(n => n.textContent));
+    assert.deepEqual(await spill(row.locator('td').first().locator('span')), []);
+    const cell = await row.locator('td').first().boundingBox();
+    // Bounded by the long email, but wide enough that ordinary names stay on one line.
+    assert.ok(cell.width >= 160 && cell.width <= 330, 'user cell width ' + cell.width);
+    const staffName = p.locator('tr').filter({hasText: 'ui-staff@example.test'}).locator('td').first().locator('span.strong');
+    const lines = node => { const range = document.createRange(); range.selectNodeContents(node); return range.getClientRects().length; };
+    assert.equal(await staffName.evaluate(lines), 1, 'a short name stays on one line');
+    assert.ok(await row.locator('td').first().locator('span.strong').evaluate(lines) > 1, 'the long name wraps');
+    if (process.env.QA_SHOTS) await p.screenshot({path: process.env.QA_SHOTS + '/users-390.png', fullPage: true});
+    const dialogFits = async label => {
+      const box = await dialog(p).boundingBox();
+      assert.ok(box.x >= 0 && box.x + box.width <= 390 + 0.5, label + ' dialog spans ' + JSON.stringify(box));
+      assert.deepEqual(await spill(dialog(p).locator('.dialog-title, .dialog-body p, .dialog-body strong')), [], label);
+      if (process.env.QA_SHOTS) await p.screenshot({path: process.env.QA_SHOTS + '/' + label + '-390.png'});
+      await p.keyboard.press('Escape');
+      await dialog(p).waitFor({state: 'detached'});
+    };
+    await row.getByRole('button', {name: /^Change role/}).click();
+    await dialogFits('change-role');
+    await row.getByRole('button', {name: /^Deactivate/}).click();
+    await dialogFits('deactivate');
+    await row.getByRole('button', {name: 'Reset password'}).click();
+    await dialog(p).getByText(longEmail).waitFor();
+    await dialogFits('reset-link');
+  });
+  console.log('PASS long account names wrap in the Users table and its dialogs at 390 px');
 
   // Thumbnails come from the protected thumbnail route and carry a real picture.
   const candidates = await s.json('get', '/searches/' + fixture.searchId + '/candidates', 200, admin);
