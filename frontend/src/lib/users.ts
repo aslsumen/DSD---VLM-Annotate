@@ -46,3 +46,11 @@ export function userUpdateErrorMessage(error: ApiError): string {
       return error.message;
   }
 }
+
+/**
+ * Who may open the account list (`GET /auth/users`): Administrators see every
+ * account, Dataset Administrators their level and below; Annotators see none.
+ */
+export function canListUsers(viewer: UserRole | null): boolean {
+  return viewer === "administrator" || viewer === "dataset_admin";
+}

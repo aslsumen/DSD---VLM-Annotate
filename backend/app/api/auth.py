@@ -434,10 +434,18 @@ def create_invitation(
 
 @router.get("/users", response_model=list[UserOut])
 def list_users(
-    principal: Principal = Depends(require_roles(UserRole.administrator)),
+    principal: Principal = Depends(
+        require_roles(UserRole.administrator, UserRole.dataset_admin)
+    ),
     session: Session = Depends(get_db),
 ) -> list[User]:
-    return list(session.scalars(select(User).order_by(User.id)))
+    """Administrators see every account. Dataset Administrators see the accounts of
+    their level and below (Dataset Administrators and Annotators), read-only: only
+    Administrators change or deactivate accounts. Annotators are refused (403)."""
+    stmt = select(User).order_by(User.id)
+    if principal.role == UserRole.dataset_admin:
+        stmt = stmt.where(User.role.in_((UserRole.dataset_admin, UserRole.annotator)))
+    return list(session.scalars(stmt))
 
 
 @router.patch("/users/{user_id}", response_model=UserOut)

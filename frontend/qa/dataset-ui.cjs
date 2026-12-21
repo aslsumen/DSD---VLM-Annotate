@@ -228,7 +228,7 @@ exports.runDatasetUi = async function runDatasetUi({
   // The server enforces the same rule as the hidden button.
   const self = (await s.json('get', base + '/members', 200, admin)).find(m => m.email === manager);
   await s.call('delete', base + '/members/' + self.user_id, 403, {headers: auth(await login(s, manager))});
-  console.log('PASS dataset administrator adds and removes Annotators only, and never lists accounts');
+  console.log('PASS dataset administrator adds and removes Annotators only; the members panel never lists accounts');
 
   // Annotator: no membership management.
   await context(async (_, p) => {
@@ -308,6 +308,32 @@ exports.runDatasetUi = async function runDatasetUi({
   });
   await login(s, staff);
   console.log('PASS administrator changes a role, deactivates and reactivates an account from the Users page');
+
+  // A Dataset Administrator sees their level and below, read-only; an Annotator sees no account list.
+  await context(async (_, p) => {
+    await open(s, p, '#/users', await login(s, manager));
+    const rows = p.locator('.table tbody tr');
+    await rows.filter({hasText: manager}).waitFor();
+    const listed = await rows.allInnerTexts();
+    for (const email of [manager, staff, emailB]) assert.ok(listed.some(row => row.includes(email)), email);
+    for (const email of [emailA, 'ui-global-admin@example.test']) assert.ok(!listed.some(row => row.includes(email)), email);
+    await p.getByText('Dataset Administrators and Annotators', {exact: false}).first().waitFor();
+    assert.equal(await p.getByRole('columnheader', {name: 'Actions'}).count(), 0);
+    assert.equal(await p.getByRole('button', {name: /^(Change role|Deactivate|Reactivate|Reset password)/}).count(), 0);
+    await p.getByRole('button', {name: 'Invite user'}).waitFor();
+  });
+  await context(async (_, p) => {
+    const listings = [];
+    p.on('request', q => { if (q.url().endsWith('/auth/users')) listings.push(q.url()); });
+    await open(s, p, '#/', await login(s, emailB));
+    const nav = p.getByRole('navigation', {name: 'Primary'});
+    await nav.getByText('Datasets', {exact: true}).waitFor();
+    assert.equal(await nav.getByText('Users', {exact: true}).count(), 0);
+    await p.goto(s.base + '/#/users');
+    await p.getByText('Only Administrators and Dataset Administrators can', {exact: false}).waitFor();
+    assert.deepEqual(listings, []);
+  });
+  console.log('PASS dataset administrator lists their level and below read-only; annotator sees no user list');
 
   // Thumbnails come from the protected thumbnail route and carry a real picture.
   const candidates = await s.json('get', '/searches/' + fixture.searchId + '/candidates', 200, admin);

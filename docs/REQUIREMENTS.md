@@ -61,7 +61,7 @@ who must annotate a dataset they do not manage uses a separate account with the 
 | Functionality | Administrator | Dataset Administrator | Annotator |
 |---|---|---|---|
 | Invite users / manage accounts and roles | Yes | **Yes — within their own datasets (CE-2)** | No |
-| See the list of annotators | Yes | Yes | No |
+| See the list of users (Users page) | Yes — every account | Yes — Dataset Administrators and Annotators, read-only | No |
 | Assign datasets to users (incl. Dataset Admins) | Yes | No | No |
 | Assign annotators to datasets | Yes | Yes (only datasets they can access) | No |
 | Create and manage datasets | Yes | Yes (own scope) | No |

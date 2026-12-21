@@ -258,3 +258,41 @@ def test_disabled_account_cannot_receive_new_memberships(auth_client):
     assert _patch(auth_client, admin, user["id"], is_active=True).status_code == 200
     added = auth_client.post(url, json={"email": user["email"]}, headers=auth_header(admin))
     assert added.status_code == 201
+
+
+def test_user_list_is_scoped_by_role_and_read_only_for_dataset_admins(auth_client) -> None:
+    admin = bootstrap_admin(auth_client)
+    token = admin["access_token"]
+    dana = _invite(auth_client, token, "dana@example.com", "dataset_admin")
+    _invite(auth_client, token, "dora@example.com", "dataset_admin")
+    ana = _invite(auth_client, token, "ana@example.com")
+    _invite(auth_client, token, "boss@example.com", "administrator")
+
+    def emails(caller):
+        response = auth_client.get("/api/v1/auth/users", headers=auth_header(caller["access_token"]))
+        return response.status_code, sorted(u["email"] for u in response.json()) if response.status_code == 200 else None
+
+    # Administrators see every account, themselves included.
+    assert emails(admin) == (
+        200,
+        ["admin@example.com", "ana@example.com", "boss@example.com", "dana@example.com", "dora@example.com"],
+    )
+    # Dataset Administrators see their level and below, deactivated accounts included.
+    assert _patch(auth_client, token, ana["user"]["id"], is_active=False).status_code == 200
+    status, listed = emails(dana)
+    assert status == 200
+    assert listed == ["ana@example.com", "dana@example.com", "dora@example.com"]
+    # Annotators see nothing.
+    _patch(auth_client, token, ana["user"]["id"], is_active=True)
+    ana_session = _login(auth_client, "ana@example.com").json()
+    refused = auth_client.get("/api/v1/auth/users", headers=auth_header(ana_session["access_token"]))
+    assert refused.status_code == 403
+
+    # Seeing an account does not allow changing it.
+    for body in ({"is_active": False}, {"role": "dataset_admin"}):
+        assert _patch(auth_client, dana["access_token"], ana["user"]["id"], **body).status_code == 403
+    link = auth_client.post(
+        f"/api/v1/auth/users/{ana['user']['id']}/password-reset-link",
+        headers=auth_header(dana["access_token"]),
+    )
+    assert link.status_code == 403

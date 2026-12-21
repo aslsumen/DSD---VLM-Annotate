@@ -1,7 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { api, ApiError, setWorkspaceSession } from "./api";
-import { accountChangeBlocked, roleChangeSummary, userUpdateErrorMessage } from "./users";
+import { accountChangeBlocked, canListUsers, roleChangeSummary, userUpdateErrorMessage } from "./users";
+
+describe("canListUsers", () => {
+  it("lets Administrators and Dataset Administrators open the account list", () => {
+    expect(canListUsers("administrator")).toBe(true);
+    expect(canListUsers("dataset_admin")).toBe(true);
+  });
+
+  it.each(["annotator", null] as const)("hides it from %s", (role) => {
+    expect(canListUsers(role)).toBe(false);
+  });
+});
 
 describe("accountChangeBlocked", () => {
   const as = (role: "administrator" | "dataset_admin" | "annotator" | null, userId: number | null = 1) => ({

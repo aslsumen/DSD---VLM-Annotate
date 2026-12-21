@@ -16,7 +16,7 @@ import { formatDate, formatDateTime } from "../lib/format";
 import { useApiData } from "../lib/hooks";
 import { ROLE_LABEL } from "../lib/search";
 import { useSession } from "../lib/session";
-import { accountChangeBlocked, ASSIGNABLE_ROLES, roleChangeSummary, userUpdateErrorMessage } from "../lib/users";
+import { accountChangeBlocked, ASSIGNABLE_ROLES, canListUsers, roleChangeSummary, userUpdateErrorMessage } from "../lib/users";
 import type { PasswordResetLink, User, UserRole } from "../types";
 
 /** Which account change is being confirmed. */
@@ -25,9 +25,11 @@ type AccountChange = { user: User; kind: "role"; role: UserRole } | { user: User
 export function UsersPage() {
   const session = useSession();
   const isAdmin = session.role === "administrator";
+  // Dataset Administrators see their level and below, read-only (the API filters the list).
+  const canList = canListUsers(session.role);
   const users = useApiData(
-    (signal) => (isAdmin ? api.listUsers(signal) : Promise.resolve(null)),
-    [isAdmin],
+    (signal) => (canList ? api.listUsers(signal) : Promise.resolve(null)),
+    [canList],
   );
   const [inviting, setInviting] = useState(false);
   const closeInvite = useCallback(() => setInviting(false), []);
@@ -116,9 +118,11 @@ export function UsersPage() {
         kicker="Administration"
         title="Users"
         subtitle={
-          isAdmin
+          canList
             ? users.data
-              ? `${users.data.length} ${users.data.length === 1 ? "account" : "accounts"}`
+              ? `${users.data.length} ${users.data.length === 1 ? "account" : "accounts"}${
+                  isAdmin ? "" : " · Dataset Administrators and Annotators"
+                }`
               : "Loading accounts…"
             : "Invite Annotators to work on your datasets."
         }
@@ -130,7 +134,7 @@ export function UsersPage() {
         }
       />
 
-      {isAdmin ? (
+      {canList ? (
         <>
           {users.error ? <ErrorNotice error={users.error} onRetry={users.reload} /> : null}
           {resetError ? <ErrorNotice error={resetError} title="Password reset link was not created" /> : null}
@@ -146,7 +150,7 @@ export function UsersPage() {
                       <th>Role</th>
                       <th>Status</th>
                       <th>Member since</th>
-                      <th>Actions</th>
+                      {isAdmin ? <th>Actions</th> : null}
                     </tr>
                   </thead>
                   <tbody>
@@ -168,46 +172,48 @@ export function UsersPage() {
                             </span>
                           </td>
                           <td className="muted">{formatDate(user.created_at)}</td>
-                          <td>
-                            <div className="chips-row">
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-sm"
-                                disabled={blocked !== null || actionPending || users.loading}
-                                title={blocked ?? "Change the global role of this account"}
-                                aria-label={`Change role of ${name}`}
-                                onClick={() => openChange({ user, kind: "role", role: user.role })}
-                              >
-                                Change role
-                              </button>
-                              <button
-                                type="button"
-                                className={user.is_active ? "btn btn-danger btn-sm" : "btn btn-secondary btn-sm"}
-                                disabled={blocked !== null || actionPending || users.loading}
-                                title={
-                                  blocked ??
-                                  (user.is_active ? "Block sign-in and end every session" : "Allow sign-in again")
-                                }
-                                aria-label={`${user.is_active ? "Deactivate" : "Reactivate"} ${name}`}
-                                onClick={() => openChange({ user, kind: "active" })}
-                              >
-                                {user.is_active ? "Deactivate" : "Reactivate"}
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-secondary btn-sm"
-                                disabled={!user.is_active || actionPending || users.loading}
-                                title={
-                                  user.is_active
-                                    ? "Generate a single-use password reset link"
-                                    : "This account is deactivated"
-                                }
-                                onClick={() => void generateReset(user)}
-                              >
-                                {resetBusyId === user.id ? "Generating…" : "Reset password"}
-                              </button>
-                            </div>
-                          </td>
+                          {isAdmin ? (
+                            <td>
+                              <div className="chips-row">
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  disabled={blocked !== null || actionPending || users.loading}
+                                  title={blocked ?? "Change the global role of this account"}
+                                  aria-label={`Change role of ${name}`}
+                                  onClick={() => openChange({ user, kind: "role", role: user.role })}
+                                >
+                                  Change role
+                                </button>
+                                <button
+                                  type="button"
+                                  className={user.is_active ? "btn btn-danger btn-sm" : "btn btn-secondary btn-sm"}
+                                  disabled={blocked !== null || actionPending || users.loading}
+                                  title={
+                                    blocked ??
+                                    (user.is_active ? "Block sign-in and end every session" : "Allow sign-in again")
+                                  }
+                                  aria-label={`${user.is_active ? "Deactivate" : "Reactivate"} ${name}`}
+                                  onClick={() => openChange({ user, kind: "active" })}
+                                >
+                                  {user.is_active ? "Deactivate" : "Reactivate"}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  disabled={!user.is_active || actionPending || users.loading}
+                                  title={
+                                    user.is_active
+                                      ? "Generate a single-use password reset link"
+                                      : "This account is deactivated"
+                                  }
+                                  onClick={() => void generateReset(user)}
+                                >
+                                  {resetBusyId === user.id ? "Generating…" : "Reset password"}
+                                </button>
+                              </div>
+                            </td>
+                          ) : null}
                         </tr>
                       );
                     })}
@@ -223,12 +229,14 @@ export function UsersPage() {
           ) : null}
         </>
       ) : (
-        <Notice>The list of users is visible to Administrators only.</Notice>
+        <Notice>The list of users is visible to Administrators and Dataset Administrators only.</Notice>
       )}
 
       <p className="muted small">
         Open a dataset to add members. Invited users can be added after they create their account.
-        {isAdmin ? " Another Administrator has to change your own role or deactivate you." : ""}
+        {isAdmin
+          ? " Another Administrator has to change your own role or deactivate you."
+          : " Only Administrators change roles, deactivate accounts or create password reset links."}
       </p>
 
       {inviting ? <InviteDialog onClose={closeInvite} onInvited={() => users.reload()} /> : null}
