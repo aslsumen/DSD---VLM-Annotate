@@ -335,6 +335,44 @@ exports.runDatasetUi = async function runDatasetUi({
   });
   console.log('PASS dataset administrator lists their level and below read-only; annotator sees no user list');
 
+  // Long account names wrap in the Users table and its dialogs on a phone-sized screen.
+  const longEmail = 'maximiliana.wolfeschlegelsteinhausenbergerdorff@example-organisation.test';
+  const longName = 'Maximiliana Wolfeschlegelsteinhausenbergerdorff-Featherstonehaugh';
+  const longInvite = await s.json('post', '/auth/invitations', 201, {...admin, data: {email: longEmail, role: 'annotator'}});
+  await s.call('post', '/auth/accept-invitation', 201, {data: {token: longInvite.token, full_name: longName, password}});
+  await context(async (_, p) => {
+    await p.setViewportSize({width: 390, height: 844});
+    await open(s, p, '#/users', await login(s));
+    const row = p.locator('tr').filter({hasText: longEmail});
+    await row.waitFor();
+    const spill = locator => locator.evaluateAll(nodes => nodes.filter(n => n.scrollWidth > n.clientWidth + 1).map(n => n.textContent));
+    assert.deepEqual(await spill(row.locator('td').first().locator('span')), []);
+    const cell = await row.locator('td').first().boundingBox();
+    // Bounded by the long email, but wide enough that ordinary names stay on one line.
+    assert.ok(cell.width >= 160 && cell.width <= 330, 'user cell width ' + cell.width);
+    const staffName = p.locator('tr').filter({hasText: 'ui-staff@example.test'}).locator('td').first().locator('span.strong');
+    const lines = node => { const range = document.createRange(); range.selectNodeContents(node); return range.getClientRects().length; };
+    assert.equal(await staffName.evaluate(lines), 1, 'a short name stays on one line');
+    assert.ok(await row.locator('td').first().locator('span.strong').evaluate(lines) > 1, 'the long name wraps');
+    if (process.env.QA_SHOTS) await p.screenshot({path: process.env.QA_SHOTS + '/users-390.png', fullPage: true});
+    const dialogFits = async label => {
+      const box = await dialog(p).boundingBox();
+      assert.ok(box.x >= 0 && box.x + box.width <= 390 + 0.5, label + ' dialog spans ' + JSON.stringify(box));
+      assert.deepEqual(await spill(dialog(p).locator('.dialog-title, .dialog-body p, .dialog-body strong')), [], label);
+      if (process.env.QA_SHOTS) await p.screenshot({path: process.env.QA_SHOTS + '/' + label + '-390.png'});
+      await p.keyboard.press('Escape');
+      await dialog(p).waitFor({state: 'detached'});
+    };
+    await row.getByRole('button', {name: /^Change role/}).click();
+    await dialogFits('change-role');
+    await row.getByRole('button', {name: /^Deactivate/}).click();
+    await dialogFits('deactivate');
+    await row.getByRole('button', {name: 'Reset password'}).click();
+    await dialog(p).getByText(longEmail).waitFor();
+    await dialogFits('reset-link');
+  });
+  console.log('PASS long account names wrap in the Users table and its dialogs at 390 px');
+
   // Thumbnails come from the protected thumbnail route and carry a real picture.
   const candidates = await s.json('get', '/searches/' + fixture.searchId + '/candidates', 200, admin);
   assert.ok(candidates.length >= 2);

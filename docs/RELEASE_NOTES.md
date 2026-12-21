@@ -11,7 +11,8 @@ MVP**: no managed cloud deployment, mail transport or full Verifier workflow is 
 - Administrators can now **change the global role** of an account and **deactivate or reactivate** it from the Users
   page (`PATCH /api/v1/auth/users/{id}`, Administrator only). Deactivation revokes every open session and reset link
   at once; sign-in then answers `403 ACCOUNT_DISABLED` ("This account has been deactivated…"). A role change applies
-  on the person's next request. Dataset memberships and review decisions are kept. An Administrator cannot change
+  on the person's next request; an already-open workspace shows it within about 30 seconds. A deactivated account
+  inside a lockout window still answers `429 ACCOUNT_LOCKED` first; reactivation clears the lockout. Dataset memberships and review decisions are kept. An Administrator cannot change
   their own account (`409 CANNOT_CHANGE_OWN_ACCOUNT`) and the last active Administrator cannot be demoted or
   deactivated (`409 LAST_ADMINISTRATOR`). No database migration is needed (`users.is_active` already existed).
 - Dataset Administrators can now **see the Users list**, read-only and limited to Dataset Administrators and

@@ -160,7 +160,7 @@ export function UsersPage() {
                       return (
                         <tr key={user.id}>
                           <td>
-                            <div className="stack-xs">
+                            <div className="stack-xs user-identity">
                               <span className="strong">{user.full_name}</span>
                               <span className="muted small">{user.email}</span>
                             </div>

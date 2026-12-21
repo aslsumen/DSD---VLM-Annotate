@@ -6,13 +6,19 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Event
 
 import pytest
+from app import db
 from app.api import auth
+from app.models import Annotation, PasswordResetToken, User, UserSession
+from app.worker import JobWorker
+from sqlalchemy import event, select
+from sqlalchemy.orm import Session
 from tests.conftest import (
     accept_invitation,
     auth_header,
     bootstrap_admin,
     create_dataset,
     invite_user,
+    make_video_bytes,
 )
 
 PASSWORD = "invited-password"
@@ -296,3 +302,132 @@ def test_user_list_is_scoped_by_role_and_read_only_for_dataset_admins(auth_clien
         headers=auth_header(dana["access_token"]),
     )
     assert link.status_code == 403
+
+
+def test_account_changes_keep_review_decisions(auth_client, auth_app, probe, extractor) -> None:
+    """Deactivation, reactivation and role changes never touch the person's decisions."""
+    admin = bootstrap_admin(auth_client)
+    token = admin["access_token"]
+    dataset = create_dataset(auth_client, token, "Decisions")
+    ana = _invite(auth_client, token, "ana@example.com")
+    added = auth_client.post(
+        f"/api/v1/datasets/{dataset['id']}/members",
+        json={"user_id": ana["user"]["id"]},
+        headers=auth_header(token),
+    )
+    assert added.status_code == 201
+    uploaded = auth_client.post(
+        f"/api/v1/datasets/{dataset['id']}/videos",
+        files={"file": ("clip.mp4", make_video_bytes(), "video/mp4")},
+        headers=auth_header(token),
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    search = auth_client.post(
+        f"/api/v1/datasets/{dataset['id']}/searches",
+        json={"prompt": "a person waves"},
+        headers=auth_header(token),
+    ).json()
+    worker = JobWorker(
+        auth_app.state.settings, storage=auth_app.state.storage, probe=probe, extractor=extractor
+    )
+    assert worker.run_once() is True
+
+    def candidates(access_token: str) -> list[dict]:
+        response = auth_client.get(
+            f"/api/v1/searches/{search['id']}/candidates", headers=auth_header(access_token)
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    first = candidates(ana["access_token"])[0]
+    decided = auth_client.put(
+        f"/api/v1/candidates/{first['id']}/annotation",
+        json={"verdict": "true_positive", "note": "kept"},
+        headers={**auth_header(ana["access_token"]), "If-None-Match": "*"},
+    )
+    assert decided.status_code == 200, decided.text
+
+    def stored() -> list[tuple]:
+        with db.SessionLocal() as session:
+            return list(session.execute(
+                select(Annotation.candidate_id, Annotation.verdict, Annotation.note)
+                .where(Annotation.reviewer_user_id == ana["user"]["id"])
+            ))
+
+    before = stored()
+    assert len(before) == 1
+    for body in (
+        {"is_active": False},
+        {"role": "dataset_admin"},
+        {"is_active": True},
+        {"role": "annotator"},
+    ):
+        assert _patch(auth_client, token, ana["user"]["id"], **body).status_code == 200
+        assert stored() == before, body
+
+    # Signed in again, the person finds their own decision on the same candidate.
+    again = _login(auth_client, "ana@example.com").json()["access_token"]
+    mine = next(c for c in candidates(again) if c["id"] == first["id"])
+    assert mine["annotation"]["verdict"] == "true_positive"
+    assert mine["annotation"]["note"] == "kept"
+
+
+def test_failed_deactivation_rolls_back_every_revocation(auth_client) -> None:
+    """A failure before the commit leaves the account, its sessions and its reset links intact."""
+    admin = bootstrap_admin(auth_client)
+    token = admin["access_token"]
+    ana = _invite(auth_client, token, "ana@example.com")
+    link = auth_client.post(
+        f"/api/v1/auth/users/{ana['user']['id']}/password-reset-link", headers=auth_header(token)
+    )
+    assert link.status_code == 201, link.text
+
+    def fail_deactivation(session) -> None:
+        # Fires after the sessions and reset links were revoked in the same transaction.
+        if any(isinstance(row, User) and row.is_active is False for row in session.dirty):
+            raise RuntimeError("simulated failure before the deactivation commit")
+
+    event.listen(Session, "before_commit", fail_deactivation)
+    try:
+        with pytest.raises(RuntimeError, match="simulated failure"):
+            _patch(auth_client, token, ana["user"]["id"], is_active=False)
+    finally:
+        event.remove(Session, "before_commit", fail_deactivation)
+
+    with db.SessionLocal() as session:
+        user = session.get(User, ana["user"]["id"])
+        assert user.is_active is True
+        assert session.scalar(
+            select(UserSession.id).where(
+                UserSession.user_id == user.id, UserSession.revoked_at.is_not(None)
+            )
+        ) is None
+        assert session.scalar(
+            select(PasswordResetToken.id).where(
+                PasswordResetToken.user_id == user.id, PasswordResetToken.used_at.is_not(None)
+            )
+        ) is None
+    assert auth_client.get("/api/v1/auth/me", headers=auth_header(ana["access_token"])).status_code == 200
+    assert _login(auth_client, "ana@example.com").status_code == 200
+    # The same change succeeds once nothing fails.
+    assert _patch(auth_client, token, ana["user"]["id"], is_active=False).status_code == 200
+    assert auth_client.get("/api/v1/auth/me", headers=auth_header(ana["access_token"])).status_code == 401
+
+
+def test_disabled_account_login_precedence(auth_client) -> None:
+    """Wrong password stays neutral (and counts toward the lockout); the lockout wins over the disabled state."""
+    admin = bootstrap_admin(auth_client)
+    token = admin["access_token"]
+    ana = _invite(auth_client, token, "ana@example.com")
+    assert _patch(auth_client, token, ana["user"]["id"], is_active=False).status_code == 200
+
+    assert _login(auth_client, "ana@example.com").json()["code"] == "ACCOUNT_DISABLED"
+    for _ in range(3):  # auth_max_failed_logins in the test settings
+        wrong = _login(auth_client, "ana@example.com", "wrong-password")
+        assert (wrong.status_code, wrong.json()["code"]) == (401, "INVALID_CREDENTIALS")
+    locked = _login(auth_client, "ana@example.com")
+    assert (locked.status_code, locked.json()["code"]) == (429, "ACCOUNT_LOCKED")
+
+    # Reactivation clears the lockout, so the person can sign in at once.
+    assert _patch(auth_client, token, ana["user"]["id"], is_active=True).status_code == 200
+    assert _login(auth_client, "ana@example.com").status_code == 200
