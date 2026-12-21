@@ -42,6 +42,8 @@ export function UsersPage() {
   const [changed, setChanged] = useState("");
   const viewer = { role: session.role, userId: session.user?.id ?? null };
 
+  const actionPending = resetBusyId !== null || changeBusy || inviting || !!change || !!resetLink;
+
   function openChange(next: AccountChange) {
     setChangeError(null);
     setChanged("");
@@ -59,11 +61,14 @@ export function UsersPage() {
     setChangeBusy(true);
     setChangeError(null);
     try {
+      const updated = await api.updateUser(
+        user.id,
+        change.kind === "role" ? { role: change.role } : { is_active: !user.is_active },
+      );
+      users.updateData((current) => current?.map((row) => row.id === updated.id ? updated : row) ?? null);
       if (change.kind === "role") {
-        const updated = await api.updateUser(user.id, { role: change.role });
         setChanged(`${name} is now ${updated.role === "dataset_admin" ? "a" : "an"} ${ROLE_LABEL[updated.role]}.`);
       } else {
-        const updated = await api.updateUser(user.id, { is_active: !user.is_active });
         setChanged(
           updated.is_active
             ? `${name} can sign in again.`
@@ -118,7 +123,7 @@ export function UsersPage() {
             : "Invite Annotators to work on your datasets."
         }
         actions={
-          <button type="button" className="btn btn-primary" onClick={() => setInviting(true)}>
+          <button type="button" className="btn btn-primary" disabled={actionPending} onClick={() => setInviting(true)}>
             <Icon name="plus" />
             Invite user
           </button>
@@ -168,7 +173,7 @@ export function UsersPage() {
                               <button
                                 type="button"
                                 className="btn btn-secondary btn-sm"
-                                disabled={blocked !== null}
+                                disabled={blocked !== null || actionPending || users.loading}
                                 title={blocked ?? "Change the global role of this account"}
                                 aria-label={`Change role of ${name}`}
                                 onClick={() => openChange({ user, kind: "role", role: user.role })}
@@ -178,7 +183,7 @@ export function UsersPage() {
                               <button
                                 type="button"
                                 className={user.is_active ? "btn btn-danger btn-sm" : "btn btn-secondary btn-sm"}
-                                disabled={blocked !== null}
+                                disabled={blocked !== null || actionPending || users.loading}
                                 title={
                                   blocked ??
                                   (user.is_active ? "Block sign-in and end every session" : "Allow sign-in again")
@@ -191,7 +196,7 @@ export function UsersPage() {
                               <button
                                 type="button"
                                 className="btn btn-secondary btn-sm"
-                                disabled={!user.is_active || resetBusyId !== null}
+                                disabled={!user.is_active || actionPending || users.loading}
                                 title={
                                   user.is_active
                                     ? "Generate a single-use password reset link"
@@ -259,6 +264,7 @@ export function UsersPage() {
           }
         >
           <div className="stack">
+            <p className="muted">{change.user.email}</p>
             {change.kind === "role" ? (
               <>
                 <div className="chips-row" role="radiogroup" aria-label="Role">

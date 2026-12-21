@@ -11,6 +11,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from ..config import Settings
+from ..db import reserve_sqlite_writer
 from ..deps import (
     MEDIA_COOKIE,
     Principal,
@@ -110,6 +111,12 @@ def create_user(
     return user
 
 
+def _lock_account(session: Session, user_id: int) -> User | None:
+    """Read current account state after waiting for any concurrent account change."""
+    reserve_sqlite_writer(session)
+    return session.get(User, user_id, populate_existing=True, with_for_update=True)
+
+
 def _issue_session(session: Session, user: User, hours: int) -> tuple[str, datetime]:
     token = new_session_token()
     expires_at = utcnow() + timedelta(hours=hours)
@@ -199,7 +206,15 @@ def login(
             "too many failed sign-in attempts; try again later",
         )
 
-    if not verify_password(payload.password, user.password_hash):
+    # Keep the expensive password check outside the SQLite write lock.
+    checked_hash = user.password_hash
+    valid = verify_password(payload.password, checked_hash)
+    user = _lock_account(session, user.id)
+    if user is None or user.password_hash != checked_hash:
+        raise ApiError(401, "INVALID_CREDENTIALS", "invalid email or password")
+    if user.locked_until is not None and user.locked_until > utcnow():
+        raise ApiError(429, "ACCOUNT_LOCKED", "too many failed sign-in attempts; try again later")
+    if not valid:
         user.failed_login_count += 1
         if user.failed_login_count >= settings.auth_max_failed_logins:
             user.locked_until = now + timedelta(minutes=settings.auth_lockout_minutes)
@@ -212,7 +227,6 @@ def login(
 
     user.failed_login_count = 0
     user.locked_until = None
-    session.commit()
     token, expires_at = _issue_session(session, user, settings.auth_session_hours)
     session.refresh(user)
     return _login_response(user, token, expires_at)
@@ -251,7 +265,7 @@ def refresh_session(
     settings = request.app.state.settings
     ensure_session_not_inactive(session, record, settings, now=now)
 
-    user = session.get(User, record.user_id, with_for_update=True)
+    user = _lock_account(session, record.user_id)
     if user is None or not user.is_active:
         raise ApiError(401, "INVALID_SESSION", "the session token is invalid or revoked")
 
@@ -441,7 +455,18 @@ def update_user(
     memberships and review decisions are kept, so a reactivated account finds its
     datasets again.
     """
-    user = session.get(User, user_id)
+    # All account changes lock active administrators in the same order before
+    # counting them. SQLite serializes writers instead of taking row locks.
+    reserve_sqlite_writer(session)
+    active_admins = set(session.scalars(
+        select(User.id)
+        .where(User.role == UserRole.administrator, User.is_active.is_(True))
+        .order_by(User.id)
+        .with_for_update()
+    ))
+    if principal.user is not None and principal.user.id not in active_admins:
+        raise ApiError(403, "FORBIDDEN", "only active administrators can manage accounts")
+    user = _lock_account(session, user_id)
     if user is None:
         raise ApiError(404, "USER_NOT_FOUND", "the user does not exist")
     if principal.user is not None and principal.user.id == user.id:
@@ -453,22 +478,15 @@ def update_user(
 
     role = payload.role if payload.role is not None else user.role
     is_active = payload.is_active if payload.is_active is not None else user.is_active
-    if user.role == UserRole.administrator and user.is_active and (
-        role != UserRole.administrator or not is_active
+    if (
+        user.role == UserRole.administrator
+        and user.is_active
+        and (role != UserRole.administrator or not is_active)
+        and not active_admins.difference({user.id})
     ):
-        others = session.scalar(
-            select(func.count())
-            .select_from(User)
-            .where(
-                User.id != user.id,
-                User.role == UserRole.administrator,
-                User.is_active.is_(True),
-            )
+        raise ApiError(
+            409, "LAST_ADMINISTRATOR", "at least one active administrator must remain"
         )
-        if not others:
-            raise ApiError(
-                409, "LAST_ADMINISTRATOR", "at least one active administrator must remain"
-            )
 
     now = utcnow()
     if user.is_active and not is_active:
@@ -508,6 +526,9 @@ def _mint_password_reset_link(
     session: Session, request: Request, user: User
 ) -> PasswordResetLinkOut:
     """Create a fresh single-use reset token and invalidate older open links."""
+    user = _lock_account(session, user.id)
+    if user is None:
+        raise ApiError(404, "USER_NOT_FOUND", "the user does not exist")
     if not user.is_active:
         raise ApiError(409, "ACCOUNT_DISABLED", "this account is disabled")
     settings = request.app.state.settings
@@ -605,6 +626,8 @@ def request_password_reset(
         )
     email = normalise_email(payload.email)
     user = session.scalar(select(User).where(User.email == email))
+    if user is not None:
+        user = _lock_account(session, user.id)
     if user is not None and user.is_active:
         token = secrets.token_urlsafe(32)
         session.add(

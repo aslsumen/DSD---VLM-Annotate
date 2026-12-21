@@ -255,7 +255,25 @@ exports.runDatasetUi = async function runDatasetUi({
     assert.ok(await p.getByRole('button', {name: 'Change role of Synthetic Administrator'}).isDisabled());
     assert.ok(await p.getByRole('button', {name: 'Deactivate Synthetic Administrator'}).isDisabled());
 
+    const staffRow = p.locator('tr').filter({hasText: staff});
+    let releaseReset;
+    const pendingReset = new Promise(resolve => { releaseReset = resolve; });
+    await p.route('**/auth/password-reset/links', async route => {
+      await pendingReset;
+      await route.continue();
+    }, {times: 1});
+    await staffRow.getByRole('button', {name: 'Reset password'}).click();
+    try {
+      await staffRow.getByText('Generating…').waitFor();
+      assert.ok(await staffRow.getByRole('button', {name: /^Change role/}).isDisabled());
+      assert.ok(await staffRow.getByRole('button', {name: /^Deactivate/}).isDisabled());
+      assert.ok(await p.getByRole('button', {name: 'Invite user'}).isDisabled());
+    } finally {
+      releaseReset();
+    }
+    await dialog(p).getByRole('button', {name: 'Done'}).click();
     await p.getByRole('button', {name: 'Change role of ' + staffName}).click();
+    await dialog(p).getByText(staff, {exact: true}).waitFor();
     assert.ok(await dialog(p).getByRole('button', {name: 'Save role'}).isDisabled());
     await dialog(p).getByRole('radio', {name: 'Dataset Administrator', exact: true}).click();
     await dialog(p).getByText('keep the datasets they are a member of', {exact: false}).waitFor();
@@ -267,7 +285,14 @@ exports.runDatasetUi = async function runDatasetUi({
 
     await p.getByRole('button', {name: 'Deactivate ' + staffName}).click();
     await dialog(p).getByText('signed out everywhere', {exact: false}).waitFor();
+    await dialog(p).getByText(staff, {exact: true}).waitFor();
+    await p.route('**/auth/users', route => route.fulfill({
+      status: 503, json: {code: 'SERVICE_UNAVAILABLE', message: 'List temporarily unavailable'},
+    }), {times: 1});
     await dialog(p).getByRole('button', {name: 'Deactivate account'}).click();
+    await p.getByText('List temporarily unavailable').waitFor();
+    await staffRow.getByText('Deactivated', {exact: true}).waitFor();
+    assert.ok(await staffRow.getByRole('button', {name: 'Reset password'}).isDisabled());
     await p.getByRole('status').getByText(staffName + ' is deactivated and was signed out everywhere.').waitFor();
     await p.getByRole('button', {name: 'Reactivate ' + staffName}).waitFor();
     assert.equal((await account()).is_active, false);
@@ -276,6 +301,7 @@ exports.runDatasetUi = async function runDatasetUi({
     assert.equal(refused.code, 'ACCOUNT_DISABLED');
 
     await p.getByRole('button', {name: 'Reactivate ' + staffName}).click();
+    await dialog(p).getByText(staff, {exact: true}).waitFor();
     await dialog(p).getByRole('button', {name: 'Reactivate account'}).click();
     await p.getByRole('status').getByText(staffName + ' can sign in again.').waitFor();
     assert.equal((await account()).is_active, true);

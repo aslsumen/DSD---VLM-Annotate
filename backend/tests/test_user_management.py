@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event
+
+import pytest
+from app.api import auth
 from tests.conftest import (
     accept_invitation,
     auth_header,
@@ -183,3 +188,73 @@ def test_update_validates_its_input(auth_client) -> None:
     missing = _patch(auth_client, admin["access_token"], 9999, is_active=False)
     assert missing.status_code == 404
     assert missing.json()["code"] == "USER_NOT_FOUND"
+
+
+def test_concurrent_admin_changes_keep_one_active_administrator(auth_client, monkeypatch):
+    first = bootstrap_admin(auth_client)
+    second = _invite(auth_client, first["access_token"], "second@example.com", "administrator")
+    monkeypatch.setattr(auth_client.app.state.settings, "api_token", "static-token")
+    start = Barrier(2, timeout=10)
+
+    def change(account, body):
+        start.wait()
+        return _patch(auth_client, "static-token", account["user"]["id"], **body)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        demote = pool.submit(change, first, {"role": "annotator"})
+        disable = pool.submit(change, second, {"is_active": False})
+        responses = [demote.result(), disable.result()]
+    assert sorted(response.status_code for response in responses) == [200, 409]
+    refused = next(response for response in responses if response.status_code == 409)
+    assert refused.json()["code"] == "LAST_ADMINISTRATOR"
+    users = auth_client.get("/api/v1/auth/users", headers=auth_header("static-token")).json()
+    assert sum(u["role"] == "administrator" and u["is_active"] for u in users) == 1
+
+
+@pytest.mark.parametrize("operation", ["login", "reset"])
+def test_account_state_rechecked_after_concurrent_deactivation(auth_client, monkeypatch, operation):
+    admin = bootstrap_admin(auth_client)["access_token"]
+    user = _invite(auth_client, admin, "staff@example.com")["user"]
+    waiting, resume = Event(), Event()
+    lock_account = auth._lock_account
+
+    def pause_first_read(session, user_id):
+        if user_id == user["id"] and not waiting.is_set():
+            waiting.set()
+            assert resume.wait(10)
+        return lock_account(session, user_id)
+
+    monkeypatch.setattr(auth, "_lock_account", pause_first_read)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        if operation == "login":
+            pending = pool.submit(_login, auth_client, user["email"])
+        else:
+            pending = pool.submit(
+                auth_client.post,
+                "/api/v1/auth/password-reset/links",
+                json={"user_id": user["id"]},
+                headers=auth_header(admin),
+            )
+        try:
+            assert waiting.wait(10)
+            assert _patch(auth_client, admin, user["id"], is_active=False).status_code == 200
+        finally:
+            resume.set()
+        result = pending.result()
+    assert result.status_code == (403 if operation == "login" else 409)
+    assert result.json()["code"] == "ACCOUNT_DISABLED"
+
+
+def test_disabled_account_cannot_receive_new_memberships(auth_client):
+    admin = bootstrap_admin(auth_client)["access_token"]
+    user = _invite(auth_client, admin, "staff@example.com")["user"]
+    dataset = create_dataset(auth_client, admin, "Kitchen")
+    url = f"/api/v1/datasets/{dataset['id']}/members"
+    assert _patch(auth_client, admin, user["id"], is_active=False).status_code == 200
+    for target in ({"email": user["email"]}, {"user_id": user["id"]}):
+        result = auth_client.post(url, json=target, headers=auth_header(admin))
+        assert result.status_code == 409
+        assert result.json()["code"] == "ACCOUNT_DISABLED"
+    assert _patch(auth_client, admin, user["id"], is_active=True).status_code == 200
+    added = auth_client.post(url, json={"email": user["email"]}, headers=auth_header(admin))
+    assert added.status_code == 201

@@ -155,7 +155,8 @@ they also resolve a session principal and enforce the dataset boundary (see "Dat
 routes" below); media playback uses the session cookie described under "Media" above; the legacy `VLM_API_TOKEN` mode still cannot play media (R-18). Session refresh (rotation, 24 h Beta grace) and password reset
 (single-use tokens; dev-only: logged when VLM_AUTH_DEV_LOG_RESET_TOKENS is enabled until a delivery channel exists, tracked in #99) are implemented under `/api/v1` since 2026-12-11. Paging is `limit`/`offset` on the search list and
 both candidate listings; no other collection is paged. Dataset
-assignment uses `dataset_memberships`. Dataset videos are uploaded through `POST /api/v1/datasets/{id}/videos`;
+assignment uses `dataset_memberships`. Adding a deactivated account by email or user ID returns
+`409 ACCOUNT_DISABLED`. Existing memberships survive deactivation. Dataset videos are uploaded through `POST /api/v1/datasets/{id}/videos`;
 the legacy `/projects/{id}/videos` route remains for existing projects. **Decided (2026-11-20):** the new dataset,
 auth and search routes are added **additively under `/api/v1`** rather than behind `/api/v2`, because they are new
 paths that change no frozen endpoint — §8's "decide in Sprint 3" is resolved in favour of extending `/api/v1`.
