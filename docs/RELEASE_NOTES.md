@@ -14,9 +14,11 @@ MVP**: no managed cloud deployment, mail transport or full Verifier workflow is 
   on the person's next request. Dataset memberships and review decisions are kept. An Administrator cannot change
   their own account (`409 CANNOT_CHANGE_OWN_ACCOUNT`) and the last active Administrator cannot be demoted or
   deactivated (`409 LAST_ADMINISTRATOR`). No database migration is needed (`users.is_active` already existed).
-- Dataset Administrators can now **see the Users list**, read-only and limited to Dataset Administrators and
-  Annotators (`GET /api/v1/auth/users`); Administrator accounts are not listed to them. Annotators still get `403` and
-  have no Users page.
+- Dataset Administrators can now **see the Users list**, limited to Dataset Administrators and Annotators
+  (`GET /api/v1/auth/users`); Administrator accounts are not listed to them. They can **deactivate and reactivate
+  Annotators**, with the same effect as an Administrator, but never change a role, touch another Dataset
+  Administrator or an Administrator, or create reset links (`403 FORBIDDEN`). Annotators still get `403` and have no
+  Users page.
 
 ### Security and configuration (breaking for explicitly open development scripts)
 

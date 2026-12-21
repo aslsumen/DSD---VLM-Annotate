@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { api, ApiError, setWorkspaceSession } from "./api";
-import { accountChangeBlocked, canListUsers, roleChangeSummary, userUpdateErrorMessage } from "./users";
+import { accountChangeBlocked, activationBlocked, canListUsers, roleChangeSummary, userUpdateErrorMessage } from "./users";
 
 describe("canListUsers", () => {
   it("lets Administrators and Dataset Administrators open the account list", () => {
@@ -30,6 +30,30 @@ describe("accountChangeBlocked", () => {
 
   it.each(["dataset_admin", "annotator", null] as const)("refuses %s", (role) => {
     expect(accountChangeBlocked(as(role), { id: 2 })).toMatch(/Only Administrators/);
+  });
+});
+
+describe("activationBlocked", () => {
+  const as = (role: "administrator" | "dataset_admin" | "annotator" | null, userId: number | null = 1) => ({
+    role,
+    userId,
+  });
+
+  it("lets a Dataset Administrator deactivate an Annotator", () => {
+    expect(activationBlocked(as("dataset_admin"), { id: 2, role: "annotator" })).toBeNull();
+  });
+
+  it.each(["dataset_admin", "administrator"] as const)("keeps a Dataset Administrator off %s accounts", (role) => {
+    expect(activationBlocked(as("dataset_admin"), { id: 2, role })).toMatch(/Only Administrators/);
+  });
+
+  it("follows the Administrator rule for Administrators", () => {
+    expect(activationBlocked(as("administrator"), { id: 2, role: "dataset_admin" })).toBeNull();
+    expect(activationBlocked(as("administrator", 2), { id: 2, role: "administrator" })).toMatch(/Another Administrator/);
+  });
+
+  it.each(["annotator", null] as const)("refuses %s", (role) => {
+    expect(activationBlocked(as(role), { id: 2, role: "annotator" })).toMatch(/Only Administrators/);
   });
 });
 

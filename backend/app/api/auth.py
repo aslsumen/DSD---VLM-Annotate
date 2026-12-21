@@ -452,10 +452,15 @@ def list_users(
 def update_user(
     user_id: int,
     payload: UserUpdate,
-    principal: Principal = Depends(require_roles(UserRole.administrator)),
+    principal: Principal = Depends(
+        require_roles(UserRole.administrator, UserRole.dataset_admin)
+    ),
     session: Session = Depends(get_db),
 ) -> User:
-    """Change an account's global role or deactivate/reactivate it (USR-7, Administrators only).
+    """Change an account's global role or deactivate/reactivate it (USR-7).
+
+    Administrators change any other account. Dataset Administrators only
+    deactivate or reactivate Annotator accounts; they never change a role.
 
     The role is read from the user row on every request, so a change applies to
     the person's next request. Deactivation revokes every open session and reset
@@ -472,11 +477,25 @@ def update_user(
         .order_by(User.id)
         .with_for_update()
     ))
+    dataset_admin = False
     if principal.user is not None and principal.user.id not in active_admins:
-        raise ApiError(403, "FORBIDDEN", "only active administrators can manage accounts")
+        # Re-read the caller under the lock: a concurrent demotion or deactivation wins.
+        caller = _lock_account(session, principal.user.id)
+        if caller is None or not caller.is_active or caller.role != UserRole.dataset_admin:
+            raise ApiError(403, "FORBIDDEN", "only active administrators can manage accounts")
+        dataset_admin = True
+        if payload.role is not None:
+            raise ApiError(
+                403, "FORBIDDEN", "only Administrators change roles; Dataset Administrators "
+                "can only deactivate or reactivate Annotators"
+            )
     user = _lock_account(session, user_id)
     if user is None:
         raise ApiError(404, "USER_NOT_FOUND", "the user does not exist")
+    if dataset_admin and user.role != UserRole.annotator:
+        raise ApiError(
+            403, "FORBIDDEN", "Dataset Administrators can only deactivate or reactivate Annotators"
+        )
     if principal.user is not None and principal.user.id == user.id:
         # An administrator who demotes or deactivates themselves could leave nobody
         # able to manage accounts; another administrator has to do it.
