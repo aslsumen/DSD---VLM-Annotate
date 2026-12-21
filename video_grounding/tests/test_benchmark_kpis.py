@@ -232,5 +232,174 @@ def test_aggregate_is_micro_weighted_across_units():
     assert agg["precision_at_iou03"] == pytest.approx(2 / 4)
     assert agg["temporal_miou"] == pytest.approx((0.9 + 0.1 * 3) / 4)
     assert agg["temporal_iou_matched_mean"] == pytest.approx((0.9 + 0.3) / 2)
-    assert agg["review_load"] == pytest.approx(40.0 / (400.0 * 3), abs=1e-6)
-    assert runtime["total_processing_seconds"] == 0.0
+    assert agg["review_load"] == pytest.approx(40.0 / (100 + 300 * 2), abs=1e-6)
+    assert agg["candidate_minutes_per_prompt_hour"] == pytest.approx(40 * 60 / 700, abs=1e-4)
+    assert runtime["total_processing_seconds"] is None
+
+
+@pytest.mark.parametrize("query", ["other", "unknown", None, ""])
+def test_query_identity_before_greedy_matching(query):
+    prompts = [{"query_id": "q"}, {"query_id": "other"}]
+    gt = [_ev("q", 0, 5)]
+    events = [_ev(query, 0, 5)]
+    row = bk.score_unit({"events": events}, gt, prompts, 10)
+    assert row["event_recall_iou03"] == row["temporal_miou"] == row["coverage"] == 0
+    assert row["false_positives_iou03"] == 1
+    assert row["complete_clip_rate"] is None
+    assert row["present_prompt_candidates"] == 0
+    assert row["absent_prompt_candidates"] == int(query == "other")
+    events.append(_ev("q", 0, 4))
+    row = bk.score_unit({"events": events}, gt, prompts, 10)
+    assert row["temporal_miou"] == 0.8
+    assert row["precision_at_iou03"] == 0.5
+
+
+def test_missing_runtime_and_zero_counters(tmp_path):
+    missing = bk._runtime_from_dirs(tmp_path, {})
+    for key in ("oom_downgrades", "failed_window_attempts", "permanent_failed_windows"):
+        assert missing[key] is None
+    measured = {"total_processing_seconds": 5, "oom_downgrades": 0}
+    row = {"video_duration_seconds": 10, "n_prompts": 1, "candidate_seconds": 5}
+    agg, runtime = bk.aggregate_metrics([{**row, "runtime": r} for r in (measured, missing)])
+    assert agg["review_load"] == 0.5
+    assert agg["candidate_minutes_per_prompt_hour"] == 30
+    for key in ("speed_ratio", "real_time_factor", "total_processing_seconds", "oom_downgrades"):
+        assert runtime[key] is None
+    _, complete = bk.aggregate_metrics([{**row, "runtime": measured}] * 2)
+    assert complete["speed_ratio"] == 2
+    assert complete["real_time_factor"] == 0.5
+    assert complete["oom_downgrades"] == 0
+
+
+def test_partial_stage_times_are_not_a_total(tmp_path):
+    (tmp_path / "manifest.json").write_text('{"timings":{"scan_s":2}}')
+    assert bk._runtime_from_dirs(tmp_path, {})["total_processing_seconds"] is None
+
+
+def test_legacy_single_prompt_without_ids():
+    event = {"start": 0, "end": 1}
+    prompts = [{"query_id": "one"}]
+    for pred in (event, {**event, "prompt_id": "one"}):
+        row = bk.score_unit({"events": [pred]}, [event], prompts, 2)
+        assert row["coverage"] == row["event_recall_iou03"] == row["complete_clip_rate"] == 1
+    assert "query_id" not in event
+    for extra in ({"query_id": "other"}, {"action": "different"}, {"query_id": None}):
+        row = bk.score_unit({"events": [{**event, **extra}]}, [event], prompts, 2)
+        assert row["matches_overlap0"] == 0
+    ambiguous = bk.score_unit({"events": [event]}, [event], prompts + [{"query_id": "two"}], 2)
+    assert ambiguous["matches_overlap0"] == 0
+
+
+@pytest.mark.parametrize("missing", ["n_prompts", "video_duration_seconds"])
+def test_partial_exposure(missing):
+    row = {"candidate_seconds": 5, "video_duration_seconds": 10, "n_prompts": 1,
+           "runtime": {"total_processing_seconds": 2}}
+    agg, runtime = bk.aggregate_metrics([row, {**row, missing: 0}])
+    assert agg["review_load"] is None and agg["candidate_minutes_per_prompt_hour"] is None
+    if missing == "video_duration_seconds":
+        assert runtime["speed_ratio"] is None and runtime["real_time_factor"] is None
+    else:
+        assert runtime["speed_ratio"] == 5
+
+
+@pytest.mark.parametrize(("end", "hits03", "hits05"), [(2.999, 0, 0), (3, 1, 0), (4.999, 1, 0), (5, 1, 1)])
+def test_thresholds_numeric_ids_and_duplicate_predictions(end, hits03, hits05):
+    event = _ev(0, 0, end)
+    row = bk.score_unit({"events": [event, event]}, [_ev("0", 0, 10)], [{"query_id": 0}], 10)
+    assert (row["matches_iou03"], row["matches_iou05"]) == (hits03, hits05)
+    assert row["precision_at_iou03"] == hits03 / 2
+    assert row["temporal_miou"] == pytest.approx(end / 10)
+    assert row["false_positives_iou03"] == 2 - hits03
+    assert row["coverage"] == hits05
+
+
+def test_greedy_order_coverage_and_empty_inputs():
+    gt = [_ev("q", 0, 5), _ev("q", 5, 10)]
+    prompts = [{"query_id": "q"}]
+    both = _ev("q", 0, 10)
+    row = bk.score_unit({"events": [both]}, gt, prompts, 10)
+    assert row["coverage"] == 1 and row["event_recall_iou05"] == 0.5
+    assert bk._match_one_to_one([both], gt)[0][2] is gt[0]
+    for preds in ([both, gt[0]], [gt[0], both]):
+        row = bk.score_unit({"events": preds}, gt, prompts, 10)
+        assert row["temporal_miou"] == 0.75
+        assert row["review_load"] == 1.5  # overlapping review work is counted twice
+    empty = bk.score_unit({"events": []}, gt, prompts, 10)
+    assert empty["precision_at_iou03"] is None and empty["coverage"] == 0
+    absent = bk.score_unit({"events": [both]}, [], prompts, 10)
+    assert absent["absent_prompt_candidates"] == 1 and absent["event_recall_iou03"] is None
+    assert bk.aggregate_metrics([])[0]["review_load"] is None
+
+
+@pytest.mark.parametrize(("start", "end"), [(-2, -1), (2, 1), (2, 2), (0, float("nan")), (0, float("inf"))])
+def test_bad_event_cannot_earn_recall(start, end):
+    event = _ev("q", start, end)
+    with pytest.raises(ValueError, match="interval"):
+        bk.score_unit({"events": [event]}, [event], [{"query_id": "q"}], 10)
+
+
+def test_precision_and_mixed_prompt_exposure():
+    rows = [bk.score_unit({"events": [_ev(1, 0, 0.0004)]}, [], [{"query_id": 1}], 1),
+            bk.score_unit({"events": [_ev(1, -1, 8)]}, [], [{"query_id": 1}, {"query_id": 2}], 2)]
+    assert rows[1]["candidate_seconds"] == 2
+    assert bk.aggregate_metrics(rows)[0]["review_load"] == pytest.approx(2.0004 / 5)
+
+
+@pytest.mark.parametrize("bad", [-1, "bad", float("inf"), float("nan"), True, []])
+def test_bad_measurements_are_unavailable(tmp_path, bad):
+    (tmp_path / "manifest.json").write_text(json.dumps({"timings": {"total_s": bad}}))
+    (tmp_path / "metrics.json").write_text(json.dumps({"peak_vram_bytes": bad, "permanent_failed": bad,
+                                                       "failed_attempts": 2, "oom_downgrades": 0}))
+    runtime = bk._runtime_from_dirs(tmp_path, {})
+    assert runtime["permanent_failed_windows"] is runtime["total_processing_seconds"] is runtime["peak_vram_mb"] is None
+    assert runtime["failed_window_attempts"] == 2 and runtime["oom_downgrades"] == 0
+    agg, totals = bk.aggregate_metrics([{"candidate_seconds": bad, "video_duration_seconds": bad,
+                                        "n_prompts": bad, "runtime": {"total_processing_seconds": bad}}])
+    assert totals["real_time_factor"] is totals["speed_ratio"] is agg["review_load"] is None
+    json.dumps([runtime, agg, totals], allow_nan=False)
+
+
+def test_zero_processing_and_mixed_gpu_telemetry():
+    local = {"total_processing_seconds": 0, "oom_downgrades": 1, "peak_vram_mb": 1500}
+    api = {"total_processing_seconds": 0}
+    _, totals = bk.aggregate_metrics([{"video_duration_seconds": 2, "runtime": r} for r in (local, api)])
+    assert totals["speed_ratio"] is None and totals["real_time_factor"] == 0
+    assert totals["oom_downgrades"] is None and totals["peak_vram_mb"] == 1500
+
+
+def test_gemini_gpu_placeholders_are_inapplicable(tmp_path):
+    (tmp_path / "manifest.json").write_text('{"backend":"gemini","timings":{"total_s":2,"model_load_s":0}}')
+    (tmp_path / "metrics.json").write_text('{"oom_downgrades":0,"failed_attempts":0,"permanent_failed":0}')
+    runtime = bk._runtime_from_dirs(tmp_path, {})
+    assert runtime["total_processing_seconds"] == 2
+    for field in ("cold_load_seconds", "oom_downgrades", "failed_window_attempts", "permanent_failed_windows"):
+        assert runtime[field] is None
+
+
+def test_short_disjoint_events_and_invalid_ground_truth():
+    prompts = [{"query_id": "é 走"}]
+    gt = [_ev("é 走", 0, 1e-7)]
+    row = bk.score_unit({"events": [_ev("é 走", 1, 2)]}, gt, prompts, 2)
+    assert row["coverage"] == row["event_recall_iou03"] == 0
+    with pytest.raises(ValueError, match="outside"):
+        bk.score_unit(
+            {"events": [_ev("é 走", 2, 3)]}, [_ev("é 走", 2, 3)], prompts, 2
+        )
+
+
+@pytest.mark.parametrize("ids", [[" "], [1, "1"], [None], [True], [""]])
+def test_invalid_prompt_identity(ids):
+    prompts, _ = bk.prepare_prompts([{"query_id": i, "text": "test"} for i in ids], "raw", {})
+    with pytest.raises(ValueError, match="prompt IDs"):
+        bk.score_unit({"events": []}, [], prompts, 1)
+
+
+@pytest.mark.parametrize("duration", [1e-321, 1e308])
+def test_extreme_duration_normalized_metrics(duration):
+    events = [_ev("q", 0, duration)]
+    row = bk.score_unit({"events": events}, events, [{"query_id": "q"}], duration)
+    agg, runtime = bk.aggregate_metrics([row, row])
+    for result in (row, agg):
+        assert result["review_load"] == result["temporal_miou"] == 1
+        assert result["candidate_minutes_per_prompt_hour"] == 60
+    json.dumps([row, agg, runtime], allow_nan=False)

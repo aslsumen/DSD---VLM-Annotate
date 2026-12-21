@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -56,10 +57,10 @@ METRIC_DEFINITIONS = {
     "precision_at_overlap0": "matches with IoU > 0 / all predicted events",
     "false_positives_iou03": "predicted events not matched at IoU >= 0.3",
     "false_positives_overlap0": "predicted events not matched at IoU > 0",
-    "absent_prompt_candidates": "predicted events whose query_id has no GT event in that unit",
-    "review_load": "sum candidate seconds / (video seconds * number of prompts evaluated); candidate spans clipped to the video",
+    "absent_prompt_candidates": "predictions for evaluated prompts without GT; unknown IDs count only as false positives",
+    "review_load": "sum candidate seconds / sum of per-unit (video seconds * prompts evaluated); candidate spans clipped to the video",
     "candidate_minutes_per_video_hour": "sum candidate seconds / 60 / (video seconds / 3600)",
-    "candidate_minutes_per_prompt_hour": "candidate_minutes_per_video_hour / number of prompts evaluated",
+    "candidate_minutes_per_prompt_hour": "candidate minutes / sum of per-unit prompt hours",
     "cold_load_seconds": "mean manifest timing model_load_s across evaluated units (measured cold/stale process wall time; missing if not recorded)",
     "time_to_first_clip_seconds": "mean manifest timing first_clip_s (job start until first clip export; missing when clips are disabled or absent)",
     "total_processing_seconds": "sum manifest timing total_s (model load + scan + refine + verify + export) across units",
@@ -82,13 +83,23 @@ def _load_json(path: Path, default: Any = None) -> Any:
         return default
 
 
+def _measurement(value: Any, *, count: bool = False) -> float | int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if value < 0 or value > sys.float_info.max or not math.isfinite(value):
+        return None
+    if count:
+        return int(value) if int(value) == value else None
+    return value
+
+
 def _overlap(a: tuple[float, float], b: tuple[float, float]) -> float:
     return max(0.0, min(a[1], b[1]) - max(a[0], b[0]))
 
 
 def _iou(a: tuple[float, float], b: tuple[float, float]) -> float:
     inter = _overlap(a, b)
-    union = (a[1] - a[0]) + (b[1] - b[0]) - inter
+    union = max(a[1], b[1]) - min(a[0], b[0])  # union span for overlapping intervals
     return inter / union if union > 0 else 0.0
 
 
@@ -127,6 +138,7 @@ def _match_one_to_one(
             (_iou(_event_bounds(p), _gt_bounds(g)), i, j)
             for i, p in enumerate(preds)
             for j, g in enumerate(gts)
+            if _event_query(p) == _event_query(g)
         ),
         key=lambda c: (-c[0], c[1], c[2]),
     )
@@ -142,12 +154,21 @@ def _match_one_to_one(
     return out
 
 
+def _query_id(value: Any) -> str:
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return ""
+    if isinstance(value, float) and not math.isfinite(value):
+        return ""
+    return str(value) if str(value).strip() else ""
+
+
 def _prompt_ids(prompts: list[dict[str, Any]]) -> list[str]:
-    return [str(p["query_id"]) for p in prompts]
+    return [_query_id(p["query_id"]) for p in prompts]
 
 
 def _event_query(event: dict[str, Any]) -> str:
-    return str(event.get("query_id", event.get("prompt_id", "")))
+    value = event.get("query_id", event.get("prompt_id"))
+    return _query_id(value)
 
 
 def score_unit(
@@ -160,37 +181,59 @@ def score_unit(
     unit_id: str = "",
 ) -> dict[str, Any]:
     """Compute every accuracy/load KPI for one unit from raw prediction and GT events."""
-    preds = [e for e in prediction.get("events", []) if isinstance(e, dict)]
-    gts = [g for g in gt_events if isinstance(g, dict)]
-    duration = max(0.0, float(duration_seconds or prediction.get("video_duration_sec") or 0.0))
+    preds = prediction.get("events", [])
+    if not isinstance(preds, list) or not all(isinstance(e, dict) for e in preds):
+        raise ValueError("invalid prediction events")
+    if not all(isinstance(g, dict) for g in gt_events):
+        raise ValueError("invalid ground truth events")
+    gts = gt_events
+    duration = _measurement(duration_seconds or prediction.get("video_duration_sec")) or 0
+    for event in [*preds, *gts]:
+        start, end = _event_bounds(event)
+        if not math.isfinite(start) or not math.isfinite(end) or end <= max(start, 0):
+            raise ValueError("invalid event interval")
+    if duration and any(_gt_bounds(g)[0] >= duration for g in gts):
+        raise ValueError("ground truth starts outside the video")
     prompt_ids = _prompt_ids(prompts)
     prompt_set = set(prompt_ids)
-    present_ids = {_event_query(g) for g in gts}
+    if len(prompt_set) != len(prompt_ids) or "" in prompt_set:
+        raise ValueError("expected unique nonempty prompt IDs")
+    # Older single-prompt files can omit identity altogether. Never override an
+    # explicit (even invalid) identity or infer one for multi-prompt inputs.
+    if len(prompt_ids) == 1 and prompt_ids[0]:
+        def identify(event: dict[str, Any]) -> dict[str, Any]:
+            if "query_id" in event or "prompt_id" in event or "action" in event:
+                return event
+            return {**event, "query_id": prompt_ids[0]}
+
+        preds = [identify(event) for event in preds]
+        gts = [identify(event) for event in gts]
+    present_ids = prompt_set.intersection(_event_query(g) for g in gts) - {""}
     absent_ids = prompt_set - present_ids
     n_gt, n_pred = len(gts), len(preds)
 
-    matches = _match_one_to_one(preds, gts)
+    matches = _match_one_to_one(preds, [g for g in gts if _event_query(g) in present_ids])
     hits03 = [m for m in matches if m[0] >= 0.3 - 1e-12]
     hits05 = [m for m in matches if m[0] >= 0.5 - 1e-12]
     n_absent_pred = sum(1 for e in preds if _event_query(e) in absent_ids)
-    n_present_pred = n_pred - n_absent_pred
+    n_present_pred = sum(1 for e in preds if _event_query(e) in present_ids)
 
     covered = 0
     for g in gts:
         gs, ge = _gt_bounds(g)
         gd = ge - gs
         q = _event_query(g)
-        if gd <= 0:
+        if gd <= 0 or q not in present_ids:
             continue
         if any(
             _event_query(p) == q
-            and _overlap(_event_bounds(p), (gs, ge)) >= 0.5 * gd - 1e-6
+            and _overlap(_event_bounds(p), (gs, ge)) / gd >= 0.5 - 1e-12
             for p in preds
         ):
             covered += 1
 
     complete = complete85 = complete_strict = 0
-    boundary_err = 0.0
+    boundary_errors = []
     iou03_sum = 0.0
     for iou, p, g in hits03:
         ps, pe = _event_bounds(p)
@@ -202,27 +245,26 @@ def score_unit(
         gd = max(0.0, ge - gs)
         if gd > 0 and _overlap((cs, ce), (gs, ge)) / gd >= 0.85 - 1e-9:
             complete85 += 1
-        if cs <= gs + 1e-6 and ce >= ge - 1e-6:
+        if cs <= gs and ce >= ge:
             complete_strict += 1
-        boundary_err += abs(ps - gs) + abs(pe - ge)
+        boundary_errors.extend((abs(ps - gs), abs(pe - ge)))
         iou03_sum += iou
 
-    cand_sec = sum(
+    spans = [
         max(0.0, min(duration, _event_bounds(e)[1]) - max(0.0, _event_bounds(e)[0]))
         if duration > 0
         else max(0.0, _event_bounds(e)[1] - _event_bounds(e)[0])
         for e in preds
-    )
-    prompt_count = max(1, len(prompt_ids))
-    video_hours = duration / 3600.0 if duration > 0 else 0.0
-    cand_minutes = cand_sec / 60.0
-    temporal_iou_sum = sum(iou for iou, _, _ in matches)
-    matched_iou = sum(iou for iou, _, _ in matches)
+    ]
+    cand_sec = _finite_sum(spans)
+    prompt_count = len(prompt_ids)
+    load = math.fsum(span / duration for span in spans) if duration else None
+    temporal_iou_sum = math.fsum(iou for iou, _, _ in matches)
     matched_count = len(matches)
 
     result: dict[str, Any] = {
         "unit_id": unit_id,
-        "video_duration_seconds": round(duration, 3),
+        "video_duration_seconds": duration,
         "n_prompts": len(prompt_ids),
         "n_present_prompts": len(present_ids),
         "n_absent_prompts": len(absent_ids),
@@ -242,7 +284,7 @@ def score_unit(
         "event_recall_overlap0": matched_count / n_gt if n_gt else None,
         "coverage": covered / n_gt if n_gt else None,
         "temporal_miou": temporal_iou_sum / n_gt if n_gt else None,
-        "temporal_iou_matched_mean": matched_iou / matched_count if matched_count else None,
+        "temporal_iou_matched_mean": temporal_iou_sum / matched_count if matched_count else None,
         "temporal_iou_at_iou03_mean": iou03_sum / len(hits03) if hits03 else None,
         "complete_clip_rate": complete / len(hits03) if hits03 else None,
         "complete_clip_rate_85pct": complete85 / len(hits03) if hits03 else None,
@@ -251,15 +293,11 @@ def score_unit(
         "precision_at_overlap0": matched_count / n_pred if n_pred else None,
         "false_positives_iou03": n_pred - len(hits03),
         "false_positives_overlap0": n_pred - matched_count,
-        "boundary_adjust_mean": boundary_err / (2 * len(hits03)) if hits03 else None,
-        "candidate_seconds": round(cand_sec, 3),
-        "candidate_minutes_per_video_hour": (cand_minutes / video_hours) if video_hours > 0 else None,
-        "candidate_minutes_per_prompt_hour": (
-            cand_minutes / video_hours / prompt_count if video_hours > 0 else None
-        ),
-        "review_load": (
-            cand_sec / (duration * prompt_count) if duration > 0 and prompt_count else None
-        ),
+        "boundary_adjust_mean": math.fsum(err / len(boundary_errors) for err in boundary_errors) if hits03 else None,
+        "candidate_seconds": cand_sec,
+        "candidate_minutes_per_video_hour": load * 60 if duration else None,
+        "candidate_minutes_per_prompt_hour": load * 60 / prompt_count if duration and prompt_count else None,
+        "review_load": load / prompt_count if duration and prompt_count else None,
         "candidates_per_present_prompt": (
             n_present_pred / len(present_ids) if present_ids else None
         ),
@@ -272,8 +310,15 @@ def score_unit(
     return result
 
 
+def _finite_sum(values: list[float]) -> float | None:
+    try:
+        return _measurement(math.fsum(values))
+    except OverflowError:
+        return None
+
+
 def _ratio(num: float, den: float, digits: int = 6) -> float | None:
-    return round(float(num) / float(den), digits) if den else None
+    return _measurement(round(float(num) / float(den), digits)) if den else None
 
 
 def aggregate_metrics(unit_rows: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -298,7 +343,7 @@ def aggregate_metrics(unit_rows: list[dict[str, Any]]) -> tuple[dict[str, Any], 
     pred = s["predicted_events"]
     hits03 = s["matches_iou03"]
     # Weighted means from per-unit values.
-    temporal_sum = sum((r.get("temporal_miou") or 0.0) * (r.get("gt_events") or 0) for r in unit_rows)
+    temporal_sum = math.fsum((r.get("temporal_miou") or 0.0) * (r.get("gt_events") or 0) for r in unit_rows)
     matched_count = s["matches_overlap0"]
     matched_mean = None
     if matched_count:
@@ -314,18 +359,29 @@ def aggregate_metrics(unit_rows: list[dict[str, Any]]) -> tuple[dict[str, Any], 
         ) / hits03
     boundary_mean = None
     if hits03:
-        boundary_mean = sum(
-            (r.get("boundary_adjust_mean") or 0.0) * 2 * (r.get("matches_iou03") or 0)
+        boundary_mean = math.fsum(
+            (r.get("boundary_adjust_mean") or 0.0) * ((r.get("matches_iou03") or 0) / hits03)
             for r in unit_rows
-        ) / (2 * hits03)
-    total_cand_sec = sum(float(r.get("candidate_seconds") or 0.0) for r in unit_rows)
-    total_video_sec = sum(float(r.get("video_duration_seconds") or 0.0) for r in unit_rows)
-    total_prompt_count = sum(int(r.get("n_prompts") or 0) for r in unit_rows)
-    video_hours = total_video_sec / 3600.0
-    mins = total_cand_sec / 60.0
+        )
+    durations = [_measurement(r.get("video_duration_seconds")) for r in unit_rows]
+    counts = [_measurement(r.get("n_prompts"), count=True) for r in unit_rows]
+    candidates = [_measurement(r.get("candidate_seconds")) for r in unit_rows]
+    total_video_sec = _finite_sum([d or 0 for d in durations])
+    total_prompt_count = sum(n or 0 for n in counts)
+    total_cand_sec = _finite_sum(candidates) if None not in candidates else None
+    durations_known = bool(unit_rows) and all(durations)
+    # Scale both sides equally so exposure ratios survive extreme durations.
+    video_load = prompt_load = None
+    if durations_known and None not in candidates:
+        scale = max(durations)
+        seconds = math.fsum(c / scale for c in candidates)
+        video_load = seconds / math.fsum(d / scale for d in durations)
+        if all(counts):
+            exposure = math.fsum(d / scale * n for d, n in zip(durations, counts, strict=True))
+            prompt_load = seconds / exposure
     aggregate = {
         "n_units": len(unit_rows),
-        "video_seconds": round(total_video_sec, 3),
+        "video_seconds": total_video_sec,
         "prompts_evaluated": total_prompt_count,
         **{k: s[k] for k in sum_keys},
         "event_recall_iou03": _ratio(hits03, gt),
@@ -341,42 +397,38 @@ def aggregate_metrics(unit_rows: list[dict[str, Any]]) -> tuple[dict[str, Any], 
         "precision_at_iou03": _ratio(hits03, pred),
         "precision_at_overlap0": _ratio(matched_count, pred),
         "boundary_adjust_mean": round(boundary_mean, 4) if boundary_mean is not None else None,
-        "candidate_seconds": round(total_cand_sec, 3),
-        "candidate_minutes_per_video_hour": (
-            round(mins / video_hours, 4) if video_hours > 0 else None
-        ),
-        "candidate_minutes_per_prompt_hour": (
-            round(mins / video_hours / total_prompt_count, 4)
-            if video_hours > 0 and total_prompt_count
-            else None
-        ),
-        "review_load": (
-            round(total_cand_sec / (total_video_sec * total_prompt_count), 6)
-            if total_video_sec > 0 and total_prompt_count
-            else None
-        ),
+        "candidate_seconds": total_cand_sec,
+        "candidate_minutes_per_video_hour": _measurement(round(video_load * 60, 4)) if video_load is not None else None,
+        "candidate_minutes_per_prompt_hour": _measurement(round(prompt_load * 60, 4)) if prompt_load is not None else None,
+        "review_load": _measurement(round(prompt_load, 6)) if prompt_load is not None else None,
     }
 
     runtimes = [r["runtime"] for r in unit_rows if isinstance(r.get("runtime"), dict)]
-    total_proc = sum(float(r.get("total_processing_seconds") or 0.0) for r in runtimes)
-    cold_vals = [float(r["cold_load_seconds"]) for r in runtimes if r.get("cold_load_seconds") is not None]
-    ttc_vals = [
-        float(r["time_to_first_clip_seconds"])
-        for r in runtimes
-        if r.get("time_to_first_clip_seconds") is not None
-    ]
-    vram_vals = [float(r["peak_vram_mb"]) for r in runtimes if r.get("peak_vram_mb") is not None]
+
+    def complete_sum(key: str) -> float | None:
+        values = [_measurement(r.get(key), count=key != "total_processing_seconds") for r in runtimes]
+        if not values or len(values) != len(unit_rows) or None in values:
+            return None
+        return _finite_sum(values) if key == "total_processing_seconds" else _measurement(sum(values))
+
+    def measured(key: str) -> list[float]:
+        return [v for r in runtimes if (v := _measurement(r.get(key))) is not None]
+
+    total_proc = complete_sum("total_processing_seconds")
+    cold_vals = measured("cold_load_seconds")
+    ttc_vals = measured("time_to_first_clip_seconds")
+    vram_vals = measured("peak_vram_mb")
     runtime_agg = {
-        "cold_load_seconds": round(sum(cold_vals) / len(cold_vals), 4) if cold_vals else None,
-        "time_to_first_clip_seconds": round(sum(ttc_vals) / len(ttc_vals), 4) if ttc_vals else None,
-        "total_processing_seconds": round(total_proc, 4),
-        "video_seconds": round(total_video_sec, 3),
-        "speed_ratio": round(total_video_sec / total_proc, 4) if total_proc > 0 else None,
-        "real_time_factor": round(total_proc / total_video_sec, 6) if total_video_sec > 0 else None,
+        "cold_load_seconds": round(math.fsum(v / len(cold_vals) for v in cold_vals), 4) if cold_vals else None,
+        "time_to_first_clip_seconds": round(math.fsum(v / len(ttc_vals) for v in ttc_vals), 4) if ttc_vals else None,
+        "total_processing_seconds": total_proc,
+        "video_seconds": total_video_sec,
+        "speed_ratio": _ratio(total_video_sec, total_proc, 4) if durations_known and total_video_sec and total_proc else None,
+        "real_time_factor": _ratio(total_proc, total_video_sec) if durations_known and total_video_sec and total_proc is not None else None,
         "peak_vram_mb": round(max(vram_vals), 2) if vram_vals else None,
-        "oom_downgrades": sum(int(r.get("oom_downgrades") or 0) for r in runtimes),
-        "failed_window_attempts": sum(int(r.get("failed_window_attempts") or 0) for r in runtimes),
-        "permanent_failed_windows": sum(int(r.get("permanent_failed_windows") or 0) for r in runtimes),
+        "oom_downgrades": complete_sum("oom_downgrades"),
+        "failed_window_attempts": complete_sum("failed_window_attempts"),
+        "permanent_failed_windows": complete_sum("permanent_failed_windows"),
     }
     return aggregate, runtime_agg
 
@@ -387,16 +439,18 @@ def _runtime_from_dirs(out_dir: Path, prediction: dict[str, Any] | None) -> dict
     timings = manifest.get("timings", {}) if isinstance(manifest, dict) else {}
     if not isinstance(timings, dict):
         timings = {}
-    load_s = timings.get("model_load_s", metrics.get("model_load_s"))
+    if not isinstance(metrics, dict):
+        metrics = {}
+    timings = {k: v for k, v in timings.items() if _measurement(v) is not None}
+    api_run = (prediction or {}).get("backend") == "gemini" or (
+        isinstance(manifest, dict) and manifest.get("backend") == "gemini"
+    )
+    load_s = None if api_run else timings.get("model_load_s", _measurement(metrics.get("model_load_s")))
     total_s = timings.get("total_s")
-    if total_s is None:
-        pieces = [
-            timings.get(k)
-            for k in ("model_load_s", "scan_s", "refine_s", "verify_s", "export_s")
-            if isinstance(timings.get(k), (int, float))
-        ]
-        total_s = sum(float(x) for x in pieces) if pieces else None
-    peak_bytes = metrics.get("peak_vram_bytes")
+    stages = ("model_load_s", "scan_s", "refine_s", "verify_s", "export_s")
+    if total_s is None and all(k in timings for k in stages):
+        total_s = _measurement(sum(timings[k] for k in stages))
+    peak_bytes = None if api_run else _measurement(metrics.get("peak_vram_bytes"))
     return {
         "cold_load_seconds": round(float(load_s), 4) if isinstance(load_s, (int, float)) else None,
         "time_to_first_clip_seconds": (
@@ -404,24 +458,22 @@ def _runtime_from_dirs(out_dir: Path, prediction: dict[str, Any] | None) -> dict
             if isinstance(timings.get("first_clip_s"), (int, float))
             else None
         ),
-        "total_processing_seconds": round(float(total_s), 4) if isinstance(total_s, (int, float)) else None,
+        "total_processing_seconds": total_s,
         "peak_vram_mb": round(float(peak_bytes) / (1024 * 1024), 2) if isinstance(peak_bytes, (int, float)) else None,
-        "oom_downgrades": int(metrics.get("oom_downgrades", 0) or 0),
-        "failed_window_attempts": int(metrics.get("failed_attempts", 0) or 0),
-        "permanent_failed_windows": int(metrics.get("permanent_failed", 0) or 0),
-        "timings": {k: v for k, v in timings.items() if isinstance(v, (int, float))},
+        "oom_downgrades": None if api_run else _measurement(metrics.get("oom_downgrades"), count=True),
+        "failed_window_attempts": None if api_run else _measurement(metrics.get("failed_attempts"), count=True),
+        "permanent_failed_windows": None if api_run else _measurement(metrics.get("permanent_failed"), count=True),
+        "timings": timings,
     }
 
 
 def _unit_error(prediction: dict[str, Any], out_dir: Path, unit_id: str) -> list[dict[str, Any]]:
     errors: list[dict[str, Any]] = []
-    if prediction.get("scan_complete") is False:
-        errors.append({"unit": unit_id, "error": "scan_incomplete"})
     gaps = prediction.get("coverage_gaps")
     if isinstance(gaps, list) and gaps:
         errors.append({"unit": unit_id, "error": f"coverage_gaps={len(gaps)}"})
     metrics = _load_json(out_dir / "metrics.json", {}) or {}
-    failed = int(metrics.get("permanent_failed", 0) or 0)
+    failed = _measurement(metrics.get("permanent_failed"), count=True) if isinstance(metrics, dict) else None
     if failed:
         errors.append({"unit": unit_id, "error": f"permanent_failed_windows={failed}"})
     return errors
@@ -466,7 +518,7 @@ def prepare_prompts(
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Return prompts with the requested text mode and mapping statistics."""
     if prompt_mode == "raw":
-        return [{"query_id": str(p["query_id"]), "text": str(p["text"])} for p in prompts], {
+        return [{"query_id": _query_id(p["query_id"]), "text": str(p["text"])} for p in prompts], {
             "mapped": 0,
             "fallback": 0,
         }
@@ -481,7 +533,7 @@ def prepare_prompts(
         else:
             fallback += 1
             text = _refined_fallback(raw)
-        out.append({"query_id": str(p["query_id"]), "text": text})
+        out.append({"query_id": _query_id(p["query_id"]), "text": text})
     return out, {"mapped": mapped, "fallback": fallback}
 
 
@@ -508,7 +560,7 @@ def load_units(
                 "dataset": "cooking",
                 "video_path": data_dir / "cooking" / "videos" / f"{v['id']}.mp4",
                 "duration_seconds": float(v["duration"]),
-                "prompts": [{"query_id": str(p["query_id"]), "text": p["text"]} for p in v["prompts"]],
+                "prompts": [{"query_id": _query_id(p["query_id"]), "text": p["text"]} for p in v["prompts"]],
                 "gt_events": list(v["events"]),
             })
     elif dataset == "driving":
@@ -541,7 +593,7 @@ def load_units(
                 "dataset": "long",
                 "video_path": d / "video.mp4",
                 "duration_seconds": float(gt.get("duration_sec") or gt.get("video_sec") or 0.0),
-                "prompts": [{"query_id": str(p["query_id"]), "text": p["text"]} for p in prompts],
+                "prompts": [{"query_id": _query_id(p["query_id"]), "text": p["text"]} for p in prompts],
                 "gt_events": list(gt.get("events", [])),
             })
     elif dataset == "demo":
@@ -555,7 +607,7 @@ def load_units(
             "dataset": "demo",
             "video_path": d / "video.mp4",
             "duration_seconds": float(gt.get("duration_sec") or gt.get("video_sec") or 0.0),
-            "prompts": [{"query_id": str(p["query_id"]), "text": p["text"]} for p in prompts],
+            "prompts": [{"query_id": _query_id(p["query_id"]), "text": p["text"]} for p in prompts],
             "gt_events": list(gt.get("events", [])),
         })
     else:
