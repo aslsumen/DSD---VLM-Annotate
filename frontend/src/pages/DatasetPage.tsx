@@ -6,7 +6,6 @@ import type { DragEvent } from "react";
 import { useRef, useState } from "react";
 
 import { MembersPanel } from "../components/MembersPanel";
-import { VERIFIER_NOTE_SHORT, VERIFIER_NOTE_TITLE } from "../lib/verifier";
 import {
   Dialog,
   EmptyState,
@@ -35,7 +34,8 @@ async function loadDataset(id: number, signal: AbortSignal) {
   return { dataset, videos, searches };
 }
 
-const MAX_SECONDS_MVP = 300; // DS-4
+const ALLOWED_VIDEO_EXTENSIONS = [".mp4", ".mov", ".m4v", ".webm", ".mkv"];
+const ALLOWED_VIDEO_ACCEPT = ".mp4,.mov,.m4v,.webm,.mkv,video/mp4,video/quicktime,video/x-m4v,video/webm,video/x-matroska,video/matroska";
 
 interface UploadState {
   name: string;
@@ -56,8 +56,8 @@ function SearchRow({ search, total, reviewed }: Awaited<ReturnType<typeof loadHi
       <div className="search-row__status"><SearchChip status={historySearchStatus(search)} progress={search.progress} /></div>
       <div className="search-row__meta tabular">
         {total > 0 && <span>{reviewed} / {total} reviewed</span>}
-        {search.done_videos} of {search.total_videos} videos processed
-        {failedOnly > 0 && <span>{failedOnly} did not complete</span>}
+        <span>{search.done_videos} of {search.total_videos} videos processed</span>
+        {failedOnly > 0 && <span>{failedOnly} failed</span>}
         {canceled > 0 && <span>{canceled} canceled</span>}
       </div>
     </div>
@@ -86,10 +86,17 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
   async function uploadFiles(files: File[]) {
     if (!data.data || files.length === 0) return;
     setActionError(null);
-    const notMp4 = files.filter((file) => !file.name.toLowerCase().endsWith(".mp4"));
-    if (notMp4.length > 0) {
+    const unsupported = files.filter((file) => {
+      const lower = file.name.toLowerCase();
+      return !ALLOWED_VIDEO_EXTENSIONS.some((ext) => lower.endsWith(ext));
+    });
+    if (unsupported.length > 0) {
       setActionError(
-        toApiError(new Error(`Only MP4 files can be uploaded (DS-1): ${notMp4.map((f) => f.name).join(", ")}`)),
+        toApiError(
+          new Error(
+            `Supported formats: MP4, MOV, M4V, WebM, MKV. Unsupported: ${unsupported.map((f) => f.name).join(", ")}`,
+          ),
+        ),
       );
       return;
     }
@@ -109,11 +116,7 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
       data.reload();
     }
     if (uploaded.length === 0) return;
-    const long = uploaded.filter((video) => (video.duration_seconds ?? 0) > MAX_SECONDS_MVP);
-    setToast(
-      `${uploaded.length} ${uploaded.length === 1 ? "video" : "videos"} uploaded.` +
-        (long.length ? ` ${long.length} longer than 5 minutes: supported, but not validated yet.` : ""),
-    );
+    setToast(`${uploaded.length} ${uploaded.length === 1 ? "video" : "videos"} uploaded.`);
   }
 
   async function removeVideo(video: Video) {
@@ -192,15 +195,6 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
 
       {data.error ? <ErrorNotice error={data.error} onRetry={data.reload} title="Refresh failed" /> : null}
       {actionError ? <ErrorNotice error={actionError} title="The action failed" /> : null}
-      {session.role === "administrator" ? (
-        <div className="verifier-note verifier-note--inline" role="note" aria-label="Verifier architectural placeholder">
-          <Icon name="info" size={15} />
-          <div>
-            <strong>{VERIFIER_NOTE_TITLE}</strong>
-            <p>{VERIFIER_NOTE_SHORT}</p>
-          </div>
-        </div>
-      ) : null}
 
       <div className="two-col">
         <section className="stack" aria-labelledby="videos-heading">
@@ -222,7 +216,7 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
               <Icon name="upload" size={22} className="accent" />
               <div className="dropzone__text">
                 <div className="strong">Drop video files here</div>
-                <div className="muted small">MP4 files only. Tested profile: up to 5 minutes at 720p or 1080p.</div>
+                <div className="muted small">MP4, MOV, M4V, WebM, or MKV videos.</div>
               </div>
               <button
                 type="button"
@@ -235,7 +229,7 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
               <input
                 ref={fileInput}
                 type="file"
-                accept=".mp4,video/mp4"
+                accept={ALLOWED_VIDEO_ACCEPT}
                 multiple
                 hidden
                 onChange={(event) => {
@@ -318,7 +312,7 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
           ) : (
             <EmptyState title="No videos yet">
               {session.canManage
-                ? "Upload MP4 videos to start searching this dataset."
+                ? "Upload videos to start searching this dataset."
                 : "An administrator has not uploaded videos yet."}
             </EmptyState>
           )}

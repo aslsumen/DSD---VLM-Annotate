@@ -23,7 +23,7 @@ const STATE_TEXT: Record<StageState, string> = {
 const HINTS: Record<string, string> = {
   preparing: "Reading the video and loading the model. Often near zero: the model stays loaded between videos.",
   analyzing: "The model is analysing the video.",
-  finalizing: "Merging the findings and writing the candidate rows.",
+  finalizing: "Merging detections and saving candidates.",
 };
 
 function timeText(row: StageRow): string | null {

@@ -744,7 +744,7 @@ async function datasetLifecycle(s, p, fixture) {
   const created = await holdDialogRequest(p, 'POST', '/datasets', 'Create dataset');
   await created();
   await head(p,title).waitFor();
-  await p.getByText(/MP4 files only.*Tested profile/).waitFor();
+  await p.getByText(/MP4, MOV, M4V, WebM, or MKV videos\./).waitFor();
   const datasetId = Number(p.url().split('/').pop());
   const base = '/datasets/' + datasetId;
   await s.call('get', base, 404, {headers:auth(await login(s,emailB))});

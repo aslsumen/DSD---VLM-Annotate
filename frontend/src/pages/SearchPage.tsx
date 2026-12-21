@@ -9,7 +9,7 @@ import { ErrorNotice, Frame, Loading, Notice, PageHeader, ProgressBar, SearchChi
 import { api, toApiError, type ApiError } from "../lib/api";
 import { formatDateTime, formatDuration, percent } from "../lib/format";
 import { useApiData, useStatusPolling } from "../lib/hooks";
-import { MOCK_ADAPTER_LABEL } from "../lib/mockLabel";
+import { adapterDisplayName } from "../lib/mockLabel";
 import { loadSearch } from "../lib/operations";
 import { stageHeadline } from "../lib/stages";
 import { countReview, hiddenCandidates, candidateCount, isActive, partialLoadMessage, retryActionLabel, summarizeSearch } from "../lib/search";
@@ -28,7 +28,7 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
   const session = useSession();
   const data = useApiData((signal) => loadSearch(datasetId, searchId, signal), [datasetId, searchId]);
   const [actionError, setActionError] = useState<ApiError | null>(null);
-  const [changing, setChanging] = useState(false);
+  const [changing, setChanging] = useState<"cancel" | "retry" | null>(null);
   // Which video rows show their stage list; kept by search-video id so polling does not collapse them.
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
   const toggleStages = (id: number) =>
@@ -42,14 +42,14 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
   useStatusPolling(data, active, 2500);
 
   async function changeSearch(kind: "retry" | "cancel") {
-    setChanging(true);
+    setChanging(kind);
     setActionError(null);
     try {
       await api.changeSearch(datasetId, searchId, kind);
     } catch (failure) {
       setActionError(toApiError(failure));
     } finally {
-      setChanging(false);
+      setChanging(null);
       reload();
     }
   }
@@ -130,8 +130,16 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
         actions={
           session.canManage && (active || retryable) ? (
             <div className="row">
-              {active && <button className="btn btn-secondary" disabled={changing} onClick={() => void changeSearch("cancel")}>Cancel search</button>}
-              {retryable && <button className="btn btn-secondary" disabled={changing} onClick={() => void changeSearch("retry")}>{retryLabel}</button>}
+              {active && (
+                <button className="btn btn-secondary" disabled={changing !== null} onClick={() => void changeSearch("cancel")}>
+                  {changing === "cancel" ? "Canceling…" : "Cancel search"}
+                </button>
+              )}
+              {retryable && (
+                <button className="btn btn-secondary" disabled={changing !== null} onClick={() => void changeSearch("retry")}>
+                  {changing === "retry" ? "Retrying…" : retryLabel}
+                </button>
+              )}
             </div>
           ) : null
         }
@@ -165,13 +173,23 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
       <Frame className="status-frame">
         <div className="status-frame__chip">
           <SearchChip status={status} progress={summary.progress} />
-          {summary.adapters.length ? <span className="muted small">Model: {summary.adapters.join(", ")}</span> : null}
+          {summary.adapters.length ? (
+            <span className="muted small">
+              Model: {summary.adapters.map(adapterDisplayName).join(", ")}
+            </span>
+          ) : null}
+          {status !== "running" && (search.elapsed_seconds ?? 0) > 0 ? (
+            <span className="muted small tabular">
+              · {formatDuration(search.elapsed_seconds)} elapsed
+            </span>
+          ) : null}
         </div>
         {status === "queued" ? (
           <>
             <h3>Waiting in the queue</h3>
             <p className="muted">
-              The search will start automatically when a worker is free. You can leave this page.
+              The search will start automatically as soon as processing capacity is available. You can leave
+              this page and return anytime.
             </p>
           </>
         ) : null}
@@ -243,13 +261,6 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
         )}
       </Frame>
 
-      {summary.adapters.includes("mock") ? (
-        <Notice tone="warning" title={MOCK_ADAPTER_LABEL}>
-          No video pixels were analysed. These candidates and their timestamps are placeholders for UI and
-          workflow testing only, not real AI detections.
-        </Notice>
-      ) : null}
-
       <section className="stack">
         <h3>Videos in this search</h3>
         <div className="table-wrap">
@@ -274,8 +285,23 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
                     <tr>
                       <td className="truncate">{videoName.get(row.video_id) ?? `Video ${row.video_id}`}</td>
                       <td>
-                        <span className={`chip chip--job-${outcome}`} title={job ? job.error_message ?? undefined : row.error_message ?? undefined}>{label}</span>
-                        {job?.error_code && <div className="muted small">{job.error_code}</div>}
+                        <span
+                          className={`chip chip--job-${outcome}`}
+                          title={
+                            job
+                              ? job.error_code && job.error_message
+                                ? `[${job.error_code}] ${job.error_message}`
+                                : job.error_message ?? undefined
+                              : row.error_message ?? undefined
+                          }
+                        >
+                          {label}
+                        </span>
+                        {outcome === "failed" && (job?.error_message || job?.error_code) ? (
+                          <div className="muted small truncate" title={job?.error_message ?? job?.error_code ?? undefined}>
+                            {job?.error_message || job?.error_code}
+                          </div>
+                        ) : null}
                       </td>
                       <td className="tabular">
                         {job ? percent(job.status === "succeeded" ? 1 : job.progress) : "—"}
@@ -293,7 +319,7 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
                           </button>
                         ) : null}
                       </td>
-                      <td className="small">{job?.adapter_name ?? "—"}</td>
+                      <td className="small">{job?.adapter_name ? adapterDisplayName(job.adapter_name) : "—"}</td>
                       <td className="muted small">{job ? formatDateTime(job.finished_at ?? job.started_at ?? job.created_at) : "—"}</td>
                     </tr>
                     {job && open ? (

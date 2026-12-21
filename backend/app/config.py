@@ -93,6 +93,7 @@ class Settings(BaseSettings):
             "video/x-m4v",
             "video/webm",
             "video/x-matroska",
+            "video/matroska",
             "application/octet-stream",
         ]
     )

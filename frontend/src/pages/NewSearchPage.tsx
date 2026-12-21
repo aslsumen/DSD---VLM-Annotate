@@ -4,7 +4,7 @@ import { ErrorNotice, Frame, Loading, Notice, PageHeader } from "../components/u
 import { ApiError, api, toApiError } from "../lib/api";
 import { useApiData, useStatusPolling } from "../lib/hooks";
 import { prepareSearch } from "../lib/operations";
-import { adapterOptionLabel, MOCK_ADAPTER_LABEL } from "../lib/mockLabel";
+import { adapterOptionLabel } from "../lib/mockLabel";
 import { buildRefinePayload, REFINE_TIMEOUT_MS, refineTimeoutError } from "../lib/promptRefine";
 import { navigate } from "../lib/router";
 import { promptTitle } from "../lib/search";
@@ -69,6 +69,9 @@ export function NewSearchPage({ datasetId }: { datasetId: number }) {
   const ready = videos.filter((video) => video.status === "ready");
   const chosenAdapter = adapter || adapters.default;
   const adapterInfo = adapters.adapters.find((item) => item.name === chosenAdapter) ?? null;
+  const hasUnavailableRealAdapter = adapters.adapters.some(
+    (item) => !item.available && (item.name === "gemini" || item.name === "videojev"),
+  );
   const trimmed = prompt.trim();
   const autoTitle = promptTitle(trimmed);
   const canSubmit = pending !== null || (trimmed.length >= 3 && ready.length > 0);
@@ -127,7 +130,7 @@ export function NewSearchPage({ datasetId }: { datasetId: number }) {
       />
       {ready.length === 0 ? (
         <Notice tone="warning" title="No video to search">
-          Upload at least one MP4 video to this dataset first. If an upload is still in progress, this page
+          Upload at least one video to this dataset first. If an upload is still in progress, this page
           updates by itself when the video is ready.
         </Notice>
       ) : null}
@@ -186,8 +189,8 @@ export function NewSearchPage({ datasetId }: { datasetId: number }) {
                 {refining ? "Improving…" : "Improve prompt"}
               </button>
               <span className="muted small">
-                One click asks Gemini to rewrite the prompt with the built-in temporal-grounding instruction.
-                You can edit, apply or discard the suggestion before running the search.
+                Uses Gemini to make your description clearer and more visual. Review, apply, or discard the
+                suggestion—you can still edit your prompt before running the search.
               </span>
             </div>
             <details className="refine-custom">
@@ -295,15 +298,16 @@ export function NewSearchPage({ datasetId }: { datasetId: number }) {
                 </option>
               ))}
             </select>
+            {hasUnavailableRealAdapter ? (
+              <span className="muted small">
+                Unavailable models require server configuration.
+              </span>
+            ) : null}
           </div>
-          {chosenAdapter === "mock" ? (
-            <Notice tone="warning" title={MOCK_ADAPTER_LABEL}>
-              The mock model does not look at the video. Its intervals are random synthetic placeholders
-              for UI and workflow testing only; do not use them as labels or accuracy evidence.
-            </Notice>
-          ) : null}
           {adapterInfo?.requires_gpu ? (
-            <Notice>This model runs on the worker’s GPU. A search can take a long time on a laptop.</Notice>
+            <Notice>
+              Runs on the server GPU; processing may take several minutes per video.
+            </Notice>
           ) : null}
           {error ? (
             <ErrorNotice
@@ -322,7 +326,9 @@ export function NewSearchPage({ datasetId }: { datasetId: number }) {
             <a className="btn btn-ghost" href={`#/workspace/datasets/${datasetId}`}>
               Cancel
             </a>
-            <span className="muted small push-right">Processing can take hours. You can leave and come back.</span>
+            <span className="muted small push-right">
+              Long videos run in the background—you can leave this page and return anytime.
+            </span>
           </div>
         </form>
       </Frame>
