@@ -166,7 +166,9 @@ tests skip when the provider is unavailable). They are the part to carry into th
 
 **Client use (2026-12-07, updated 2026-12-09).** The dataset page uses `GET/POST /api/v1/datasets/{id}/members`
 (`{email}`) and `DELETE /api/v1/datasets/{id}/members/{user_id}` (204; `404 MEMBER_NOT_FOUND`; a Dataset
-Administrator may only remove annotators, never themselves). The review screen reads
+Administrator may only remove annotators, never themselves). A Dataset Administrator may add, and invite through
+`POST /api/v1/auth/invitations`, Annotators and Dataset Administrators; adding or inviting an Administrator is
+`403 FORBIDDEN` (2026-12-21, USR-4/CE-2). The review screen reads
 `GET /api/v1/searches/{id}/candidates?limit=1000&offset=…` until a page is incomplete, and
 `GET /api/v1/candidates/{id}/thumbnail` (`image/jpeg`) for list pictures.
 

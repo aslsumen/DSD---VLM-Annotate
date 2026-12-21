@@ -186,7 +186,8 @@ exports.runDatasetUi = async function runDatasetUi({
   });
   console.log('PASS administrator adds, invites, assigns after acceptance and removes members');
 
-  // Dataset Administrator: own dataset only, Annotators only, no account listing.
+  // Dataset Administrator: own dataset only; adds and invites Annotators and Dataset
+  // Administrators but not Administrators; removes Annotators only; no account listing.
   const manager = 'ui-manager@example.test';
   const peer = 'ui-peer@example.test';
   const helper = 'ui-helper@example.test';
@@ -199,15 +200,18 @@ exports.runDatasetUi = async function runDatasetUi({
     p.on('request', q => { if (q.url().endsWith('/auth/users')) listings.push(q.url()); });
     await open(s, p, fixture.hash, await login(s, manager));
     await memberRow(p, manager).waitFor();
-    await p.getByText('You can add and remove Annotators.', {exact: false}).waitFor();
+    await p.getByText('You can add Annotators and Dataset Administrators, and remove Annotators.', {exact: false}).waitFor();
+    await field(p).fill('ui-global-admin@example.test');
+    await addButton(p).click();
+    await p.getByRole('alert').getByText('Dataset Administrators cannot add Administrators', {exact: false}).waitFor();
     await field(p).fill(peer);
     await addButton(p).click();
-    await p.getByRole('alert').getByText('Dataset Administrators can only add Annotators.').waitFor();
+    await memberRow(p, peer).waitFor();
     await field(p).fill(helper);
     await field(p).press('Enter');
     await memberRow(p, helper).waitFor();
     await p.getByRole('button', {name: 'Invite new user'}).click();
-    assert.deepEqual(await dialog(p).getByRole('radio').allInnerTexts(), ['Annotator']);
+    assert.deepEqual(await dialog(p).getByRole('radio').allInnerTexts(), ['Annotator', 'Dataset Administrator']);
     await dialog(p).locator('#invite-email').fill(helper);
     await dialog(p).getByRole('button', {name: 'Create invitation'}).click();
     await dialog(p).getByText('an account with this email already exists').waitFor();
@@ -215,20 +219,25 @@ exports.runDatasetUi = async function runDatasetUi({
     await dialog(p).waitFor({state: 'detached'});
     assert.deepEqual(listings, []);
 
-    // No Remove button on their own row; Annotator rows have one.
+    // No Remove button on their own row nor on a peer's; Annotator rows have one.
     assert.equal(await memberRow(p, manager).getByRole('button', {name: /^Remove/}).count(), 0);
+    assert.equal(await memberRow(p, peer).getByRole('button', {name: /^Remove/}).count(), 0);
     assert.equal(await memberRow(p, emailB).getByRole('button', {name: /^Remove/}).count(), 1);
     const helperName = 'QA ' + helper.split('@')[0];
     await removeButton(p, helperName).click();
     await dialog(p).getByRole('button', {name: 'Remove member'}).click();
     await memberRow(p, helper).waitFor({state: 'detached'});
   });
-  assert.ok(!(await members()).includes(peer));
+  assert.ok((await members()).includes(peer));
   assert.ok(!(await members()).includes(helper));
-  // The server enforces the same rule as the hidden button.
-  const self = (await s.json('get', base + '/members', 200, admin)).find(m => m.email === manager);
-  await s.call('delete', base + '/members/' + self.user_id, 403, {headers: auth(await login(s, manager))});
-  console.log('PASS dataset administrator adds and removes Annotators only, and never lists accounts');
+  // The server enforces the same rules as the hidden buttons.
+  const managed = await s.json('get', base + '/members', 200, admin);
+  const managerAuth = {headers: auth(await login(s, manager))};
+  for (const email of [manager, peer]) {
+    await s.call('delete', base + '/members/' + managed.find(m => m.email === email).user_id, 403, managerAuth);
+  }
+  await s.call('delete', base + '/members/' + managed.find(m => m.email === peer).user_id, 204, admin);
+  console.log('PASS dataset administrator adds Annotators and Dataset Administrators, removes Annotators only, and never lists accounts');
 
   // Annotator: no membership management.
   await context(async (_, p) => {

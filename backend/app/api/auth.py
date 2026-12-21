@@ -385,13 +385,14 @@ def create_invitation(
     ),
     session: Session = Depends(get_db),
 ) -> InvitationCreated:
-    """Dataset Administrators may invite Annotators only; admins may invite anyone."""
+    """Dataset Administrators may invite Annotators and Dataset Administrators (USR-4,
+    CE-2); only Administrators may invite another Administrator."""
     settings = request.app.state.settings
-    if principal.role == UserRole.dataset_admin and payload.role != UserRole.annotator:
+    if principal.role == UserRole.dataset_admin and payload.role == UserRole.administrator:
         raise ApiError(
             403,
             "FORBIDDEN",
-            "dataset administrators can only invite annotators",
+            "dataset administrators cannot invite administrators",
         )
     email = normalise_email(payload.email)
     if session.scalar(select(User).where(User.email == email)) is not None:

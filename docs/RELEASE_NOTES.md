@@ -6,6 +6,13 @@ The release candidate on `main` (branch `fix/audit-remediation` merged after the
 independent audit findings and prepares the remaining course deliverables as Markdown. It is a **self-hosted/local
 MVP**: no managed cloud deployment, mail transport or full Verifier workflow is included.
 
+### Dataset Administrators invite peers (2026-12-21)
+
+- A Dataset Administrator can now invite and add **Dataset Administrators** as well as Annotators (USR-4, CE-2), so a
+  dataset can be shared without waiting for the global Administrator. Inviting or adding an **Administrator** stays
+  Administrator-only (`403 FORBIDDEN`). Removal is unchanged: a Dataset Administrator removes Annotators only, never
+  themselves or a peer, because dataset access is by membership alone and a peer must not lock the creator out.
+
 ### Security and configuration (breaking for explicitly open development scripts)
 
 - **Sign-in is fail-closed by default.** `Settings.auth_required` defaults `true`; `.env.example` sets

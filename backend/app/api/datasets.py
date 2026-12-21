@@ -167,11 +167,13 @@ def add_member(
     if user is None:
         raise ApiError(404, "USER_NOT_FOUND", "no user matches that id or email")
 
-    if principal.role == UserRole.dataset_admin and user.role != UserRole.annotator:
+    # A Dataset Administrator can add the Dataset Administrators they invite, so they
+    # can share a dataset; an Administrator opens every dataset and needs no row.
+    if principal.role == UserRole.dataset_admin and user.role == UserRole.administrator:
         raise ApiError(
             403,
             "FORBIDDEN",
-            "dataset administrators can only add annotators",
+            "dataset administrators cannot add administrators",
         )
     if _is_member(session, dataset.id, user.id):
         raise ApiError(409, "MEMBER_EXISTS", "the user is already a member of this dataset")
@@ -216,6 +218,9 @@ def remove_member(
             404, "MEMBER_NOT_FOUND", "the user is not a member of this dataset"
         )
 
+    # Removal stays Annotator-only for a Dataset Administrator: access is by
+    # membership alone, so letting peers remove each other would let one lock the
+    # dataset's creator out. An Administrator removes Dataset Administrators.
     if principal.role == UserRole.dataset_admin:
         target = session.get(User, user_id)
         caller_id = principal.user.id if principal.user is not None else None
