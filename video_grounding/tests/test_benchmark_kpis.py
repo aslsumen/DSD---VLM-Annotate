@@ -6,8 +6,10 @@ import csv
 import importlib.util
 import json
 import multiprocessing
-import time
+import subprocess
 import sys
+import time
+import venv
 from pathlib import Path
 
 import pytest
@@ -744,8 +746,54 @@ def cache_case(tmp_path, monkeypatch):
     return args, dest
 
 
+@pytest.mark.parametrize("mode", ["default", "-s", "-P", "PYTHONSAFEPATH", "-I"])
+def test_cache_engine_matches_import(tmp_path, monkeypatch, mode):
+    # No pip or engine installation. Only -I needs a package inside the virtual environment.
+    monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
+    if mode == "PYTHONSAFEPATH":
+        monkeypatch.setenv("PYTHONSAFEPATH", "1")
+    flags = [mode] if mode.startswith("-") else []
+    python = sys.executable
+    adjacent = tmp_path / "video_grounding"
+    external = tmp_path / "external" / "video_grounding"
+    monkeypatch.setenv("PYTHONPATH", str(external.parent))
+    if mode == "-I":
+        env = tmp_path / "isolated"
+        venv.EnvBuilder(with_pip=False).create(env)
+        python = str(env / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python"))
+        external = next(env.rglob("site-packages")) / "video_grounding"
+    for package in (adjacent, external):
+        package.mkdir(parents=True)
+        (package / "__init__.py").touch()
+    launcher = tmp_path / "video-grounding"
+    launcher.write_text(
+        "#!" + " ".join([python, *flags]) + "\nimport video_grounding; print(video_grounding.__file__)\n",
+        encoding="utf-8",
+    )
+    imported = Path(subprocess.check_output([python, *flags, str(launcher)], text=True).strip())
+    assert imported.parent == (adjacent if mode in ("default", "-s") else external)
+    other = external if imported.parent == adjacent else adjacent
+    before = bk._engine_digest(launcher)
+    (other / "fusion.py").write_text("threshold = 1")
+    assert bk._engine_digest(launcher) == before
+    if mode == "-P":
+        adjacent.rename(tmp_path / "unused")
+        assert bk._engine_digest(launcher) == before
+    imported.write_text("threshold = 2")
+    assert bk._engine_digest(launcher) != before
+
+
+def test_cache_engine_missing_package(tmp_path, monkeypatch):
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    launcher = tmp_path / "video-grounding"
+    launcher.write_text(f"#!{sys.executable} -I -S\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="cannot resolve video_grounding"):
+        bk._engine_digest(launcher)
+
+
 def test_cache_engine_package_change(cache_case, tmp_path, monkeypatch):
     args, dest = cache_case
+    monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
     launcher = tmp_path / "video-grounding"
     launcher.write_text(f"#!{sys.executable}\nfrom video_grounding.cli import main\n", encoding="utf-8")
     package = tmp_path / "video_grounding"
@@ -753,11 +801,6 @@ def test_cache_engine_package_change(cache_case, tmp_path, monkeypatch):
     (package / "__init__.py").write_text("raise AssertionError('must not import the engine')")
     implementation = package / "fusion.py"
     implementation.write_text("threshold = 1")
-    original = launcher.read_bytes()
-    launcher.write_text(f"#!{sys.executable} -s\n", encoding="utf-8")
-    flagged = bk._engine_digest(launcher)
-    launcher.write_bytes(original)
-    assert bk._engine_digest(launcher) != flagged
     args["engine_bin"] = str(launcher)
     monkeypatch.setattr(bk, "_run_videojev", lambda *a, **kw: (dest / "events.json").write_text('{"events":[]}'))
     bk.evaluate(**args, run=True)

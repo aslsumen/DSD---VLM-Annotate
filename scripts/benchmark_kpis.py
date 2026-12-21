@@ -748,13 +748,26 @@ def _engine_digest(launcher: Path) -> str:
         if flags:
             options = ("-" + flags).split()
     if python_script or python.is_file():
-        probe = (
-            "import importlib.util, sys; sys.path[0] = sys.argv[1]; "
-            "print(importlib.util.find_spec('video_grounding').submodule_search_locations[0])"
-        )
-        package = Path(subprocess.check_output(
-            [str(python), *options, "-c", probe, str(launcher.parent)], text=True, timeout=15,
-        ).strip())
+        # Only ordinary -c invocations prepend an empty script-directory entry.
+        probe = """
+import importlib.util, sys
+if not sys.flags.safe_path:
+    sys.path[0] = sys.argv[1]
+spec = importlib.util.find_spec("video_grounding")
+if not spec or not spec.submodule_search_locations:
+    sys.exit("cannot resolve video_grounding")
+print(spec.submodule_search_locations[0])
+"""
+        try:
+            location = subprocess.check_output(
+                [str(python), *options, "-c", probe, str(launcher.parent)], text=True,
+                stderr=subprocess.PIPE, timeout=15,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise RuntimeError(f"cannot resolve video_grounding with {python} for {launcher}") from exc
+        package = Path(location.strip())
+        if not package.is_absolute():
+            raise RuntimeError(f"cannot resolve video_grounding with {python} for {launcher}")
     else:
         # A standalone executable has no associated Python package to probe.
         return _file_digest(launcher)
