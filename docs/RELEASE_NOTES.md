@@ -6,6 +6,15 @@ The release candidate on `main` (branch `fix/audit-remediation` merged after the
 independent audit findings and prepares the remaining course deliverables as Markdown. It is a **self-hosted/local
 MVP**: no managed cloud deployment, mail transport or full Verifier workflow is included.
 
+### Datasets: search by name and deletion (2026-12-21)
+
+- The datasets list has a **Search datasets by name** box (case and accents ignored, every word must match).
+- `DELETE /api/v1/datasets/{id}` (Administrator or Dataset Administrator with access) deletes a dataset with its
+  videos, searches, candidates, preview clips, review decisions, exports and memberships; the stored files are queued
+  for removal in the same transaction. It answers `409 DATASET_BUSY` while a search, a video job or an export is
+  queued or running. The dataset page has **Delete dataset**, confirmed by typing the dataset name. No database
+  migration.
+
 ### Security and configuration (breaking for explicitly open development scripts)
 
 - **Sign-in is fail-closed by default.** `Settings.auth_required` defaults `true`; `.env.example` sets

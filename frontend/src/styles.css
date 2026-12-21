@@ -1206,6 +1206,15 @@ textarea.input {
 }
 
 /* datasets list */
+.dataset-search {
+  align-items: center;
+  margin-bottom: 16px;
+}
+
+.dataset-search .input {
+  max-width: 420px;
+}
+
 .card-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));

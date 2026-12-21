@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, File, Request, Response, UploadFile, status
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from ..config import Settings
+from ..db import reserve_sqlite_writer
 from ..deps import (
     Principal,
     get_current_principal,
@@ -17,7 +20,20 @@ from ..deps import (
     storage_dep,
 )
 from ..errors import ApiError
-from ..models import Dataset, DatasetMembership, User, UserRole, Video
+from ..models import (
+    Candidate,
+    Dataset,
+    DatasetExport,
+    DatasetMembership,
+    ExportStatus,
+    JobStatus,
+    ProcessingJob,
+    Search,
+    SearchStatus,
+    User,
+    UserRole,
+    Video,
+)
 from ..schemas import (
     DatasetCreate,
     DatasetMemberAdd,
@@ -26,9 +42,13 @@ from ..schemas import (
     VideoOut,
 )
 from ..services.media import MediaProbe
+from ..services.pipeline import engine_job_key, feature_cache_key
 from ..services.storage import LocalStorage
+from ..services.storage_gc import flush_pending_deletions, record_deletions
 from .auth import normalise_email
 from .videos import ingest_video
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/datasets", tags=["datasets"])
 
@@ -109,6 +129,103 @@ def get_dataset(
     dataset = _get_dataset_or_404(session, dataset_id)
     _require_access(session, principal, dataset)
     return dataset
+
+
+@router.delete("/{dataset_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_dataset(
+    dataset_id: int,
+    principal: Principal = Depends(
+        require_roles(UserRole.administrator, UserRole.dataset_admin)
+    ),
+    session: Session = Depends(get_db),
+    storage: LocalStorage = Depends(storage_dep),
+) -> Response:
+    """Delete a dataset with everything derived from it.
+
+    Its videos, searches, candidates, review decisions, exports and memberships go
+    with it (database cascades), and the stored files are queued for removal in
+    the same transaction, as ``DELETE /videos/{id}`` does.  A dataset with a
+    queued or running search or export answers ``409 DATASET_BUSY``: cancel the
+    search or wait for it, then delete.  Members other than Administrators must
+    have access to the dataset; Annotators never delete one.
+    """
+    dataset = _get_dataset_or_404(session, dataset_id)
+    _require_access(session, principal, dataset)
+    # SQLite serializes this writer against a search or export being started.
+    reserve_sqlite_writer(session)
+
+    video_ids = list(session.scalars(select(Video.id).where(Video.dataset_id == dataset_id)))
+    busy_searches = session.scalar(
+        select(func.count()).select_from(Search).where(
+            Search.dataset_id == dataset_id,
+            Search.status.in_((SearchStatus.queued, SearchStatus.running)),
+        )
+    ) or 0
+    busy_jobs = session.scalar(
+        select(func.count()).select_from(ProcessingJob).where(
+            ProcessingJob.video_id.in_(video_ids),
+            ProcessingJob.status.in_((JobStatus.queued, JobStatus.running)),
+        )
+    ) or 0
+    busy_exports = session.scalar(
+        select(func.count()).select_from(DatasetExport).where(
+            DatasetExport.dataset_id == dataset_id,
+            DatasetExport.status.in_((ExportStatus.queued, ExportStatus.running)),
+        )
+    ) or 0
+    if busy_searches or busy_jobs or busy_exports:
+        session.rollback()
+        raise ApiError(
+            409,
+            "DATASET_BUSY",
+            "a search or an export of this dataset is still queued or running; "
+            "cancel it or wait for it to finish, then delete the dataset",
+            {"searches": busy_searches, "jobs": busy_jobs, "exports": busy_exports},
+        )
+
+    video_keys = list(session.scalars(select(Video.storage_key).where(Video.dataset_id == dataset_id)))
+    clip_keys = list(
+        session.scalars(
+            select(Candidate.clip_storage_key).where(
+                Candidate.video_id.in_(video_ids), Candidate.clip_storage_key.is_not(None)
+            )
+        )
+    )
+    export_keys = list(
+        session.scalars(
+            select(DatasetExport.storage_key).where(
+                DatasetExport.dataset_id == dataset_id, DatasetExport.storage_key.is_not(None)
+            )
+        )
+    )
+    job_ids = list(session.scalars(select(ProcessingJob.id).where(ProcessingJob.video_id.in_(video_ids))))
+    # Queue the bytes in this transaction: once the rows are gone, nothing else names them.
+    keys = [*video_keys, *clip_keys, *export_keys]
+    record_deletions(session, keys=keys, reason="dataset")
+    tree_keys = [
+        *(engine_job_key(job_id) for job_id in job_ids),
+        *(feature_cache_key(video_id) for video_id in video_ids),
+    ]
+    record_deletions(session, keys=tree_keys, reason="dataset", is_tree=True)
+    # Export jobs reference their export, not the dataset: drop them with it.
+    session.execute(
+        delete(ProcessingJob).where(
+            ProcessingJob.export_id.in_(
+                select(DatasetExport.id).where(DatasetExport.dataset_id == dataset_id)
+            )
+        )
+    )
+    session.delete(dataset)
+    session.commit()
+    logger.info(
+        "dataset %s deleted by %s: %d video(s), %d export(s)",
+        dataset_id,
+        principal.user.id if principal.user is not None else "api-token",
+        len(video_ids),
+        len(export_keys),
+    )
+    flush_pending_deletions(session, storage, keys=[*keys, *tree_keys])
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/{dataset_id}/members", response_model=list[DatasetMemberOut])

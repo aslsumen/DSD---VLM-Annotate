@@ -361,6 +361,9 @@ export const api = {
 
   createDataset: (name: string) => request<Dataset>("/datasets", { method: "POST", body: { name } }),
 
+  /** Deletes the dataset with its videos, searches, candidates, review decisions and exports. */
+  deleteDataset: (id: number): Promise<void> => request<void>(`/datasets/${id}`, { method: "DELETE" }),
+
   async listSearches(datasetId: number, signal?: AbortSignal): Promise<Search[]> {
     const searches: Search[] = [];
     const limit = 500;

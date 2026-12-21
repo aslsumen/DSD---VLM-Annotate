@@ -498,4 +498,63 @@ c.commit()
     await p.waitForFunction(n => document.querySelectorAll('.cand-list li').length === n, await searchTotal(), {timeout: 20_000});
   });
   console.log('PASS a list that keeps changing gives the known count and offers Retry');
+
+  // Datasets list: search by name, ignoring case and accents.
+  for (const name of ['Kitchen Vidéos QA', 'Warehouse QA']) await s.json('post', '/datasets', 201, {...admin, data: {name}});
+  await context(async (_, p) => {
+    await open(s, p, '#/', await login(s));
+    const cards = p.locator('.dataset-card__name');
+    await cards.filter({hasText: 'Warehouse QA'}).waitFor();
+    const all = await cards.count();
+    const box = p.getByRole('searchbox', {name: 'Search datasets by name'});
+    await box.fill('videos kitchen');
+    await p.getByRole('status').getByText('1 of ' + all + ' datasets').waitFor();
+    assert.deepEqual(await cards.allInnerTexts(), ['Kitchen Vidéos QA']);
+    await box.fill('zzz-no-such-dataset');
+    await p.getByText('No dataset matches this search').waitFor();
+    await p.getByRole('button', {name: 'Clear search'}).click();
+    await p.waitForFunction(n => document.querySelectorAll('.dataset-card__name').length === n, all);
+    assert.equal(await box.inputValue(), '');
+  });
+  console.log('PASS datasets are searched by name, ignoring case and accents');
+
+  // Deleting a dataset: refused while a search runs, then removes videos, searches, decisions and exports.
+  const doomed = await freshFixture();
+  const doomedBase = '/datasets/' + doomed.id;
+  const [candidate] = await s.json('get', '/searches/' + doomed.searchId + '/candidates', 200, admin);
+  await s.call('put', '/candidates/' + candidate.id + '/annotation', 200, {...admin, data: {verdict: 'true_positive'}});
+  const exported = await s.json('post', doomedBase + '/exports', 202, {...admin, data: {}});
+  await s.worker();
+  const running = await s.json('post', doomedBase + '/searches', 202, {...admin, data: {prompt: 'A person waves.', adapter_name: 'mock'}});
+  await context(async (_, p) => {
+    await open(s, p, doomed.hash, await login(s, emailB));
+    await head(p, doomed.name).waitFor();
+    assert.equal(await p.getByRole('button', {name: 'Delete dataset'}).count(), 0);
+  });
+  await context(async (_, p) => {
+    await open(s, p, doomed.hash, await login(s));
+    const remove = p.getByRole('button', {name: 'Delete dataset'});
+    await remove.waitFor();
+    assert.ok(await remove.isDisabled());
+    const busy = await s.json('delete', doomedBase, 409, admin);
+    assert.equal(busy.code, 'DATASET_BUSY');
+    await s.call('post', doomedBase + '/searches/' + running.id + '/cancel', 200, admin);
+    await p.waitForFunction(() => !document.querySelector('.page-header button.btn-danger')?.disabled, null, {timeout: 20_000});
+    await remove.click();
+    await dialog(p).getByText('every review decision and every export of this dataset', {exact: false}).waitFor();
+    const confirm = dialog(p).getByRole('button', {name: 'Delete dataset'});
+    assert.ok(await confirm.isDisabled());
+    await dialog(p).getByLabel('Type ' + doomed.name + ' to confirm').fill('QA');
+    assert.ok(await confirm.isDisabled());
+    await dialog(p).getByLabel('Type ' + doomed.name + ' to confirm').fill(doomed.name);
+    await confirm.click();
+    await p.waitForFunction(() => location.hash === '#/' || location.hash === '');
+    await p.getByRole('heading', {name: 'Datasets'}).waitFor();
+  });
+  await s.call('get', doomedBase, 404, admin);
+  await s.call('get', '/searches/' + doomed.searchId, 404, admin);
+  await s.call('get', '/exports/' + exported.export.id, 404, admin);
+  await s.call('get', '/candidates/' + candidate.id, 404, admin);
+  await s.call('get', base, 200, admin);
+  console.log('PASS dataset deletion waits for running searches, then removes videos, searches, decisions and exports');
 };

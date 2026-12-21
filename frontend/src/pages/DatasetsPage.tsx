@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import { Dialog, EmptyState, ErrorNotice, Frame, Icon, PageHeader, ProgressBar } from "../components/ui";
 import { api, toApiError, type ApiError } from "../lib/api";
+import { matchesDatasetQuery } from "../lib/datasets";
 import { formatDate, percent } from "../lib/format";
 import { useApiData } from "../lib/hooks";
 import { loadHistory } from "../lib/operations";
@@ -131,8 +132,11 @@ export function DatasetsPage() {
   const session = useSession();
   const cards = useApiData((signal) => loadCards(signal), []);
   const [creating, setCreating] = useState(false);
+  const [query, setQuery] = useState("");
 
   const count = cards.data?.length ?? 0;
+  const shown = cards.data?.filter((data) => matchesDatasetQuery(data.dataset.name, query)) ?? [];
+  const filtering = query.trim() !== "";
   const subtitle = cards.data
     ? `${count} ${count === 1 ? "dataset" : "datasets"}${session.canManage ? "" : " assigned to you"}`
     : "Loading datasets…";
@@ -168,11 +172,42 @@ export function DatasetsPage() {
       ) : null}
 
       {cards.data && cards.data.length > 0 ? (
+        <div className="row dataset-search" role="search">
+          <label htmlFor="dataset-search" className="sr-only">Search datasets by name</label>
+          <input
+            id="dataset-search"
+            type="search"
+            className="input"
+            value={query}
+            maxLength={200}
+            placeholder="Search datasets by name"
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          {filtering ? (
+            <span className="muted small" role="status">
+              {shown.length} of {count} {count === 1 ? "dataset" : "datasets"}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
+      {shown.length > 0 ? (
         <div className="card-grid">
-          {cards.data.map((data) => (
+          {shown.map((data) => (
             <DatasetCard key={data.dataset.id} data={data} />
           ))}
         </div>
+      ) : null}
+
+      {cards.data && cards.data.length > 0 && shown.length === 0 ? (
+        <Frame className="empty-frame">
+          <EmptyState title="No dataset matches this search">
+            No dataset name contains “{query.trim()}”.{" "}
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setQuery("")}>
+              Clear search
+            </button>
+          </EmptyState>
+        </Frame>
       ) : null}
 
       {cards.data && cards.data.length === 0 ? (
