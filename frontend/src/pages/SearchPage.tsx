@@ -2,7 +2,7 @@
  * Search status (DET-3, NFR-9; Design Description v1.2, 4.4 and 5.3):
  * queued → running → done, or failed / partial, with one row per video job.
  */
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 
 import { JobStages } from "../components/JobStages";
 import { ErrorNotice, Frame, Loading, Notice, PageHeader, ProgressBar, SearchChip } from "../components/ui";
@@ -29,9 +29,19 @@ const JOB_LABEL: Record<Job["status"], string> = {
 
 export function SearchPage({ datasetId, searchId }: { datasetId: number; searchId: number }) {
   const session = useSession();
-  const data = useApiData((signal) => loadSearch(datasetId, searchId, signal), [datasetId, searchId]);
+  // Each load is numbered when it starts, so an action can wait for data read after it.
+  const loadsStarted = useRef(0);
+  const data = useApiData(async (signal) => {
+    const generation = ++loadsStarted.current;
+    return { ...(await loadSearch(datasetId, searchId, signal)), generation };
+  }, [datasetId, searchId]);
   const [actionError, setActionError] = useState<ApiError | null>(null);
   const [changing, setChanging] = useState(false);
+  // After an action, its buttons stay disabled until a load started after the response
+  // arrives (or fails): the page still shows the counts read before it, such as new videos.
+  const [awaitedLoad, setAwaitedLoad] = useState<number | null>(null);
+  const refreshPending = awaitedLoad !== null && !data.error && (data.data?.generation ?? 0) < awaitedLoad;
+  const busy = changing || refreshPending;
   // Which video rows show their stage list; kept by search-video id so polling does not collapse them.
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
   const toggleStages = (id: number) =>
@@ -45,7 +55,7 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
   useStatusPolling(data, active, 2500);
   // Finished searches stop polling. Check for uploads when returning to the tab.
   useEffect(() => {
-    if (active || changing || data.loading || !data.data) return;
+    if (active || busy || data.loading || !data.data) return;
     const onVisible = () => {
       if (document.visibilityState === "visible") reload();
     };
@@ -55,9 +65,10 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onVisible);
     };
-  }, [active, changing, data.loading, data.data, reload]);
+  }, [active, busy, data.loading, data.data, reload]);
 
   async function changeSearch(kind: "retry" | "cancel" | "extend") {
+    if (busy) return;
     setChanging(true);
     setActionError(null);
     try {
@@ -67,6 +78,7 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
       // Another tab or a double click already queued the new videos: the reload shows them.
       if (!(kind === "extend" && error.code === "SEARCH_UP_TO_DATE")) setActionError(error);
     } finally {
+      setAwaitedLoad(loadsStarted.current + 1);
       setChanging(false);
       reload();
     }
@@ -150,9 +162,9 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
         actions={
           session.canManage && (active || retryable || extendable) ? (
             <div className="row">
-              {active && <button className="btn btn-secondary" disabled={changing} onClick={() => void changeSearch("cancel")}>Cancel search</button>}
-              {retryable && <button className="btn btn-secondary" disabled={changing} onClick={() => void changeSearch("retry")}>{retryLabel}</button>}
-              {extendable && <button className="btn btn-primary" disabled={changing} onClick={() => void changeSearch("extend")}>{extendActionLabel(newVideos)}</button>}
+              {active && <button className="btn btn-secondary" disabled={busy} onClick={() => void changeSearch("cancel")}>Cancel search</button>}
+              {retryable && <button className="btn btn-secondary" disabled={busy} onClick={() => void changeSearch("retry")}>{retryLabel}</button>}
+              {extendable && <button className="btn btn-primary" disabled={busy} onClick={() => void changeSearch("extend")}>{extendActionLabel(newVideos)}</button>}
             </div>
           ) : null
         }

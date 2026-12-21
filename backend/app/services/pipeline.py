@@ -28,6 +28,7 @@ from ..adapters import (
     VLMAdapter,
 )
 from ..config import Settings
+from ..db import reserve_sqlite_writer
 from ..errors import ApiError
 from ..frames import frame_edge, frame_span
 from ..job_stages import StageRecorder
@@ -1617,6 +1618,21 @@ def _recompute_search_status(session: Session, search_id: int) -> Search | None:
     return search
 
 
+def _lock_search(session: Session, search_id: int) -> None:
+    """Take the Search row before deriving it, the lock ``extend_search`` takes too.
+
+    Deriving reads the SearchVideo rows and writes the parent in one transaction.
+    Without the lock, an extension can commit new queued videos between that read
+    and the write, and the write would then publish a terminal status computed
+    before them. PostgreSQL locks the parent row; SQLite ignores ``FOR UPDATE``,
+    so the writer is reserved there instead.
+    """
+    reserve_sqlite_writer(session)
+    session.execute(
+        select(Search.id).where(Search.id == search_id).with_for_update()
+    )
+
+
 def _settle_search_status(
     session: Session, search_id: int, *, max_rounds: int = 3, commit: bool = True
 ) -> Search | None:
@@ -1638,14 +1654,20 @@ def _settle_search_status(
     aggregate inside their *own* transaction (``DELETE /videos/{id}``): the
     search is then derived in place, without committing or expiring, so a
     failure rolls the delete and the derived status back together.
+
+    Each derivation holds the Search lock from the read to the commit
+    (:func:`_lock_search`), so an extension that queues new videos is either
+    fully visible to it or waits until its result is committed.
     """
     if not commit:
+        _lock_search(session, search_id)
         return _recompute_search_status(session, search_id)
     session.commit()
     previous: SearchStatus | None = None
     search: Search | None = None
     for _ in range(max_rounds):
         session.expire_all()
+        _lock_search(session, search_id)
         search = _recompute_search_status(session, search_id)
         if search is None:
             return None

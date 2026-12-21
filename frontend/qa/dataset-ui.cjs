@@ -526,8 +526,32 @@ c.commit()
   await context(async (_, p) => {
     await open(s, p, grown.search, await login(s));
     await p.getByText('videos already processed are not run again', {exact: false}).waitFor();
-    await p.getByRole('button', {name: 'Run on 1 new video'}).click();
+    // The 202 arrives but the refresh after it is held: the page still shows "1 new video",
+    // and the button must stay disabled so that a second click sends no second POST.
+    let posts = 0, holding = false, releaseDetail, heldDetail;
+    const detailHeld = new Promise(resolve => { heldDetail = resolve; });
+    const detailReleased = new Promise(resolve => { releaseDetail = resolve; });
+    await p.route(url => url.pathname.endsWith('/searches/' + grown.searchId + '/extend'), async route => {
+      posts += 1;
+      const response = await route.fetch();
+      holding = true;
+      await route.fulfill({response});
+    });
+    await p.route(url => url.pathname.endsWith('/searches/' + grown.searchId), async route => {
+      if (holding && route.request().method() === 'GET') { heldDetail(); await detailReleased; }
+      await route.continue();
+    });
+    const run = p.getByRole('button', {name: 'Run on 1 new video'});
+    await run.click();
+    await detailHeld;
+    assert.equal(await run.isDisabled(), true, 'the action is enabled again before the refreshed data');
+    await run.dispatchEvent('click');
+    await p.waitForTimeout(300);
+    assert.equal(posts, 1);
+    releaseDetail();
     await p.getByRole('button', {name: /^Run on/}).waitFor({state: 'detached'});
+    assert.equal(posts, 1);
+    await p.unrouteAll({behavior: 'ignoreErrors'});
     await p.locator('.table tbody tr').filter({hasText: 'synthetic-later.mp4'}).waitFor();
     assert.equal(await p.getByText('not part of this search yet', {exact: false}).count(), 0);
     const extended = await detail();

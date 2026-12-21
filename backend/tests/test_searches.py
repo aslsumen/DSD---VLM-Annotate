@@ -2536,6 +2536,72 @@ def test_extend_reopens_search_before_first_commit_is_visible(client, worker, mo
     assert observed == [("running", 1, None)]
 
 
+def test_worker_cannot_publish_a_stale_terminal_status_over_an_extension(
+    client, worker, monkeypatch
+) -> None:
+    """A worker that derived ``done`` before an extension must not commit it afterwards.
+
+    The worker pauses right after deriving ``done`` for the original video, and the
+    extension is sent during that pause. Every derivation, and the end state, is
+    checked from an independent session: a committed terminal search must never sit
+    next to a queued video, or clients stop polling before the new video runs.
+    """
+    from threading import Event, Thread
+
+    dataset = _create_dev_dataset(client, "Stale aggregate")["id"]
+    _upload_dataset_video(client, dataset, "first.mp4")
+    search = _launch_search(client, dataset)["id"]
+    _upload_dataset_video(client, dataset, "later.mp4")
+
+    original = pipeline._recompute_search_status
+    paused, resume, extended = Event(), Event(), Event()
+    violations: list[tuple[str, list[str]]] = []
+
+    def committed_state() -> tuple[str, list[str]]:
+        with db.SessionLocal() as peer:
+            status = peer.get(Search, search).status
+            rows = peer.scalars(select(SearchVideo.status).where(SearchVideo.search_id == search))
+            return status.value, sorted(row.value for row in rows)
+
+    def check() -> None:
+        status, rows = committed_state()
+        if status in {"done", "failed", "partial"} and "queued" in rows:
+            violations.append((status, rows))
+
+    def gated(session, search_id):
+        check()
+        derived = original(session, search_id)
+        if derived is not None and derived.status == SearchStatus.done and not paused.is_set():
+            paused.set()
+            assert resume.wait(10), "the test never resumed the worker"
+        return derived
+
+    monkeypatch.setattr(pipeline, "_recompute_search_status", gated)
+    responses = []
+
+    def extend() -> None:
+        responses.append(_extend(client, dataset, search))
+        extended.set()
+
+    run = Thread(target=worker.run_once)
+    run.start()
+    assert paused.wait(10), "the worker never derived done"
+    extension = Thread(target=extend)
+    extension.start()
+    # With serialized aggregates the extension waits for the worker's write lock.
+    extended.wait(1)
+    resume.set()
+    run.join(15)
+    extension.join(15)
+    assert not run.is_alive() and not extension.is_alive()
+    check()
+
+    assert [response.status_code for response in responses] == [202]
+    assert violations == []
+    detail = _search_detail(client, search)
+    assert (detail["status"], detail["queued_videos"], detail["finished_at"]) == ("running", 1, None)
+
+
 def test_extend_does_not_mask_unrelated_integrity_errors(client, monkeypatch) -> None:
     from app.api import searches
     from sqlalchemy.exc import IntegrityError
