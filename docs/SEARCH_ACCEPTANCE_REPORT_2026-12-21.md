@@ -3,7 +3,8 @@
 **Date:** 2026-12-21  
 **Tracking issue:** [aslsumen/DSD---VLM-Annotate#120](https://github.com/aslsumen/DSD---VLM-Annotate/issues/120)  
 **Base commit:** `main` @ `55061ee`  
-**Machine-readable evidence:** [docs/evidence/issue-120-search-acceptance-20261221.json](evidence/issue-120-search-acceptance-20261221.json)
+**Machine-readable evidence:** [docs/evidence/issue-120-search-acceptance-20261221.json](evidence/issue-120-search-acceptance-20261221.json)  
+**Screenshot evidence:** [docs/evidence/issue-120-screenshots/](evidence/issue-120-screenshots/)
 
 This report consolidates all empirical verification performed across the New Search page, Adapter Selector, Auto-Refine Prompt, Search Progress & Job Controls, Dataset Search History, 5-container video ingestion, and **real AI long-video runs (5, 10, 20, and 30 minutes)** on both **`Gemini 3.5 Flash-Lite`** (default `1.0 fps` with cooperative `429` backoff fix, plus `0.2 fps` Free-Tier comparison) and **`VideoJev-4B`** (real GPU worker on an **NVIDIA GeForce RTX 3070 Laptop GPU, 8 GB**).
 
@@ -50,6 +51,14 @@ Source clip: 15-second segment extracted from `youcook2_potstickers` (`1280×720
 
 *Honest compatibility note:* Matroska/WebM containers do not produce a probe-time frame index (`frame_count=null`), so `ReviewPage` automatically uses seconds mode. `.mkv` decoded cleanly in Chromium, though native `<video>` playback may still vary in Safari/Firefox.
 
+### Screenshots
+
+| Dataset table (all 5 formats ready) | Browser file-picker upload (`.mov`, `.webm`, `.mkv`) |
+|---|---|
+| ![Dataset table showing all five video formats ready](evidence/issue-120-screenshots/formats_dataset_table.png) | ![Real browser file-picker upload of .mov, .webm, and .mkv](evidence/issue-120-screenshots/ws2_dataset_uploaded_nonmp4.png) |
+| **Chromium playback & seek — `.webm`** | **Chromium playback & seek — `.mkv`** |
+| ![Chromium ReviewPage playback for .webm](evidence/issue-120-screenshots/format_review_webm.png) | ![Chromium ReviewPage playback for .mkv](evidence/issue-120-screenshots/format_review_mkv.png) |
+
 ---
 
 ## 4. Workstream 1 — New Search Page, Adapter Selector & Auto-Refine Prompt
@@ -74,6 +83,16 @@ Source clip: 15-second segment extracted from `youcook2_potstickers` (`1280×720
   - **`VideoJev-4B` (local GPU):** Processes overlapping sliding windows locally, keeps the model loaded across jobs with a disk feature cache, and emits **dense continuous per-timestamp/cell probabilities** (`score_times` + `score_bounds`). The engine fuses windows, runs a refining pass, streams live stage progress, and returns exhaustive candidate intervals.
   - **`Gemini` (cloud API):** Uses `ffmpeg` to sample JPEG frames (default `1.0 fps`, max side `512 px`, bounded batches with explicit timestamps) and asks `generateContent` for **discrete structured JSON intervals** `{ start_seconds, end_seconds, confidence, description }`, which the adapter validates and clamps to video bounds.
 
+### Screenshots
+
+| All 3 adapters available (`gamebook` API) | VideoJev-4B `0.1.0` available & default |
+|---|---|
+| ![New Search with Mock, Gemini, and VideoJev-4B all available](evidence/issue-120-screenshots/all_three_adapters_available.png) | ![New Search showing VideoJev-4B 0.1.0 available and default](evidence/issue-120-screenshots/vj_new_search_available.png) |
+| **Live default `Improve prompt` preview (`4,855 ms`)** | **Live custom instruction preview (`1,322 ms`)** |
+| ![Live Gemini default Improve prompt preview](evidence/issue-120-screenshots/ws1_improve_prompt_default_live.png) | ![Live Gemini custom instruction Improve prompt preview](evidence/issue-120-screenshots/ws1_improve_prompt_custom_live.png) |
+| **Rate-limit error handling (`429`, prompt preserved)** | **Mobile layout (`390×844`, zero overflow)** |
+| ![Improve prompt 429 error keeping original prompt unchanged](evidence/issue-120-screenshots/ws1_improve_prompt_error_429.png) | ![New Search mobile layout at 390x844](evidence/issue-120-screenshots/ws1_new_search_gemini_mobile.png) |
+
 ---
 
 ## 5. Workstreams 2 & 4 — Search Progress, Job Controls, History & Large+Small Batch
@@ -94,6 +113,16 @@ Verified on a mixed real batch of **`cooking_1m.mp4` (`60.06 s`, `6.34 MB`)** + 
 - **Per-video staged progress on server clock:** Jobs persist compact `stages_json` snapshots throttled to ~1 s (window/cache/resumed counts and cut vs. model split); UI elapsed time and ETA derive from `server_now` to avoid client clock skew.
 - **Progressive review & state persistence:** Each video commits candidates as soon as its own job finishes, so reviewers can start accepting/rejecting completed clips immediately while longer videos continue running, and leave/return anytime.
 - **Cooperative cancel & CAS retry:** Cancel immediately marks jobs `canceled` (running workers exit at the next fence check) and renders **Canceled** consistently across search detail and dataset history; **Retry canceled / Retry failed & canceled** uses compare-and-swap to restart only stopped videos.
+
+### Screenshots
+
+| `1m` done + `20m` queued: expanded `Stages` | Progressive review while `20m` stays queued |
+|---|---|
+| ![1m done and 20m queued with expanded Stages panel](evidence/issue-120-screenshots/ws4_short_done_long_queued_stages.png) | ![Reviewing 1m candidates while cs106a_20m.mp4 is still queued](evidence/issue-120-screenshots/ws4_progressive_review_while_20m_queued.png) |
+| **Dataset history showing `Canceled` & `Partial`** | **Search detail showing `Canceled` & `Retry canceled`** |
+| ![Dataset search history displaying Canceled and Partial](evidence/issue-120-screenshots/ws2_history_canceled.png) | ![Search detail displaying Search canceled and Retry canceled](evidence/issue-120-screenshots/ws2_search_canceled.png) |
+| **Mid-batch cancel (`Partial`, `1 canceled`)** | **`Retry canceled` completed as `Done` (`11` cands)** |
+| ![Mixed batch after mid-batch cancel showing Partial](evidence/issue-120-screenshots/ws4_after_midbatch_cancel.png) | ![Mixed batch completed as Done after Retry canceled](evidence/issue-120-screenshots/ws4_retry_done_20m.png) |
 
 ---
 
@@ -117,6 +146,18 @@ All primary long-video benchmarks below were executed on **`gamebook`** (`NVIDIA
 - At `VLM_GEMINI_FRAME_FPS=0.2` (1 request per video, TPM window cleared): `20m` succeeded in **`36.4 s`** (`255,607` prompt tokens, `17` cands; `19 s` title card **FP**, `31 s` empty-handed **FP**); `30m` succeeded in **`71.6 s`** (`383,287` prompt tokens, `9` cands; **`62 s` TRUE HIT** holding handouts, `25 s` desk **FP**).
 - *Operational takeaway:* The new cooperative per-batch `429` backoff lets default `1.0 fps` complete even **30-minute** videos cleanly on the Free Tier. Note that `1.0 fps` produces more granular recall bursts (`40–71` candidates on long lectures), so human review handles false positives from handouts resting on the desk or mentioned on the chalkboard.
 
+#### Visual Evidence — Gemini
+
+| `cs106a_10m.mp4` (`1.0 fps`) — DONE (`42.5 s`, 2 cands) | `cs106a_20m.mp4` (`1.0 fps`) — DONE (`178.9 s`, 40 cands) |
+|---|---|
+| ![Gemini 1.0 fps 10m DONE on gamebook](evidence/issue-120-screenshots/gb_gemini_1fps_10m_done.png) | ![Gemini 1.0 fps 20m DONE on gamebook](evidence/issue-120-screenshots/gb_gemini_1fps_20m_done.png) |
+| **`cs106a_30m.mp4` (`1.0 fps`) — DONE (`288.3 s`, 71 cands)** | **TRUE HIT — `20m` @ `334 s` (`1.0 fps`, lifting handout)** |
+| ![Gemini 1.0 fps 30m DONE on gamebook](evidence/issue-120-screenshots/gb_gemini_1fps_30m_done.png) | ![Gemini 1.0 fps 20m candidate at 334s lifting white handout](evidence/issue-120-screenshots/gb_gem1fps_20m_c2_334s.jpg) |
+| **TRUE HIT — `30m` @ `62 s` (`0.2 fps`, holding handouts)** | **FP — `10m` @ `585 s` (`1.0 fps`, `"4 handouts"` on board)** |
+| ![Gemini 0.2 fps 30m candidate at 62s holding handouts](evidence/issue-120-screenshots/gemini_02fps_30m_cand2_62s.jpg) | ![Gemini 1.0 fps 10m false positive at 585s near board text](evidence/issue-120-screenshots/gb_gem1fps_10m_c2_585s.jpg) |
+| **FP — `30m` @ `480 s` (`1.0 fps`, handouts on desk)** | |
+| ![Gemini 1.0 fps 30m false positive at 480s handouts on desk](evidence/issue-120-screenshots/gb_gem1fps_30m_c1_480s.jpg) | |
+
 ### 6.2 VideoJev-4B (`gamebook` RTX 3070 Laptop GPU, 8 GB VRAM)
 
 | Video | Duration | Size | Model State | Total Elapsed | Stage Split (`Prep / Scan / Refine / Clips`) | Windows (`Coarse / Refine`) | Peak VRAM | OOM / Failed | Candidates & Honest Quality Spot-Check |
@@ -131,6 +172,16 @@ All primary long-video benchmarks below were executed on **`gamebook`** (`NVIDIA
   - `POST /datasets/1/searches/3/retry` → **HTTP `202`** in **`42 ms`** (`status: "queued"`, `queued_videos: 1`).
 - **Close/reopen survival:** Browser contexts were closed and reopened mid-run on 20m and 30m VideoJev jobs and all Gemini jobs; all workers completed cleanly with zero dropped state.
 - **Note on candidate readiness:** Both adapters currently persist candidates at job completion for a single video; progressive review operates at video granularity within multi-video batches.
+
+#### Visual Evidence — VideoJev-4B
+
+| `cooking_5m.mp4` — live GPU stages (cold load) | `cooking_5m.mp4` — DONE (`402.5 s`, 5 cands, `6.96 GB`) |
+|---|---|
+| ![VideoJev-4B cooking_5m live stages on RTX 3070](evidence/issue-120-screenshots/vj_cooking_5m_live_stages.png) | ![VideoJev-4B cooking_5m DONE on RTX 3070](evidence/issue-120-screenshots/vj_cooking_5m_done.png) |
+| **`cs106a_20m.mp4` — DONE (`780.7 s`, 8 cands, `6.72 GB`)** | **`cs106a_30m.mp4` — DONE (`1,063.1 s`, 13 cands, `6.72 GB`)** |
+| ![VideoJev-4B cs106a_20m DONE on RTX 3070](evidence/issue-120-screenshots/vj_cs106a_20m_done.png) | ![VideoJev-4B cs106a_30m DONE on RTX 3070](evidence/issue-120-screenshots/vj_cs106a_30m_done.png) |
+| **TRUE HIT — `cooking_5m` @ `116 s` (folding dumpling)** | **TRUE HIT — `cs106a_10m/20m/30m` @ `157 s` (handouts)** |
+| ![VideoJev-4B cooking_5m candidate at 116s folding dumpling wrapper](evidence/issue-120-screenshots/vj_cooking5m_cand2_116s.jpg) | ![VideoJev-4B cs106a candidate at 157s holding handouts](evidence/issue-120-screenshots/vj_cs106a_10m_cand2_157s.jpg) |
 
 ---
 
