@@ -4,17 +4,18 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, Query, status
-from sqlalchemy import Select, func, select, update
+from sqlalchemy import Row, Select, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ..access import lock_dataset
 from ..adapters.registry import get_adapter
 from ..config import Settings
-from ..db import reserve_sqlite_writer
 from ..deps import (
     Principal,
     get_current_principal,
@@ -94,80 +95,27 @@ def _auto_title(prompt: str) -> str:
     return head.rstrip(" ,;:") or head
 
 
+_VIDEO_COLUMNS = (
+    SearchVideo,
+    ProcessingJob.progress,
+    ProcessingJob.started_at,
+    ProcessingJob.finished_at,
+    ProcessingJob.status.label("job_status"),
+)
+
+
 def _aggregate_many(
     session: Session, search_ids: list[int], principal: Principal
 ) -> dict[int, dict[str, int | float]]:
     """Per-search video-status, candidate and progress counts, in a constant number of queries."""
-    counts: dict[int, dict[str, int | float]] = {
-        search_id: {
-            "total_videos": 0,
-            "queued_videos": 0,
-            "running_videos": 0,
-            "done_videos": 0,
-            "failed_videos": 0,
-            "canceled_videos": 0,
-            "candidates_total": 0,
-            "reviewed_total": 0,
-            "progress": 0.0,
-            "started_at": None,
-            "elapsed_seconds": 0.0,
-        }
-        for search_id in search_ids
-    }
     if not search_ids:
-        return counts
+        return {}
     rows = session.execute(
-        select(
-            SearchVideo,
-            ProcessingJob.progress,
-            ProcessingJob.started_at,
-            ProcessingJob.finished_at,
-            ProcessingJob.status,
-        )
+        select(*_VIDEO_COLUMNS)
         .outerjoin(ProcessingJob, ProcessingJob.id == SearchVideo.job_id)
         .where(SearchVideo.search_id.in_(search_ids))
     )
-    field_by_status = {
-        SearchVideoStatus.queued: "queued_videos",
-        SearchVideoStatus.running: "running_videos",
-        SearchVideoStatus.done: "done_videos",
-        SearchVideoStatus.failed: "failed_videos",
-    }
-    progress_sum: dict[int, float] = dict.fromkeys(search_ids, 0.0)
-    starts: dict[int, datetime] = {}
-    finishes: dict[int, datetime] = {}
-    for row, job_progress, job_started, job_finished, job_status in rows:
-        bucket = counts.get(row.search_id)
-        if bucket is None:  # pragma: no cover - guarded by the filter above
-            continue
-        bucket["total_videos"] += 1
-        bucket[field_by_status[row.status]] += 1
-        if row.status is SearchVideoStatus.failed and job_status == JobStatus.canceled:
-            bucket["canceled_videos"] += 1
-        if row.status in (SearchVideoStatus.done, SearchVideoStatus.failed):
-            progress_sum[row.search_id] += 1.0
-        elif row.status is SearchVideoStatus.running:
-            progress_sum[row.search_id] += min(max(job_progress or 0.0, 0.0), 1.0)
-        if job_started is not None:
-            current = starts.get(row.search_id)
-            if current is None or job_started < current:
-                starts[row.search_id] = job_started
-        if job_finished is not None:
-            current = finishes.get(row.search_id)
-            if current is None or job_finished > current:
-                finishes[row.search_id] = job_finished
-    for search_id, bucket in counts.items():
-        if bucket["total_videos"]:
-            bucket["progress"] = progress_sum[search_id] / bucket["total_videos"]
-        started = starts.get(search_id)
-        bucket["started_at"] = started
-        if started is not None:
-            terminal = (
-                bucket["queued_videos"] == 0 and bucket["running_videos"] == 0
-            )
-            end = finishes.get(search_id) if terminal else None
-            end = end or utcnow()
-            bucket["elapsed_seconds"] = round(max(0.0, (end - started).total_seconds()), 1)
+    counts = _video_counts(search_ids, rows)
     for search_id, total in session.execute(
         select(Candidate.search_id, func.count())
         .where(Candidate.search_id.in_(search_ids))
@@ -199,9 +147,70 @@ def _with_counts(search: Search, counts: dict[str, int | float]) -> SearchOut:
     return out
 
 
-def _aggregate(session: Session, search: Search, principal: Principal) -> SearchOut:
-    counts = _aggregate_many(session, [search.id], principal)[search.id]
-    return _with_counts(search, counts)
+def _video_counts(
+    search_ids: list[int], rows: Iterable[Row],
+) -> dict[int, dict[str, int | float]]:
+    """Derive progress and timing from the video rows returned by the caller."""
+    counts: dict[int, dict[str, int | float]] = {
+        search_id: {
+            "total_videos": 0,
+            "queued_videos": 0,
+            "running_videos": 0,
+            "done_videos": 0,
+            "failed_videos": 0,
+            "canceled_videos": 0,
+            "candidates_total": 0,
+            "reviewed_total": 0,
+            "progress": 0.0,
+            "started_at": None,
+            "elapsed_seconds": 0.0,
+        }
+        for search_id in search_ids
+    }
+    field_by_status = {
+        SearchVideoStatus.queued: "queued_videos",
+        SearchVideoStatus.running: "running_videos",
+        SearchVideoStatus.done: "done_videos",
+        SearchVideoStatus.failed: "failed_videos",
+    }
+    progress_sum: dict[int, float] = dict.fromkeys(search_ids, 0.0)
+    starts: dict[int, datetime] = {}
+    finishes: dict[int, datetime] = {}
+    for result in rows:
+        row = result.SearchVideo
+        job_started, job_finished = result.started_at, result.finished_at
+        bucket = counts.get(row.search_id)
+        if bucket is None:  # pragma: no cover - guarded by the filter above
+            continue
+        bucket["total_videos"] += 1
+        bucket[field_by_status[row.status]] += 1
+        if row.status is SearchVideoStatus.failed and result.job_status == JobStatus.canceled:
+            bucket["canceled_videos"] += 1
+        if row.status in (SearchVideoStatus.done, SearchVideoStatus.failed):
+            progress_sum[row.search_id] += 1.0
+        elif row.status is SearchVideoStatus.running:
+            progress_sum[row.search_id] += min(max(result.progress or 0.0, 0.0), 1.0)
+        if job_started is not None:
+            current = starts.get(row.search_id)
+            if current is None or job_started < current:
+                starts[row.search_id] = job_started
+        if job_finished is not None:
+            current = finishes.get(row.search_id)
+            if current is None or job_finished > current:
+                finishes[row.search_id] = job_finished
+    for search_id, bucket in counts.items():
+        if bucket["total_videos"]:
+            bucket["progress"] = progress_sum[search_id] / bucket["total_videos"]
+        started = starts.get(search_id)
+        bucket["started_at"] = started
+        if started is not None:
+            terminal = (
+                bucket["queued_videos"] == 0 and bucket["running_videos"] == 0
+            )
+            end = finishes.get(search_id) if terminal else None
+            end = end or utcnow()
+            bucket["elapsed_seconds"] = round(max(0.0, (end - started).total_seconds()), 1)
+    return counts
 
 
 def _new_videos_stmt(search: Search) -> Select[tuple[Video]]:
@@ -225,19 +234,50 @@ def _new_videos_stmt(search: Search) -> Select[tuple[Video]]:
 
 
 def _detail(session: Session, search: Search, principal: Principal) -> SearchDetailOut:
-    """Full search payload: aggregate counts plus one row per SearchVideo."""
-    agg = _aggregate(session, search, principal)
-    out = SearchDetailOut(**agg.model_dump())
-    out.new_videos = session.scalar(_new_videos_stmt(search).with_only_columns(func.count(Video.id))) or 0
-    out.videos = [
-        SearchVideoOut.model_validate(sv)
-        for sv in session.scalars(
-            select(SearchVideo)
-            .where(SearchVideo.search_id == search.id)
-            .order_by(SearchVideo.video_id)
+    """Read mutable parent fields, counts and videos in one database snapshot.
+
+    An extension can commit between any two SELECTs, even in a PostgreSQL
+    READ COMMITTED transaction. Keep immutable creation metadata on the
+    original object and avoid repeating its potentially large request scope.
+    """
+    new_videos = _new_videos_stmt(search).with_only_columns(func.count(Video.id))
+    candidates = select(func.count(Candidate.id)).where(Candidate.search_id == search.id)
+    reviewed = (
+        select(func.count(func.distinct(Candidate.id)))
+        .join(Annotation, viewer_join_condition(principal))
+        .where(Candidate.search_id == search.id)
+    )
+    rows = session.execute(
+        select(
+            *_VIDEO_COLUMNS,
+            Search.status.label("search_status"),
+            Search.finished_at.label("search_finished_at"),
+            Search.error_message.label("search_error"),
+            new_videos.correlate(None).scalar_subquery().label("new_videos"),
+            candidates.scalar_subquery().label("candidates_total"),
+            reviewed.scalar_subquery().label("reviewed_total"),
         )
-    ]
-    return out
+        .select_from(Search)
+        .outerjoin(SearchVideo, SearchVideo.search_id == Search.id)
+        .outerjoin(ProcessingJob, ProcessingJob.id == SearchVideo.job_id)
+        .where(Search.id == search.id)
+        .order_by(SearchVideo.video_id)
+        .execution_options(populate_existing=True)
+    ).all()
+    if not rows:
+        raise ApiError(404, "SEARCH_NOT_FOUND", f"search {search.id} does not exist")
+    first = rows[0]
+    videos = [row for row in rows if row.SearchVideo is not None]
+    counts = _video_counts([search.id], videos)[search.id]
+    out = _with_counts(search, counts)
+    out.status = first.search_status
+    out.finished_at = first.search_finished_at
+    out.error_message = first.search_error
+    out.candidates_total, out.reviewed_total = first.candidates_total, first.reviewed_total
+    return SearchDetailOut(
+        **out.model_dump(), new_videos=first.new_videos,
+        videos=[SearchVideoOut.model_validate(row.SearchVideo) for row in videos],
+    )
 
 
 def _legacy_initial_video_ids(session: Session, search: Search) -> list[int]:
@@ -361,9 +401,7 @@ def create_search(
         default=None, alias="Idempotency-Key", max_length=100
     ),
 ) -> SearchDetailOut:
-    dataset = session.get(Dataset, dataset_id)
-    if dataset is None:
-        raise ApiError(404, "DATASET_NOT_FOUND", f"dataset {dataset_id} does not exist")
+    dataset = lock_dataset(session, dataset_id)
     _require_access(session, principal, dataset)
 
     # None = "every ready video"; a list is compared on replay to detect a
@@ -462,9 +500,12 @@ def create_search(
                     status=SearchVideoStatus.queued,
                 )
             )
+    # An empty search is immediately deletable. Read the response while the
+    # dataset lock still covers both the parent and its last pending video.
+    session.flush()
+    detail = _detail(session, search, principal)
     session.commit()
-    session.refresh(search)
-    return _detail(session, search, principal)
+    return detail
 
 
 @router.get("/datasets/{dataset_id}/searches", response_model=list[SearchOut])
@@ -737,11 +778,10 @@ def extend_search(
     search = _search_or_404(session, search_id)
     if search.dataset_id != dataset_id:
         raise ApiError(404, "SEARCH_NOT_FOUND", f"search {search_id} does not exist")
-    _require_search_access(session, principal, search)
-
-    # Serialize extensions before reading eligibility. PostgreSQL locks the parent
-    # row; SQLite ignores FOR UPDATE, so reserve the writer there instead.
-    reserve_sqlite_writer(session)
+    # Take the dataset before the search. Deleting a video takes the exclusive
+    # dataset lock before collecting affected searches, including new links.
+    dataset = lock_dataset(session, dataset_id)
+    _require_access(session, principal, dataset)
     search = session.scalar(
         select(Search).where(Search.id == search_id).with_for_update()
         .execution_options(populate_existing=True)

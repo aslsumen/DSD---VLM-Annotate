@@ -2670,3 +2670,72 @@ def test_extend_unavailable_original_adapter_queues_nothing(client, monkeypatch)
     assert response.status_code == 409
     assert response.json()["code"] == "ADAPTER_UNAVAILABLE"
     assert _count_rows(ProcessingJob) == 1
+
+
+def test_detail_includes_extension_committed_after_initial_lookup(client, worker, monkeypatch):
+    from app.api import searches
+
+    dataset = _create_dev_dataset(client)["id"]
+    _upload_dataset_video(client, dataset)
+    search = _launch_search(client, dataset)["id"]
+    assert worker.run_once()
+    _upload_dataset_video(client, dataset, "later.mp4")
+    original = searches._new_videos_stmt
+
+    def extend_during_read(parent):
+        monkeypatch.setattr(searches, "_new_videos_stmt", original)
+        assert _extend(client, dataset, search).status_code == 202
+        return original(parent)
+
+    monkeypatch.setattr(searches, "_new_videos_stmt", extend_during_read)
+    detail = _search_detail(client, search)
+    assert detail["status"] == "running"
+    assert detail["finished_at"] is None
+    assert detail["total_videos"] == len(detail["videos"]) == 2
+    assert detail["done_videos"] == detail["queued_videos"] == 1
+    assert detail["new_videos"] == 0
+
+
+def test_extension_waits_for_video_deletion_inventory(client, worker, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from app.api import searches, videos
+
+    dataset = _create_dev_dataset(client)["id"]
+    _upload_dataset_video(client, dataset)
+    search = _launch_search(client, dataset)["id"]
+    assert worker.run_once()
+    later = _upload_dataset_video(client, dataset, "later.mp4")["id"]
+    inventoried, extending, resume = Event(), Event(), Event()
+    refresh = videos.refresh_searches_for_video
+    lock = searches.lock_dataset
+
+    def pause_deletion(*args, **kwargs):
+        ids = refresh(*args, **kwargs)
+        assert ids == []
+        inventoried.set()
+        assert resume.wait(10)
+        return ids
+
+    def extension_started(*args, **kwargs):
+        extending.set()
+        return lock(*args, **kwargs)
+
+    monkeypatch.setattr(videos, "refresh_searches_for_video", pause_deletion)
+    monkeypatch.setattr(searches, "lock_dataset", extension_started)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        deletion = pool.submit(client.delete, f"/api/v1/videos/{later}")
+        try:
+            assert inventoried.wait(10)
+            extension = pool.submit(_extend, client, dataset, search)
+            assert extending.wait(10)
+        finally:
+            resume.set()
+        assert deletion.result(timeout=10).status_code == 204
+        response = extension.result(timeout=10)
+        assert response.status_code == 409 and response.json()["code"] == "SEARCH_UP_TO_DATE"
+    detail = _search_detail(client, search)
+    assert detail["status"] == "done" and detail["finished_at"] is not None
+    assert detail["done_videos"] == detail["total_videos"] == 1
+    assert _count_rows(ProcessingJob) == 1

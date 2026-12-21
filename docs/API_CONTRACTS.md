@@ -225,6 +225,9 @@ are left alone, and the search re-derives `queued`/`running` until the new video
 `video_ids` only takes videos uploaded after it, so the videos left out of the selection stay out. It returns `202` with
 the search, or `409 SEARCH_UP_TO_DATE` when nothing is new (also the answer to a concurrent second call). `GET
 /searches/{id}` and the other `SearchDetailOut` responses carry `new_videos`, the number of videos this call would queue.
+The API reads the search status, video rows, counts and eligibility in a single query so an extension cannot split
+a detail response across two states. Extensions take the dataset lock before locking the search. Removing a video
+takes the exclusive dataset lock before collecting affected searches, preventing new links during removal.
 The API commits the queued jobs and reopened search status together. Every derivation of a search status holds the
 search row from the read of its videos to the commit, as the extension does (row lock on PostgreSQL, writer
 reservation on SQLite), so a worker that finishes the last old video cannot publish `done` over a just-queued video:

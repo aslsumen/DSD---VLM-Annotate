@@ -6,16 +6,6 @@ The release candidate on `main` (branch `fix/audit-remediation` merged after the
 independent audit findings and prepares the remaining course deliverables as Markdown. It is a **self-hosted/local
 MVP**: no managed cloud deployment, mail transport or full Verifier workflow is included.
 
-### Search extension (DS-7 / PB-52, 2026-12-21)
-
-- An existing search can now run on the videos uploaded to its dataset after it: `POST
-  /api/v1/datasets/{id}/searches/{search_id}/extend` (Administrator or Dataset Administrator) queues each new ready
-  video with the search's prompt, model and parameters, and the search page shows **Run on N new videos**. Processed
-  videos are not run again; `409 SEARCH_UP_TO_DATE` when nothing is new. `SearchDetailOut` gains `new_videos`. No
-  database migration.
-- Older searches only accept later uploads. If the previous jobs do not identify a single model and configuration,
-  extension returns `409 SEARCH_CONFIGURATION_UNAVAILABLE`. The user can start a new search instead.
-
 ### Account management (USR-7, 2026-12-21)
 
 - Administrators can now **change the global role** of an account and **deactivate or reactivate** it from the Users
@@ -28,6 +18,16 @@ MVP**: no managed cloud deployment, mail transport or full Verifier workflow is 
 - Dataset Administrators can now **see the Users list**, read-only and limited to Dataset Administrators and
   Annotators (`GET /api/v1/auth/users`); Administrator accounts are not listed to them. Annotators still get `403` and
   have no Users page.
+
+### Search extension (DS-7 / PB-52, 2026-12-21)
+
+- An existing search can now run on the videos uploaded to its dataset after it: `POST
+  /api/v1/datasets/{id}/searches/{search_id}/extend` (Administrator or Dataset Administrator) queues each new ready
+  video with the search's prompt, model and parameters, and the search page shows **Run on N new videos**. Processed
+  videos are not run again; `409 SEARCH_UP_TO_DATE` when nothing is new. `SearchDetailOut` gains `new_videos`. No
+  database migration.
+- Older searches only accept later uploads. If the previous jobs do not identify a single model and configuration,
+  extension returns `409 SEARCH_CONFIGURATION_UNAVAILABLE`. The user can start a new search instead.
 
 ### Security and configuration (breaking for explicitly open development scripts)
 

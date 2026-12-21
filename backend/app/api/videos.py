@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, File, Header, Request, Response, UploadF
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..access import DATASET_WRITE_ROLES, enforce_video_access
+from ..access import DATASET_WRITE_ROLES, enforce_video_access, lock_dataset
 from ..adapters.registry import get_adapter
 from ..config import Settings
 from ..deps import (
@@ -238,6 +238,12 @@ def delete_video(
     storage: LocalStorage = Depends(storage_dep),
 ) -> Response:
     video = get_video_or_404(session, video_id)
+    if video.dataset_id is not None:
+        # Exclude an extension from the inventory through the cascade. If an
+        # earlier delete won while we waited, the video may already be gone.
+        lock_dataset(session, video.dataset_id, deleting=True)
+        session.expire(video)
+        video = get_video_or_404(session, video_id)
     # Authorize before anything is touched: a denied delete must leave the row,
     # the stored file and the derived engine artefacts in place.
     enforce_video_access(session, principal, video, allowed_roles=DATASET_WRITE_ROLES)
