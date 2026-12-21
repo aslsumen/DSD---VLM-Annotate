@@ -53,9 +53,18 @@ it("keeps GPU measurements and counters independent", () => {
   expect(html).toContain('role="region" aria-label="Results by run" tabindex="0"');
 });
 
-it.each(["duplicate", "status"])("rejects a malformed %s refresh before replacing results", async (fault) => {
+it.each(["duplicate", "status", "note", "command", "member", "example", "description", "prompt", "candidate", "cancel", "metrics"])("rejects a malformed %s refresh before replacing results", async (fault) => {
   renderToStaticMarkup(createElement(BenchmarksPage));
   if (fault === "duplicate") snapshot.kpi_runs[1].id = snapshot.kpi_runs[0].id;
+  else if (fault === "description") Object.assign(snapshot.adapter_contract.adapter_protocol.members[0], { description: {} });
+  else if (fault === "prompt") Object.assign(snapshot.raw_vs_refined_examples[0], { raw_prompt: undefined });
+  else if (fault === "candidate") Object.assign(snapshot.model_selection.candidates[0], { note: {} });
+  else if (fault === "cancel") Object.assign(snapshot.long_video_stress.cooperative_cancel_restart.after_cancel, { status: {} });
+  else if (fault === "metrics") Object.assign(snapshot.kpi_runs[0], { metrics: null });
+  else if (fault === "note") Object.assign(snapshot, { evidence_notes: [{ text: "x" }] });
+  else if (fault === "command") Object.assign(snapshot.adapter_contract.benchmark_entry_point, { commands: [42] });
+  else if (fault === "member") Object.assign(snapshot.adapter_contract.adapter_protocol, { members: ["x"] });
+  else if (fault === "example") Object.assign(snapshot, { raw_vs_refined_examples: [[]] });
   else Object.assign(snapshot.long_video_stress, { final_status: { invalid: true } });
   const request = vi.spyOn(api, "getAdminBenchmarks").mockResolvedValue(snapshot as unknown as Awaited<ReturnType<typeof api.getAdminBenchmarks>>);
   try {
@@ -74,4 +83,14 @@ it("keeps historical dates, precision and hardware separate from the current sam
   expect(history).toContain(">0.79</td>");
   expect(history).toContain(">0.87</td>");
   expect(html).toContain("cannot verify every query match");
+});
+
+it("accepts the archived snapshot with structured adapter members", async () => {
+  renderToStaticMarkup(createElement(BenchmarksPage));
+  const request = vi.spyOn(api, "getAdminBenchmarks").mockResolvedValue(snapshot as unknown as Awaited<ReturnType<typeof api.getAdminBenchmarks>>);
+  try {
+    await expect(load(new AbortController().signal)).resolves.toEqual(snapshot);
+  } finally {
+    request.mockRestore();
+  }
 });

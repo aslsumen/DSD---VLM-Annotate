@@ -125,30 +125,64 @@ function BenchmarkTable({ data }: { data: AdminBenchmarks }) {
   );
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value != null && typeof value === "object" && !Array.isArray(value);
+}
+
+function hasText(value: unknown, ...keys: string[]) {
+  return isRecord(value) && keys.every((key) => typeof value[key] === "string");
+}
+
 // Fail a malformed refresh before it replaces the last usable snapshot.
 function validateSnapshot(b: AdminBenchmarks) {
   const contract = b?.adapter_contract;
   const protocol = contract?.adapter_protocol;
   const entry = contract?.benchmark_entry_point;
   const schema = contract?.kpi_json_schema;
-  const lists = [
+  const records = [
     b?.kpi_runs, b?.local_overlay, b?.model_selection?.candidates, b?.model_selection?.eliminated,
-    b?.raw_vs_refined_examples, b?.evidence_notes, protocol?.members, protocol?.request_fields,
+    b?.raw_vs_refined_examples, protocol?.members,
+  ];
+  const strings = [
+    b?.evidence_notes, protocol?.request_fields,
     protocol?.proposal_fields, protocol?.current_adapters, entry?.commands, entry?.flags, entry?.outputs,
     entry?.extension_steps, schema?.required_sections, schema?.config_fields, schema?.aggregate_metrics,
     schema?.runtime_fields, schema?.unit_fields,
   ];
-  const status = b?.long_video_stress?.final_status;
+  const stress = b?.long_video_stress;
+  const status = stress?.final_status;
+  const cancel = stress?.cooperative_cancel_restart;
+  const history = b?.historical_reference;
+  const selection = b?.model_selection;
   if (b?.schema !== "vlm-admin-benchmarks-v1" || typeof b.generated_at !== "string"
     || (status != null && typeof status !== "string")
-    || !b.long_video_stress?.engine || !b.long_video_stress.stages || !b.tuning_note
-    || !b.historical_reference?.cooking || !b.historical_reference.driving || !b.environment
-    || !b.verifier_architecture || !b.sources
-    || lists.some((list) => !Array.isArray(list) || list.some((item) => item == null))
+    || !hasText(stress, "dataset", "prompt") || !isRecord(stress.engine) || !isRecord(stress.stages)
+    || (stress.limitations != null && typeof stress.limitations !== "string")
+    || (cancel != null && (!hasText(cancel, "search", "retry_status")
+      || !hasText(cancel.after_cancel, "status", "error_message")
+      || ![cancel.cancel_http, cancel.retry_http, cancel.after_cancel.canceled_videos].every(Number.isFinite)))
+    || !hasText(history, "label", "caveat")
+    || ![history.videos, history.cooking?.videos, history.driving?.videos].every(Number.isFinite)
+    || !hasText(selection, "primary", "fallback", "audited_at") || !Number.isFinite(selection.listed_model_count)
+    || (selection.cost_note != null && typeof selection.cost_note !== "string")
+    || !hasText(b, "scope") || !isRecord(b.tuning_note)
+    || !hasText(b.sources, "snapshot", "local_overlay")
+    || !hasText(b.verifier_architecture, "mvp_consolidation", "extension_hook")
+    || !hasText(b.environment, "gpu", "engine_runtime", "app_and_scoring", "cold_load_note", "model")
+    || !hasText(contract, "historical_boundary") || !hasText(protocol, "module", "register_in")
+    || !hasText(entry, "script", "description") || !hasText(schema, "version", "scoring")
+    || records.some((list) => !Array.isArray(list) || !list.every(isRecord))
+    || protocol.members.some((item) => !hasText(item, "name", "type", "description"))
+    || selection.candidates.some((item) => !hasText(item, "model", "role", "decision")
+      || (item.note != null && typeof item.note !== "string"))
+    || selection.eliminated.some((item) => !hasText(item, "model", "reason"))
+    || b.raw_vs_refined_examples.some((item) => !hasText(item, "video_id", "model", "raw_prompt", "refined_prompt"))
+    || strings.some((list) => !Array.isArray(list) || list.some((item) => typeof item !== "string"))
     || new Set(b.kpi_runs.map((run) => run.id)).size !== b.kpi_runs.length
     || new Set(b.local_overlay.map((run) => run.id)).size !== b.local_overlay.length
-    || b.kpi_runs.some((run) => typeof run.id !== "string" || typeof run.model !== "string" || typeof run.video !== "string")
-    || b.local_overlay.some((run) => typeof run.id !== "string" || typeof run.model !== "string" || typeof run.dataset !== "string")) {
+    || b.kpi_runs.some((run) => !hasText(run, "id", "model", "video", "algorithm_mode", "prompt_mode", "evidence_scope")
+      || !isRecord(run.metrics) || !isRecord(run.runtime))
+    || b.local_overlay.some((run) => !hasText(run, "id", "model", "dataset"))) {
     throw new Error("The benchmark snapshot is incomplete or has an unsupported format.");
   }
 }
