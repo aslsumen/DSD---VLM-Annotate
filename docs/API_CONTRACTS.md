@@ -140,7 +140,7 @@ Not called by the browser. Worker → engine:
 | Auth (Sprint 3) | `POST /api/v1/auth/bootstrap` (`X-Bootstrap-Token`, first admin only), `POST /api/v1/auth/login`, `POST /api/v1/auth/accept-invitation`, `GET /api/v1/auth/me`, `POST /api/v1/auth/logout`, `POST /api/v1/auth/refresh`, `POST /api/v1/auth/invitations`, `GET /api/v1/auth/users`, `POST /api/v1/auth/password-reset/request`, `POST /api/v1/auth/password-reset/confirm`, `POST /api/v1/auth/password-reset/links` (Administrator), `POST /api/v1/auth/users/{id}/password-reset-link` (Administrator) |
 | Datasets (Sprint 3) | `POST/GET /api/v1/datasets`, `GET /api/v1/datasets/{id}`, `GET/POST /api/v1/datasets/{id}/members`, `DELETE /api/v1/datasets/{id}/members/{user_id}`, `POST/GET /api/v1/datasets/{id}/videos`, `POST/GET /api/v1/datasets/{id}/exports` |
 | Prompt refinement (optional) | `POST /api/v1/prompts/refine` with `{prompt, instructions?}` → `{refined_prompt, improvements[], suggestions[], model}`; `instructions` is optional extra guidance — when absent/blank the backend applies its built-in VLM rewrite instruction. Uses `GEMINI_API_KEY`; primary `VLM_GEMINI_MODEL` (`gemini-3.5-flash-lite`), with `VLM_GEMINI_FALLBACK_MODELS` tried only on transient provider/model-load errors. Returns `503 GEMINI_NOT_CONFIGURED` when absent; `504 GEMINI_TIMEOUT` and `502 GEMINI_REQUEST_FAILED` carry structured codes |
-| Searches (Sprint 3) | `POST /api/v1/datasets/{id}/searches` (202, fan-out, optional `Idempotency-Key`), `GET /api/v1/datasets/{id}/searches` (list, filters `status`, `limit`, `offset`), `GET /api/v1/searches/{id}` (aggregated status + per-video results), `POST /api/v1/datasets/{id}/searches/{search_id}/cancel` (200, idempotent once settled), `POST /api/v1/datasets/{id}/searches/{search_id}/retry` (202, re-queues only failed or canceled videos; `409 SEARCH_NOT_RETRYABLE` when none), `GET /api/v1/searches/{id}/candidates` (filters `review_state`, `verdict`; `limit` 1…1000, `offset`) |
+| Searches (Sprint 3) | `POST /api/v1/datasets/{id}/searches` (202, fan-out, optional `Idempotency-Key`), `GET /api/v1/datasets/{id}/searches` (list, filters `status`, `limit`, `offset`), `GET /api/v1/searches/{id}` (aggregated status + per-video results), `POST /api/v1/datasets/{id}/searches/{search_id}/cancel` (200, idempotent once settled), `POST /api/v1/datasets/{id}/searches/{search_id}/retry` (202, re-queues only failed or canceled videos; `409 SEARCH_NOT_RETRYABLE` when none), `POST /api/v1/datasets/{id}/searches/{search_id}/extend` (202, DS-7: queues the dataset's ready videos the search has not covered; `409 SEARCH_UP_TO_DATE` when none; `SearchDetailOut.new_videos` counts them), `GET /api/v1/searches/{id}/candidates` (filters `review_state`, `verdict`; `limit` 1…1000, `offset`) |
 | System | `GET /api/v1/health` (public, dialect only; no path), `/api/v1/adapters` + `/api/v1/system/media` (auth required, paths redacted), `/api/docs` + `/api/openapi.json` (404 under auth-required unless `VLM_EXPOSE_API_DOCS=true`) |
 
 **Session authentication (implemented).** The target contract in §2 uses `/api/auth`; the implementation is
@@ -215,6 +215,15 @@ Reusing a key for a different request is rejected with `409 IDEMPOTENCY_KEY_REUS
 meant "every ready video", so a video uploaded later does not turn a legitimate replay into a conflict. Rows
 written before the column existed store `{}`; those fall back to the older dataset + prompt comparison (and the
 live video rows) with a logged warning.
+
+**Search extension (DS-7).** `POST /api/v1/datasets/{id}/searches/{search_id}/extend` (Administrator or Dataset
+Administrator with access) adds one `SearchVideo` and one queued job per ready video of the dataset that the search
+has no row for, with the adapter and `params` stored in the search's request scope; finished, running and failed videos
+are left alone, and the search re-derives `queued`/`running` until the new videos finish. A search created with explicit
+`video_ids` only takes videos uploaded after it, so the videos left out of the selection stay out. It returns `202` with
+the search, or `409 SEARCH_UP_TO_DATE` when nothing is new (also the answer to a concurrent second call). `GET
+/searches/{id}` and the other `SearchDetailOut` responses carry `new_videos`, the number of videos this call would queue.
+The stored request scope is not changed, so an `Idempotency-Key` replay of the creating request still matches.
 
 **Search cancel and restart.** `POST /api/v1/datasets/{id}/searches/{search_id}/cancel` cancels every `queued` or
 `running` video of the search and returns `200` with the settled search; it is idempotent, so a retry after a flaky

@@ -86,6 +86,7 @@ Status column: **I** implemented in the current repository · **P** partial · *
 | DS-3 | User selects a dataset as the target of a search | Must | CM | **I** (a search is created against `dataset_id`; the SPA's new-search screen picks the dataset and runs the prompt over its ready videos) |
 | DS-4 | Accept videos **up to 5 minutes** | Must | CM | **I** (limit is higher) |
 | DS-5 | Accept videos **up to 30 minutes**; longer videos may be split | Should | CP/CM | **P** (limit configured; not validated on real 30-min footage) |
+| DS-7 | Run an existing search on the videos added to its dataset afterwards, without re-running the videos already processed | Should | CM | **I** (2026-12-21: `POST /datasets/{id}/searches/{search_id}/extend` queues the dataset's ready videos the search has not covered with the search's prompt, model and parameters; a search over a selection only takes videos uploaded after it; `409 SEARCH_UP_TO_DATE` when none; the search page shows **Run on N new videos** to managers; `test_searches.py`, browser QA `--dataset-ui`) |
 
 ### 3.2 Prompts (PR)
 
@@ -261,7 +262,7 @@ invitation.
 | Requirement group | Current code | Tests |
 |---|---|---|
 | DS-1/2/3, DS-4/5 | `backend/app/api/videos.py`, `projects.py`; `services/storage.py`, `media.py` | `test_api_videos.py`, smoke |
-| PR-1 | `models.Search`/`SearchVideo`, `api/searches.py` | `test_searches.py` (fan-out, status aggregation, idempotency request scope, cancel/restart, candidate paging) |
+| PR-1, DS-7 | `models.Search`/`SearchVideo`, `api/searches.py` | `test_searches.py` (fan-out, status aggregation, idempotency request scope, cancel/restart, extension to new videos, candidate paging) |
 | DET-2/3/4 | `services/pipeline.py`, `worker.py`, `models.ProcessingJob/Candidate` | `test_flow.py`, `test_worker.py` |
 | REV-1…4 | `api/candidates.py` (incl. `GET /candidates/{id}/thumbnail`), `frontend/src/pages/ReviewPage.tsx` | `test_flow.py`, `test_dataset_authz.py` (thumbnail matrix), UI E2E report |
 | REV-3/5 (backend) | `api/candidates.py`: ownership and conditional writes (#88); consistent decision/`ETag` responses, candidate-scoped mutations and owner migration (#89) | `test_review_reversible.py`, `test_review_ownership.py`, `test_review_integrity_migration.py` |

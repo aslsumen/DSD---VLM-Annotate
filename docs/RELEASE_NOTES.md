@@ -6,6 +6,14 @@ The release candidate on `main` (branch `fix/audit-remediation` merged after the
 independent audit findings and prepares the remaining course deliverables as Markdown. It is a **self-hosted/local
 MVP**: no managed cloud deployment, mail transport or full Verifier workflow is included.
 
+### Search extension (DS-7 / PB-52, 2026-12-21)
+
+- An existing search can now run on the videos uploaded to its dataset after it: `POST
+  /api/v1/datasets/{id}/searches/{search_id}/extend` (Administrator or Dataset Administrator) queues each new ready
+  video with the search's prompt, model and parameters, and the search page shows **Run on N new videos**. Processed
+  videos are not run again; `409 SEARCH_UP_TO_DATE` when nothing is new. `SearchDetailOut` gains `new_videos`. No
+  database migration.
+
 ### Security and configuration (breaking for explicitly open development scripts)
 
 - **Sign-in is fail-closed by default.** `Settings.auth_required` defaults `true`; `.env.example` sets

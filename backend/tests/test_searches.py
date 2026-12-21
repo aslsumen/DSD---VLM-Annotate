@@ -2273,3 +2273,180 @@ def test_candidate_list_keeps_its_existing_order(client, worker) -> None:
     assert [row["id"] for row in _candidate_page(client, search["id"])] == expected
 
     assert len(_jobs_for_video(search["videos"][0]["video_id"])) == 1
+
+
+# --------------------------------------------------------------------------- #
+# Extending a search to videos added later (DS-7 / PB-52)
+# --------------------------------------------------------------------------- #
+
+
+def _extend(client, dataset_id: int, search_id: int, headers: dict[str, str] | None = None):
+    return client.post(
+        f"/api/v1/datasets/{dataset_id}/searches/{search_id}/extend", headers=headers or {}
+    )
+
+
+def test_extend_runs_the_search_on_new_videos_only(client, worker) -> None:
+    dataset = _create_dev_dataset(client, "Extend")
+    first = _upload_dataset_video(client, dataset["id"], "first.mp4")["id"]
+    response = client.post(
+        f"/api/v1/datasets/{dataset['id']}/searches",
+        json={"prompt": "a person waves", "params": {"threshold": 0.4}},
+    )
+    assert response.status_code == 202, response.text
+    search = response.json()
+    assert search["new_videos"] == 0
+    first_job = _job_by_video(search["id"])[first]
+    assert worker.run_once() is True
+    done = _search_detail(client, search["id"])
+    assert done["status"] == "done"
+    candidates_before = done["candidates_total"]
+
+    later = [_upload_dataset_video(client, dataset["id"], f"later-{i}.mp4")["id"] for i in range(2)]
+    assert _search_detail(client, search["id"])["new_videos"] == 2
+
+    extended = _extend(client, dataset["id"], search["id"])
+    assert extended.status_code == 202, extended.text
+    body = extended.json()
+    assert body["total_videos"] == 3
+    assert body["queued_videos"] == 2
+    assert body["done_videos"] == 1
+    assert body["status"] == "running"
+    assert body["finished_at"] is None
+    assert body["new_videos"] == 0
+    jobs = _job_by_video(search["id"])
+    assert jobs[first] == first_job  # the finished video is not run again
+    original = _job_row(first_job)
+    for video_id in later:
+        job = _job_row(jobs[video_id])
+        assert job.status == JobStatus.queued
+        assert job.adapter_name == original.adapter_name
+        assert job.params_json == original.params_json
+
+    assert worker.run_once() is True
+    assert worker.run_once() is True
+    settled = _search_detail(client, search["id"])
+    assert settled["status"] == "done"
+    assert settled["done_videos"] == 3
+    assert settled["candidates_total"] > candidates_before
+    # Nothing new: a second click queues nothing.
+    again = _extend(client, dataset["id"], search["id"])
+    assert again.status_code == 409
+    assert again.json()["code"] == "SEARCH_UP_TO_DATE"
+    assert len(_job_by_video(search["id"])) == 3
+
+
+def test_extend_takes_a_video_that_was_not_ready_at_launch(client) -> None:
+    dataset = _create_dev_dataset(client, "Probing")
+    _upload_dataset_video(client, dataset["id"], "ready.mp4")
+    pending = _insert_uploaded_video(dataset["id"])
+    search = _launch_search(client, dataset["id"])
+    assert search["total_videos"] == 1
+    assert search["new_videos"] == 0
+
+    with db.SessionLocal() as session:
+        session.execute(
+            update(Video)
+            .where(Video.id == pending)
+            .values(status=VideoStatus.ready, duration_seconds=12.0)
+        )
+        session.commit()
+    assert _search_detail(client, search["id"])["new_videos"] == 1
+    extended = _extend(client, dataset["id"], search["id"])
+    assert extended.status_code == 202, extended.text
+    assert pending in {row["video_id"] for row in extended.json()["videos"]}
+
+
+def test_extend_of_a_selection_adds_later_uploads_only(client) -> None:
+    dataset = _create_dev_dataset(client, "Selection")
+    chosen = _upload_dataset_video(client, dataset["id"], "chosen.mp4")["id"]
+    _upload_dataset_video(client, dataset["id"], "left-out.mp4")
+    response = client.post(
+        f"/api/v1/datasets/{dataset['id']}/searches",
+        json={"prompt": "x", "video_ids": [chosen]},
+    )
+    search = response.json()
+    assert search["new_videos"] == 0
+    assert _extend(client, dataset["id"], search["id"]).json()["code"] == "SEARCH_UP_TO_DATE"
+
+    later = _upload_dataset_video(client, dataset["id"], "later.mp4")["id"]
+    extended = _extend(client, dataset["id"], search["id"])
+    assert extended.status_code == 202, extended.text
+    assert {row["video_id"] for row in extended.json()["videos"]} == {chosen, later}
+
+
+def test_extend_up_to_date_and_wrong_dataset_change_nothing(client) -> None:
+    dataset = _create_dev_dataset(client, "Up to date")
+    _upload_dataset_video(client, dataset["id"])
+    search = _launch_search(client, dataset["id"])
+    other = _create_dev_dataset(client, "Elsewhere")
+    jobs = _count_rows(ProcessingJob)
+
+    refused = _extend(client, dataset["id"], search["id"])
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "SEARCH_UP_TO_DATE"
+    _upload_dataset_video(client, dataset["id"], "new.mp4")
+    assert _extend(client, other["id"], search["id"]).status_code == 404
+    assert _extend(client, dataset["id"], 99999).status_code == 404
+    assert _count_rows(ProcessingJob) == jobs
+
+
+def test_extend_needs_a_manager_with_access(auth_client) -> None:
+    admin = bootstrap_admin(auth_client)
+    admin_token = admin["access_token"]
+    dataset = create_dataset(auth_client, admin_token, "Managed")
+    _upload_dataset_video_auth(auth_client, dataset["id"], admin_token, "a.mp4")
+    search = _launch_search_auth(auth_client, dataset["id"], admin_token)
+    _upload_dataset_video_auth(auth_client, dataset["id"], admin_token, "b.mp4")
+
+    def account(email: str, role: str, member: bool) -> str:
+        invitation = invite_user(auth_client, admin_token, email, role=role)
+        user = accept_invitation(auth_client, invitation["token"], email.split("@")[0])
+        if member:
+            added = auth_client.post(
+                f"/api/v1/datasets/{dataset['id']}/members",
+                json={"user_id": user["user"]["id"]},
+                headers=auth_header(admin_token),
+            )
+            assert added.status_code == 201, added.text
+        return user["access_token"]
+
+    annotator = account("ana@example.com", "annotator", member=True)
+    outsider = account("out@example.com", "dataset_admin", member=False)
+    manager = account("dana@example.com", "dataset_admin", member=True)
+
+    refused = _extend(auth_client, dataset["id"], search["id"], auth_header(annotator))
+    assert refused.status_code == 403
+    assert refused.json()["code"] == "FORBIDDEN"
+    assert _extend(auth_client, dataset["id"], search["id"], auth_header(outsider)).status_code == 404
+    assert auth_client.post(
+        f"/api/v1/datasets/{dataset['id']}/searches/{search['id']}/extend"
+    ).status_code == 401
+    # A member annotator sees how many videos are waiting; a member manager runs them.
+    read = auth_client.get(f"/api/v1/searches/{search['id']}", headers=auth_header(annotator))
+    assert read.json()["new_videos"] == 1
+    extended = _extend(auth_client, dataset["id"], search["id"], auth_header(manager))
+    assert extended.status_code == 202, extended.text
+    assert extended.json()["total_videos"] == 2
+
+
+def test_concurrent_extensions_queue_each_new_video_once(client) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    dataset = _create_dev_dataset(client, "Double click")
+    _upload_dataset_video(client, dataset["id"], "a.mp4")
+    search = _launch_search(client, dataset["id"])
+    for index in range(3):
+        _upload_dataset_video(client, dataset["id"], f"new-{index}.mp4")
+    start = Barrier(2, timeout=10)
+
+    def extend():
+        start.wait()
+        return _extend(client, dataset["id"], search["id"])
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = [future.result() for future in [pool.submit(extend), pool.submit(extend)]]
+    assert sorted(response.status_code for response in responses) == [202, 409]
+    assert len(_job_by_video(search["id"])) == 4
+    assert _count_rows(ProcessingJob) == 4

@@ -382,7 +382,8 @@ export const api = {
       method: "POST", body: input, headers: { "Idempotency-Key": key },
     }),
 
-  changeSearch: (datasetId: number, id: number, operation: "cancel" | "retry") =>
+  /** `extend` runs the search on the dataset's videos it has not covered yet (DS-7). */
+  changeSearch: (datasetId: number, id: number, operation: "cancel" | "retry" | "extend") =>
     request<SearchDetail>(`/datasets/${datasetId}/searches/${id}/${operation}`, { method: "POST" }),
 
   /**

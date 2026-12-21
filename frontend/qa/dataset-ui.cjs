@@ -498,4 +498,44 @@ c.commit()
     await p.waitForFunction(n => document.querySelectorAll('.cand-list li').length === n, await searchTotal(), {timeout: 20_000});
   });
   console.log('PASS a list that keeps changing gives the known count and offers Retry');
+
+  // DS-7: a search runs again on the videos uploaded after it, leaving the processed ones alone.
+  const grown = await freshFixture();
+  const grownBase = '/datasets/' + grown.id;
+  const detail = () => s.json('get', '/searches/' + grown.searchId, 200, admin);
+  const before = await detail();
+  assert.equal(before.new_videos, 0);
+  await s.call('post', grownBase + '/videos', 201, {...admin, multipart: {file: {
+    name: 'synthetic-later.mp4', mimeType: 'video/mp4', buffer: await require('node:fs/promises').readFile(grown.mp4),
+  }}});
+  assert.equal((await detail()).new_videos, 1);
+  await context(async (_, p) => {
+    await open(s, p, grown.search, await login(s, emailB));
+    await p.getByText('1 ready video of this dataset is not part of this search yet.', {exact: false}).waitFor();
+    await p.getByText('A Dataset Administrator or Administrator can run the search on them.', {exact: false}).waitFor();
+    assert.equal(await p.getByRole('button', {name: /^Run on/}).count(), 0);
+  });
+  await context(async (_, p) => {
+    await open(s, p, grown.search, await login(s));
+    await p.getByText('videos already processed are not run again', {exact: false}).waitFor();
+    await p.getByRole('button', {name: 'Run on 1 new video'}).click();
+    await p.getByRole('button', {name: /^Run on/}).waitFor({state: 'detached'});
+    await p.locator('.table tbody tr').filter({hasText: 'synthetic-later.mp4'}).waitFor();
+    assert.equal(await p.getByText('not part of this search yet', {exact: false}).count(), 0);
+    const extended = await detail();
+    assert.equal(extended.total_videos, 2);
+    assert.equal(extended.new_videos, 0);
+    assert.ok(['queued', 'running'].includes(extended.status), extended.status);
+    const kept = before.videos[0];
+    assert.equal(extended.videos.find(row => row.video_id === kept.video_id).job_id, kept.job_id);
+    const again = await s.json('post', grownBase + '/searches/' + grown.searchId + '/extend', 409, admin);
+    assert.equal(again.code, 'SEARCH_UP_TO_DATE');
+    await s.worker();
+    await p.getByRole('link', {name: 'Review candidates'}).waitFor({timeout: 20_000});
+    const settled = await detail();
+    assert.equal(settled.status, 'done');
+    assert.equal(settled.done_videos, 2);
+    assert.ok(settled.candidates_total > before.candidates_total);
+  });
+  console.log('PASS a search runs on a video uploaded after it; the processed video is not run again');
 };

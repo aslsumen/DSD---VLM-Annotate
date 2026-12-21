@@ -501,6 +501,9 @@ class SearchOut(BaseModel):
 
 class SearchDetailOut(SearchOut):
     videos: list[SearchVideoOut] = []
+    #: Ready videos of the dataset this search has not run on yet (DS-7):
+    #: ``POST /datasets/{id}/searches/{search_id}/extend`` queues them.
+    new_videos: int = 0
 
 
 

@@ -12,7 +12,10 @@ import { useApiData, useStatusPolling } from "../lib/hooks";
 import { MOCK_ADAPTER_LABEL } from "../lib/mockLabel";
 import { loadSearch } from "../lib/operations";
 import { stageHeadline } from "../lib/stages";
-import { countReview, hiddenCandidates, candidateCount, isActive, partialLoadMessage, retryActionLabel, summarizeSearch } from "../lib/search";
+import {
+  countReview, hiddenCandidates, candidateCount, extendActionLabel, isActive, newVideosMessage, partialLoadMessage,
+  retryActionLabel, summarizeSearch,
+} from "../lib/search";
 import { useSession } from "../lib/session";
 import type { Job } from "../types";
 
@@ -41,13 +44,15 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
   const reload = data.reload;
   useStatusPolling(data, active, 2500);
 
-  async function changeSearch(kind: "retry" | "cancel") {
+  async function changeSearch(kind: "retry" | "cancel" | "extend") {
     setChanging(true);
     setActionError(null);
     try {
       await api.changeSearch(datasetId, searchId, kind);
     } catch (failure) {
-      setActionError(toApiError(failure));
+      const error = toApiError(failure);
+      // Another tab or a double click already queued the new videos: the reload shows them.
+      if (!(kind === "extend" && error.code === "SEARCH_UP_TO_DATE")) setActionError(error);
     } finally {
       setChanging(false);
       reload();
@@ -104,6 +109,8 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
   const retryable = search.videos.some(row => row.status === "failed" &&
     (row.job_id === null || ["failed", "canceled"].includes(jobsById.get(row.job_id)?.status ?? "")));
   const retryLabel = retryActionLabel(canceled, failed);
+  const newVideos = search.new_videos ?? 0;
+  const extendable = session.canManage && newVideos > 0;
 
   const steps = [
     { label: "Queued", sub: `${search.total_videos} ${search.total_videos === 1 ? "video" : "videos"}`, state: "done" },
@@ -128,10 +135,11 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
         title={search.title || search.prompt}
         subtitle={<span className="prompt-quote">“{search.prompt}”</span>}
         actions={
-          session.canManage && (active || retryable) ? (
+          session.canManage && (active || retryable || extendable) ? (
             <div className="row">
               {active && <button className="btn btn-secondary" disabled={changing} onClick={() => void changeSearch("cancel")}>Cancel search</button>}
               {retryable && <button className="btn btn-secondary" disabled={changing} onClick={() => void changeSearch("retry")}>{retryLabel}</button>}
+              {extendable && <button className="btn btn-primary" disabled={changing} onClick={() => void changeSearch("extend")}>{extendActionLabel(newVideos)}</button>}
             </div>
           ) : null
         }
@@ -151,6 +159,11 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
 
       {data.error ? <ErrorNotice error={data.error} onRetry={reload} title="Refresh failed" /> : null}
       {actionError ? <ErrorNotice error={actionError} title="The action failed" /> : null}
+      {newVideos > 0 ? (
+        <Notice tone="info" title={newVideos === 1 ? "New video in the dataset" : "New videos in the dataset"}>
+          {newVideosMessage(newVideos, session.canManage)}
+        </Notice>
+      ) : null}
 
       {(hidden > 0 || partialError) && (
         <Notice tone={partialError ? "warning" : undefined}>
@@ -218,7 +231,10 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
           </>
         ) : null}
         {finished && search.total_videos === 0 && (
-          <Notice title="No videos were queued">This search found no ready videos at launch. Check the dataset and start a new search.</Notice>
+          <Notice title="No videos were queued">
+            This search found no ready videos at launch.{" "}
+            {newVideos > 0 ? "The dataset has ready videos now: run the search on them." : "Upload videos to the dataset, then run the search on them."}
+          </Notice>
         )}
         {finished && search.total_videos > 0 && counts.all === 0 ? (
           <>

@@ -39,6 +39,13 @@ engine: Engine = _create_engine(_settings.database_url)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, future=True)
 
 
+def reserve_sqlite_writer(session: Session) -> None:
+    """Serialize read-modify-write operations where SQLite ignores FOR UPDATE."""
+    connection = session.connection()
+    if connection.dialect.name == "sqlite" and not connection.connection.driver_connection.in_transaction:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+
+
 def get_db() -> Iterator[Session]:
     """FastAPI dependency yielding a request-scoped session."""
     db = SessionLocal()
