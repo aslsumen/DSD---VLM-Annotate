@@ -5,6 +5,8 @@ from __future__ import annotations
 import csv
 import importlib.util
 import json
+import multiprocessing
+import time
 import sys
 from pathlib import Path
 
@@ -269,6 +271,38 @@ def test_missing_runtime_and_zero_counters(tmp_path):
     assert complete["speed_ratio"] == 2
     assert complete["real_time_factor"] == 0.5
     assert complete["oom_downgrades"] == 0
+
+
+def _hold_cache_lock(directory, ready):
+    with bk._cache_lock(directory):
+        ready.set()
+        time.sleep(30)
+
+
+def test_cache_lock_across_processes(tmp_path):
+    directory = tmp_path / "Vidéos 例"
+    directory.mkdir()
+    alias = tmp_path / "VIDÉOS 例" if sys.platform == "win32" else directory
+    ctx = multiprocessing.get_context("spawn")
+    ready = ctx.Event()
+    owner = ctx.Process(target=_hold_cache_lock, args=(directory, ready))
+    owner.start()
+    try:
+        assert ready.wait(15), "child did not acquire the cache lock"
+        with pytest.raises(bk.CacheBusyError):
+            with bk._cache_lock(alias):
+                pytest.fail("second process entered a locked cache")
+    finally:
+        owner.terminate()
+        owner.join(10)
+    assert not owner.is_alive()
+    with bk._cache_lock(directory):
+        pass
+    with pytest.raises(RuntimeError, match="interrupted"):
+        with bk._cache_lock(alias):
+            raise RuntimeError("interrupted")
+    with bk._cache_lock(directory):
+        pass
 
 
 def test_prediction_cache_inputs_and_force(tmp_path, monkeypatch):
@@ -636,6 +670,7 @@ def test_extreme_duration_normalized_metrics(duration):
 
 @pytest.mark.parametrize("fault", [
     "csv", "replace", "partial", "after_rename",
+    pytest.param("open_file", marks=pytest.mark.skipif(sys.platform != "win32", reason="Windows sharing rules")),
 ])
 def test_failed_report_preserves_complete_files(tmp_path, monkeypatch, fault):
     cfg = {"model": "videojev", "dataset": "demo", "prompt_mode": "raw", "algorithm_mode": "improved",
@@ -644,6 +679,14 @@ def test_failed_report_preserves_complete_files(tmp_path, monkeypatch, fault):
     paths = bk._write_outputs(summary, [{"unit": 1}, {"unit": 2}], tmp_path)
     before = {p: p.read_bytes() for p in paths}
     summary["generated_at"] = "new"
+    if fault == "open_file":
+        # Windows denies replacement of the open JSON, after both CSVs were replaced.
+        with paths[0].open("rb"), pytest.raises(PermissionError):
+            bk._write_outputs(summary, [{"unit": 3}], tmp_path)
+        assert {p: p.read_bytes() for p in tmp_path.iterdir()} == before
+        bk._write_outputs(summary, [{"unit": 3}], tmp_path)
+        assert paths[0].read_bytes() != before[paths[0]]
+        return
     if fault == "csv":
         def fail(*args):
             raise OSError("injected CSV failure")

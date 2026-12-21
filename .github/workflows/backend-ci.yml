@@ -51,3 +51,23 @@ jobs:
         run: |
           mkdir -p "${{ runner.temp }}/pytest-tmp"
           pytest -q
+      - name: Benchmark KPI regressions
+        run: python -m pytest -q --noconftest ../video_grounding/tests/test_benchmark_kpis.py
+
+  benchmark-cache-windows:
+    name: Benchmark cache (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.14'
+      - name: Install pytest from backend pins
+        run: python -m pip install -c backend/requirements.lock.txt pytest
+      - name: Native cache and report regressions
+        run: >-
+          python -m pytest -q --noconftest video_grounding/tests/test_benchmark_kpis.py
+          -k "cache or interrupted or overlapping_scans or busy_unit or failed_report"
