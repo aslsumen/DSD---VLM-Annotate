@@ -19,21 +19,6 @@ export function accountChangeBlocked(
   return null;
 }
 
-/**
- * Why the viewer cannot deactivate or reactivate this account, or null when they
- * can. Administrators manage every other account; Dataset Administrators only
- * Annotator accounts, and never change a role.
- */
-export function activationBlocked(
-  viewer: { role: UserRole | null; userId: number | null },
-  user: Pick<User, "id" | "role">,
-): string | null {
-  if (viewer.role === "dataset_admin") {
-    return user.role === "annotator" ? null : "Only Administrators deactivate this account.";
-  }
-  return accountChangeBlocked(viewer, user);
-}
-
 /** What a role change does, shown before it is saved. */
 export function roleChangeSummary(user: Pick<User, "full_name" | "email" | "role">, role: UserRole): string {
   const name = user.full_name || user.email;

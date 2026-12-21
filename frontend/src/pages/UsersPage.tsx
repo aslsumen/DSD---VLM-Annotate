@@ -1,10 +1,8 @@
 /**
  * Users (USR-2, USR-4, USR-5; Design Description v1.2, 5.5).
  *
- * Wired to the Sprint 3 auth API: the user list (Administrators see every
- * account, Dataset Administrators their level and below), invitations, role
- * changes and deactivation (USR-7). Dataset Administrators deactivate and
- * reactivate Annotators only, and never change a role. No mail transport exists
+ * Wired to the Sprint 3 auth API: the user list (Administrators only),
+ * invitations, role changes and deactivation (USR-7). No mail transport exists
  * yet, so the invitation link is shown once for the inviter to send. Dataset
  * membership is managed on each dataset page.
  */
@@ -18,7 +16,7 @@ import { formatDate, formatDateTime } from "../lib/format";
 import { useApiData } from "../lib/hooks";
 import { ROLE_LABEL } from "../lib/search";
 import { useSession } from "../lib/session";
-import { accountChangeBlocked, activationBlocked, ASSIGNABLE_ROLES, canListUsers, roleChangeSummary, userUpdateErrorMessage } from "../lib/users";
+import { accountChangeBlocked, ASSIGNABLE_ROLES, canListUsers, roleChangeSummary, userUpdateErrorMessage } from "../lib/users";
 import type { PasswordResetLink, User, UserRole } from "../types";
 
 /** Which account change is being confirmed. */
@@ -27,7 +25,7 @@ type AccountChange = { user: User; kind: "role"; role: UserRole } | { user: User
 export function UsersPage() {
   const session = useSession();
   const isAdmin = session.role === "administrator";
-  // Dataset Administrators see their level and below (the API filters the list).
+  // Dataset Administrators see their level and below, read-only (the API filters the list).
   const canList = canListUsers(session.role);
   const users = useApiData(
     (signal) => (canList ? api.listUsers(signal) : Promise.resolve(null)),
@@ -152,13 +150,12 @@ export function UsersPage() {
                       <th>Role</th>
                       <th>Status</th>
                       <th>Member since</th>
-                      <th>Actions</th>
+                      {isAdmin ? <th>Actions</th> : null}
                     </tr>
                   </thead>
                   <tbody>
                     {users.data.map((user) => {
                       const blocked = accountChangeBlocked(viewer, user);
-                      const activeBlocked = activationBlocked(viewer, user);
                       const name = user.full_name || user.email;
                       return (
                         <tr key={user.id}>
@@ -175,9 +172,9 @@ export function UsersPage() {
                             </span>
                           </td>
                           <td className="muted">{formatDate(user.created_at)}</td>
-                          <td>
-                            <div className="chips-row">
-                              {isAdmin ? (
+                          {isAdmin ? (
+                            <td>
+                              <div className="chips-row">
                                 <button
                                   type="button"
                                   className="btn btn-secondary btn-sm"
@@ -188,21 +185,19 @@ export function UsersPage() {
                                 >
                                   Change role
                                 </button>
-                              ) : null}
-                              <button
-                                type="button"
-                                className={user.is_active ? "btn btn-danger btn-sm" : "btn btn-secondary btn-sm"}
-                                disabled={activeBlocked !== null || actionPending || users.loading}
-                                title={
-                                  activeBlocked ??
-                                  (user.is_active ? "Block sign-in and end every session" : "Allow sign-in again")
-                                }
-                                aria-label={`${user.is_active ? "Deactivate" : "Reactivate"} ${name}`}
-                                onClick={() => openChange({ user, kind: "active" })}
-                              >
-                                {user.is_active ? "Deactivate" : "Reactivate"}
-                              </button>
-                              {isAdmin ? (
+                                <button
+                                  type="button"
+                                  className={user.is_active ? "btn btn-danger btn-sm" : "btn btn-secondary btn-sm"}
+                                  disabled={blocked !== null || actionPending || users.loading}
+                                  title={
+                                    blocked ??
+                                    (user.is_active ? "Block sign-in and end every session" : "Allow sign-in again")
+                                  }
+                                  aria-label={`${user.is_active ? "Deactivate" : "Reactivate"} ${name}`}
+                                  onClick={() => openChange({ user, kind: "active" })}
+                                >
+                                  {user.is_active ? "Deactivate" : "Reactivate"}
+                                </button>
                                 <button
                                   type="button"
                                   className="btn btn-secondary btn-sm"
@@ -216,9 +211,9 @@ export function UsersPage() {
                                 >
                                   {resetBusyId === user.id ? "Generating…" : "Reset password"}
                                 </button>
-                              ) : null}
-                            </div>
-                          </td>
+                              </div>
+                            </td>
+                          ) : null}
                         </tr>
                       );
                     })}
@@ -241,8 +236,7 @@ export function UsersPage() {
         Open a dataset to add members. Invited users can be added after they create their account.
         {isAdmin
           ? " Another Administrator has to change your own role or deactivate you."
-          : " You can deactivate and reactivate Annotators. Only Administrators change roles, manage other" +
-            " accounts or create password reset links."}
+          : " Only Administrators change roles, deactivate accounts or create password reset links."}
       </p>
 
       {inviting ? <InviteDialog onClose={closeInvite} onInvited={() => users.reload()} /> : null}

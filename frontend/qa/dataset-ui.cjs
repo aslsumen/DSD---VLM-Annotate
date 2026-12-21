@@ -309,48 +309,19 @@ exports.runDatasetUi = async function runDatasetUi({
   await login(s, staff);
   console.log('PASS administrator changes a role, deactivates and reactivates an account from the Users page');
 
-  // A Dataset Administrator sees their level and below and deactivates Annotators only;
-  // an Annotator sees no account list.
-  const target = 'ui-target@example.test';
-  await invite(target, 'annotator');
-  const targetToken = await login(s, target);
-  const targetAccount = async () => (await s.json('get', '/auth/users', 200, admin)).find(u => u.email === target);
+  // A Dataset Administrator sees their level and below, read-only; an Annotator sees no account list.
   await context(async (_, p) => {
     await open(s, p, '#/users', await login(s, manager));
     const rows = p.locator('.table tbody tr');
     await rows.filter({hasText: manager}).waitFor();
     const listed = await rows.allInnerTexts();
-    for (const email of [manager, staff, emailB, target]) assert.ok(listed.some(row => row.includes(email)), email);
+    for (const email of [manager, staff, emailB]) assert.ok(listed.some(row => row.includes(email)), email);
     for (const email of [emailA, 'ui-global-admin@example.test']) assert.ok(!listed.some(row => row.includes(email)), email);
     await p.getByText('Dataset Administrators and Annotators', {exact: false}).first().waitFor();
-    await p.getByRole('columnheader', {name: 'Actions'}).waitFor();
-    assert.equal(await p.getByRole('button', {name: /^(Change role|Reset password)/}).count(), 0);
+    assert.equal(await p.getByRole('columnheader', {name: 'Actions'}).count(), 0);
+    assert.equal(await p.getByRole('button', {name: /^(Change role|Deactivate|Reactivate|Reset password)/}).count(), 0);
     await p.getByRole('button', {name: 'Invite user'}).waitFor();
-    // Their own row and another Dataset Administrator's row stay with the Administrators.
-    for (const email of [manager, staff]) {
-      const button = rows.filter({hasText: email}).getByRole('button', {name: /^Deactivate/});
-      assert.ok(await button.isDisabled(), email);
-      assert.equal(await button.getAttribute('title'), 'Only Administrators deactivate this account.');
-    }
-
-    const targetRow = rows.filter({hasText: target});
-    const targetName = 'QA ui-target';
-    await p.getByRole('button', {name: 'Deactivate ' + targetName}).click();
-    await dialog(p).getByText(target, {exact: true}).waitFor();
-    await dialog(p).getByRole('button', {name: 'Deactivate account'}).click();
-    await p.getByRole('status').getByText(targetName + ' is deactivated and was signed out everywhere.').waitFor();
-    await targetRow.getByText('Deactivated', {exact: true}).waitFor();
-    assert.equal((await targetAccount()).is_active, false);
-    await s.call('get', '/auth/me', 401, {headers: auth(targetToken)});
-    assert.equal((await s.json('post', '/auth/login', 403, {data: {email: target, password}})).code, 'ACCOUNT_DISABLED');
-
-    await p.getByRole('button', {name: 'Reactivate ' + targetName}).click();
-    await dialog(p).getByRole('button', {name: 'Reactivate account'}).click();
-    await p.getByRole('status').getByText(targetName + ' can sign in again.').waitFor();
-    assert.equal((await targetAccount()).is_active, true);
-    assert.equal((await targetAccount()).role, 'annotator');
   });
-  await login(s, target);
   await context(async (_, p) => {
     const listings = [];
     p.on('request', q => { if (q.url().endsWith('/auth/users')) listings.push(q.url()); });
@@ -362,7 +333,7 @@ exports.runDatasetUi = async function runDatasetUi({
     await p.getByText('Only Administrators and Dataset Administrators can', {exact: false}).waitFor();
     assert.deepEqual(listings, []);
   });
-  console.log('PASS dataset administrator lists their level and below and deactivates Annotators only; annotator sees no user list');
+  console.log('PASS dataset administrator lists their level and below read-only; annotator sees no user list');
 
   // Thumbnails come from the protected thumbnail route and carry a real picture.
   const candidates = await s.json('get', '/searches/' + fixture.searchId + '/candidates', 200, admin);

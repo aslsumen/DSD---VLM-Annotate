@@ -342,10 +342,7 @@ class LoginResponse(BaseModel):
 
 
 class UserUpdate(BaseModel):
-    """Change to an existing account (USR-7): role and/or activation.
-
-    Dataset Administrators may only send ``is_active`` for an Annotator account.
-    """
+    """Administrator change to an existing account (USR-7): role and/or activation."""
 
     model_config = ConfigDict(extra="forbid")
 

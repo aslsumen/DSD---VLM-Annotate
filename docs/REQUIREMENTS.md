@@ -61,7 +61,7 @@ who must annotate a dataset they do not manage uses a separate account with the 
 | Functionality | Administrator | Dataset Administrator | Annotator |
 |---|---|---|---|
 | Invite users / manage accounts and roles | Yes | **Yes — within their own datasets (CE-2)** | No |
-| See the list of users (Users page) | Yes — every account | Yes — Dataset Administrators and Annotators; deactivate and reactivate Annotators only | No |
+| See the list of users (Users page) | Yes — every account | Yes — Dataset Administrators and Annotators, read-only | No |
 | Assign datasets to users (incl. Dataset Admins) | Yes | No | No |
 | Assign annotators to datasets | Yes | Yes (only datasets they can access) | No |
 | Create and manage datasets | Yes | Yes (own scope) | No |
@@ -138,7 +138,7 @@ Status column: **I** implemented in the current repository · **P** partial · *
 | USR-4 | Dataset Administrator: almost all rights within own datasets; sees all annotators; assigns only within own datasets; **may invite users (CE-2)** | Should | CE-2 | **P** (create dataset, invite, add and remove annotators in the UI) |
 | USR-5 | Administrator (and Dataset Admin) enters email + role; system sends a single-use invitation; person sets password; account created | Must | T/CE-2 | **P** (single-use 48 h token, invite and accept in the UI; no mail transport yet) |
 | USR-6 | Password reset by email | Should | T | **P** (Admin-generated single-use links and `#/reset-password/<token>` UI implemented; 30 min, shared password policy, burns other open links, revokes all sessions; `test_password_reset_links.py`, `test_auth_refresh_reset.py`, browser QA. No mail transport exists, so `POST /auth/password-reset/request` returns **501 `EMAIL_DELIVERY_UNAVAILABLE`** by default and no orphan token is minted; links are delivered out of band. Email delivery remains future work) |
-| USR-7 | Deactivate a user | Should | T | **I** (2026-12-21: `PATCH /auth/users/{id}` and Users page **Change role** / **Deactivate** / **Reactivate**, for Administrators; Dataset Administrators deactivate and reactivate Annotators only and never change a role; deactivation revokes every session and open reset link, and sign-in answers `403 ACCOUNT_DISABLED`; memberships and review decisions are kept; an Administrator cannot change their own account and the last active Administrator is protected; `test_user_management.py`, `users.test.ts`, browser QA `--dataset-ui`) |
+| USR-7 | Deactivate a user | Should | T | **I** (2026-12-21: Administrator-only `PATCH /auth/users/{id}` and Users page **Change role** / **Deactivate** / **Reactivate**; deactivation revokes every session and open reset link, and sign-in answers `403 ACCOUNT_DISABLED`; memberships and review decisions are kept; an Administrator cannot change their own account and the last active Administrator is protected; `test_user_management.py`, `users.test.ts`, browser QA `--dataset-ui`) |
 
 ## 4. Non-functional requirements
 

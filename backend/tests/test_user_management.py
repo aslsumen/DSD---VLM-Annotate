@@ -126,12 +126,12 @@ def test_role_change_applies_to_the_next_request(auth_client) -> None:
     assert again.status_code == 403
 
 
-def test_annotators_and_anonymous_callers_manage_no_account(auth_client) -> None:
+def test_only_administrators_manage_accounts(auth_client) -> None:
     admin = bootstrap_admin(auth_client)
+    dana = _invite(auth_client, admin["access_token"], "dana@example.com", "dataset_admin")
     ana = _invite(auth_client, admin["access_token"], "ana@example.com")
-    alex = _invite(auth_client, admin["access_token"], "alex@example.com")
-    for target in (ana, alex):
-        response = _patch(auth_client, alex["access_token"], target["user"]["id"], is_active=False)
+    for caller in (dana, ana):
+        response = _patch(auth_client, caller["access_token"], ana["user"]["id"], is_active=False)
         assert response.status_code == 403
     anonymous = auth_client.patch(
         f"/api/v1/auth/users/{ana['user']['id']}", json={"is_active": False}
@@ -260,7 +260,7 @@ def test_disabled_account_cannot_receive_new_memberships(auth_client):
     assert added.status_code == 201
 
 
-def test_user_list_is_scoped_by_role(auth_client) -> None:
+def test_user_list_is_scoped_by_role_and_read_only_for_dataset_admins(auth_client) -> None:
     admin = bootstrap_admin(auth_client)
     token = admin["access_token"]
     dana = _invite(auth_client, token, "dana@example.com", "dataset_admin")
@@ -288,49 +288,11 @@ def test_user_list_is_scoped_by_role(auth_client) -> None:
     refused = auth_client.get("/api/v1/auth/users", headers=auth_header(ana_session["access_token"]))
     assert refused.status_code == 403
 
-    # Seeing an account does not allow changing its role or resetting its password.
-    assert _patch(auth_client, dana["access_token"], ana["user"]["id"], role="dataset_admin").status_code == 403
+    # Seeing an account does not allow changing it.
+    for body in ({"is_active": False}, {"role": "dataset_admin"}):
+        assert _patch(auth_client, dana["access_token"], ana["user"]["id"], **body).status_code == 403
     link = auth_client.post(
         f"/api/v1/auth/users/{ana['user']['id']}/password-reset-link",
         headers=auth_header(dana["access_token"]),
     )
     assert link.status_code == 403
-
-
-def test_dataset_admin_deactivates_and_reactivates_annotators_only(auth_client) -> None:
-    admin = bootstrap_admin(auth_client)
-    token = admin["access_token"]
-    dana = _invite(auth_client, token, "dana@example.com", "dataset_admin")
-    dora = _invite(auth_client, token, "dora@example.com", "dataset_admin")
-    boss = _invite(auth_client, token, "boss@example.com", "administrator")
-    ana = _invite(auth_client, token, "ana@example.com")
-    ana_id = ana["user"]["id"]
-
-    # An Annotator: deactivation ends their sessions and blocks sign-in; reactivation restores it.
-    response = _patch(auth_client, dana["access_token"], ana_id, is_active=False)
-    assert response.status_code == 200
-    assert response.json()["is_active"] is False
-    assert auth_client.get("/api/v1/auth/me", headers=auth_header(ana["access_token"])).status_code == 401
-    assert _login(auth_client, "ana@example.com").json()["code"] == "ACCOUNT_DISABLED"
-    assert _patch(auth_client, dana["access_token"], ana_id, is_active=True).status_code == 200
-    assert _login(auth_client, "ana@example.com").status_code == 200
-
-    # Never a role change, not even together with an allowed activation change.
-    for body in ({"role": "dataset_admin"}, {"role": "annotator"}, {"role": "dataset_admin", "is_active": False}):
-        refused = _patch(auth_client, dana["access_token"], ana_id, **body)
-        assert refused.status_code == 403
-        assert refused.json()["code"] == "FORBIDDEN"
-    # Never another Dataset Administrator, an Administrator, or themselves.
-    for target in (dora, boss, admin, dana):
-        assert _patch(auth_client, dana["access_token"], target["user"]["id"], is_active=False).status_code == 403
-    users = {u["email"]: u for u in auth_client.get("/api/v1/auth/users", headers=auth_header(token)).json()}
-    assert all(u["is_active"] for u in users.values())
-    assert users["ana@example.com"]["role"] == "annotator"
-    assert _patch(auth_client, dana["access_token"], 9999, is_active=False).status_code == 404
-
-    # The rule follows the target's current role and the caller's current role.
-    assert _patch(auth_client, token, ana_id, role="dataset_admin").status_code == 200
-    assert _patch(auth_client, dana["access_token"], ana_id, is_active=False).status_code == 403
-    assert _patch(auth_client, token, ana_id, role="annotator").status_code == 200
-    assert _patch(auth_client, token, dana["user"]["id"], role="annotator").status_code == 200
-    assert _patch(auth_client, dana["access_token"], ana_id, is_active=False).status_code == 403
