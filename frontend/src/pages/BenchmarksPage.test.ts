@@ -53,7 +53,7 @@ it("keeps GPU measurements and counters independent", () => {
   expect(html).toContain('role="region" aria-label="Results by run" tabindex="0"');
 });
 
-it.each(["duplicate", "status", "note", "command", "member", "example", "description", "prompt", "candidate", "cancel", "metrics"])("rejects a malformed %s refresh before replacing results", async (fault) => {
+it.each(["duplicate", "status", "note", "command", "member", "example", "description", "prompt", "candidate", "cancel", "metrics", "tuning status", "tuning summary"])("rejects a malformed %s refresh before replacing results", async (fault) => {
   renderToStaticMarkup(createElement(BenchmarksPage));
   if (fault === "duplicate") snapshot.kpi_runs[1].id = snapshot.kpi_runs[0].id;
   else if (fault === "description") Object.assign(snapshot.adapter_contract.adapter_protocol.members[0], { description: {} });
@@ -61,6 +61,8 @@ it.each(["duplicate", "status", "note", "command", "member", "example", "descrip
   else if (fault === "candidate") Object.assign(snapshot.model_selection.candidates[0], { note: {} });
   else if (fault === "cancel") Object.assign(snapshot.long_video_stress.cooperative_cancel_restart.after_cancel, { status: {} });
   else if (fault === "metrics") Object.assign(snapshot.kpi_runs[0], { metrics: null });
+  else if (fault === "tuning status") Object.assign(snapshot.tuning_note, { status: { text: "x" } });
+  else if (fault === "tuning summary") Object.assign(snapshot.tuning_note, { summary: { text: "x" } });
   else if (fault === "note") Object.assign(snapshot, { evidence_notes: [{ text: "x" }] });
   else if (fault === "command") Object.assign(snapshot.adapter_contract.benchmark_entry_point, { commands: [42] });
   else if (fault === "member") Object.assign(snapshot.adapter_contract.adapter_protocol, { members: ["x"] });

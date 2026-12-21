@@ -165,7 +165,7 @@ function validateSnapshot(b: AdminBenchmarks) {
     || ![history.videos, history.cooking?.videos, history.driving?.videos].every(Number.isFinite)
     || !hasText(selection, "primary", "fallback", "audited_at") || !Number.isFinite(selection.listed_model_count)
     || (selection.cost_note != null && typeof selection.cost_note !== "string")
-    || !hasText(b, "scope") || !isRecord(b.tuning_note)
+    || !hasText(b, "scope") || !hasText(b.tuning_note, "status", "summary")
     || !hasText(b.sources, "snapshot", "local_overlay")
     || !hasText(b.verifier_architecture, "mvp_consolidation", "extension_hook")
     || !hasText(b.environment, "gpu", "engine_runtime", "app_and_scoring", "cold_load_note", "model")
