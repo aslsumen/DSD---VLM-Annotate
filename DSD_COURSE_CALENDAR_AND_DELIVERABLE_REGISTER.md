@@ -47,7 +47,7 @@ in the repository (FER login wall; status PENDING TEAM CONFIRMATION). Verify new
 | 2026-11-17 | 2026-11-16 23:59 | `presentations/03-status.pptx` | PENDING HUMAN UPLOAD CONFIRMATION |
 | 2026-12-01 | 2026-11-30 23:59 | no Alpha deck; outline only | MISSING / PENDING HUMAN ACTION |
 | 2026-12-15 | 2026-12-14 23:59 | no Beta deck; outline only | MISSING / PENDING HUMAN ACTION |
-| **2027-01-12** | **2027-01-11 23:59** | not yet built | NOT STARTED |
+| **2027-01-12** | **2027-01-11 23:59** | Markdown blueprint ready: `presentations/source/08-final-presentation-slides.md` (15 slides); PPTX not generated | PENDING HUMAN UPLOAD CONFIRMATION |
 | Acceptance Test Plan (not a presentation) | **2026-12-25 23:59** | `docs/ACCEPTANCE_TEST_PLAN_2026-12.md` + `presentations/source/06-acceptance-test-plan-slides.md` | PENDING HUMAN UPLOAD CONFIRMATION |
 | Acceptance Test Report | **2027-01-04 23:59** | `docs/ACCEPTANCE_TEST_REPORT_2026-12.md` + `presentations/source/07-acceptance-test-report-slides.md` | PENDING HUMAN ACTION |
 

@@ -105,8 +105,7 @@ deactivated, not deleted.
 
 1. **Invitation:** Admin or Dataset Admin submits email + role (+ datasets for assignment). A single-use token
    is emailed; the person sets a password; the account becomes active. No username (CE-2).
-2. **Sign-in:** email + password. Passwords hashed (Argon2/bcrypt). Session token in an http-only cookie or
-   bearer JWT — open decision; sign-out revokes server-side.
+2. **Sign-in:** email + password. Passwords hashed with **PBKDF2-HMAC-SHA256** (260,000 iterations, per-user salt; implemented in `backend/app/security.py`), not Argon2. Session token is an opaque random bearer token stored hashed (not JWT), with a media-only HttpOnly cookie for playback; sign-out revokes server-side.
 3. **Authorization:** every request resolves the user's global role and dataset scope; Dataset Administrators
    act only within datasets they created or were assigned; Annotators only within assigned datasets.
 4. **Lockout/session:** 5 failed attempts in 15 min → 15 min block, neutral message (NFR-14); 2 h inactivity

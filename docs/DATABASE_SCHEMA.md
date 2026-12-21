@@ -39,7 +39,7 @@ erDiagram
 | email | text | **unique**, not null, lower-cased |
 | full_name | text | not null |
 | organization | text | nullable |
-| password_hash | text | not null (Argon2id/bcrypt) |
+| password_hash | text | not null (PBKDF2-HMAC-SHA256, 260,000 iterations, per-user salt; `backend/app/security.py`) |
 | role | enum | `administrator`, `annotator`, `dataset_admin`; **global** |
 | status | enum | `active`, `deactivated` (USR-7) |
 | failed_sign_ins | int | default 0; reset on success |

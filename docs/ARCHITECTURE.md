@@ -231,7 +231,7 @@ download URL.
 ## 7. Security architecture
 
 - TLS everywhere; http-only cookies or short-lived JWT with refresh rotation (decision pending).
-- Passwords hashed (Argon2id/bcrypt); invitation tokens stored hashed, single-use, 48 h.
+- Passwords hashed with **PBKDF2-HMAC-SHA256** (260,000 iterations, per-user salt; implemented in `backend/app/security.py`); invitation tokens stored hashed, single-use, 48 h. Opaque 256-bit session tokens are stored hashed.
 - RBAC middleware + per-dataset authorization; deny by default.
 - Media routes accept a media-only session cookie (session auth); signed, short-lived URLs only if media moves behind a CDN; no public object buckets.
 - Upload validation: extension + MIME + container signature + size + duration + probe.

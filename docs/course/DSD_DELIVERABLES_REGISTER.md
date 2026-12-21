@@ -38,7 +38,7 @@
 | Beta (2026-12-15) | 2026-12-14 23:59 | no deck; outline only | **MISSING / PENDING HUMAN ACTION** — no evidence |
 | **Acceptance Test Plan (review Dec 21)** | **2026-12-25 23:59** | Markdown plan + blueprint `06-...` | **PENDING HUMAN UPLOAD CONFIRMATION** — assemble PPTX, review, upload, record |
 | **Acceptance Test Report** | **2027-01-04 23:59** | Markdown report + blueprint `07-...` | **PENDING HUMAN ACTION** |
-| Final (2027-01-12) | 2027-01-11 23:59 | not yet built | **NOT STARTED / PENDING HUMAN ACTION** |
+| Final (2027-01-12) | 2027-01-11 23:59 | **Markdown blueprint ready:** `presentations/source/08-final-presentation-slides.md` (15 slides; speaker notes, commands, Q&A); PPTX not generated | **PENDING HUMAN UPLOAD CONFIRMATION** — assemble deck, verify format, upload, record confirmation |
 
 ## 3. Immediate actions (2026-12-19)
 

@@ -85,7 +85,8 @@ repository root). To use another data source, put `VLM_DATA_DIR=...` in a separa
 `--env-file that.env` to `admin`, `start` and `stop` (this file replaces the repository `.env`; same as setting
 `VLM_ENV_FILE`), or export `VLM_DATA_DIR`. `VLM_DATABASE_URL` is an optional override (for example PostgreSQL).
 
-Open <http://127.0.0.1:8000> (UI) and <http://127.0.0.1:8000/api/docs> (API). The setup script already built
+Open <http://127.0.0.1:8000> (UI). Interactive API docs at `/api/docs` are **404 under the default fail-closed profile**
+unless `VLM_EXPOSE_API_DOCS=true` (or you use the explicit `-OpenLocal` profile). The setup script already built
 `frontend/dist`; if you change the UI, rebuild it and restart the API (it mounts `dist/` at startup).
 
 **Manual path** (if you prefer to see every step):
@@ -133,8 +134,12 @@ Start here:
 - [video_grounding/docs/COMPATIBILITY.md](video_grounding/docs/COMPATIBILITY.md) — verified CUDA/torch/driver matrix
 - [video_grounding/docs/USAGE.md](video_grounding/docs/USAGE.md) — configuration, CLI, troubleshooting
 
-The adapter is enabled only in the worker: `VLM_VLM_ADAPTER=videojev VLM_VIDEOJEV_CONFIG=video_grounding/configs/<file>.yaml`.
-The API accepts such jobs without the engine; a worker without it fails the job with `ADAPTER_UNAVAILABLE`.
+For the real adapter, run **both API and worker** inside the WSL2 engine venv with `VLM_VLM_ADAPTER=videojev` and an
+absolute `VLM_VIDEOJEV_CONFIG=.../videojev-8gb.yaml` (see [INSTALLATION_MANUAL §5.1](docs/INSTALLATION_MANUAL.md#51-real-inference-with-the-videojev-adapter-worker-only)
+and [COMMANDS_CHEAT_SHEET §3.5](docs/COMMANDS_CHEAT_SHEET.md#35-manual-api--worker-launches)). Native search creation
+checks adapter availability in the **API** process and rejects an unavailable adapter with `409 ADAPTER_UNAVAILABLE`;
+the Windows root `.venv` truthfully reports `videojev` unavailable, so the old "mock API on Windows" note does not
+apply to a real `videojev` search.
 
 ## Verify the build
 
@@ -311,6 +316,8 @@ upload are manual team actions. See [docs/course/DSD_DELIVERABLES_REGISTER.md](d
 | Decisions | [docs/decisions/](docs/decisions/) |
 | **Review decision contract (Beta, #68)** | [REVIEW_API_CONTRACT.md](docs/REVIEW_API_CONTRACT.md) |
 | Decks and upload checklist | [presentations/README.md](presentations/README.md) |
+| **Every verified command (setup, DB, start/stop, GPU, tests, QA, benchmarks, demo video)** | [COMMANDS_CHEAT_SHEET.md](docs/COMMANDS_CHEAT_SHEET.md) |
+| **Final presentation blueprint (12 January, Markdown only; speaker notes, commands, Q&A)** | [08-final-presentation-slides.md](presentations/source/08-final-presentation-slides.md) |
 
 ## Data and privacy
 
