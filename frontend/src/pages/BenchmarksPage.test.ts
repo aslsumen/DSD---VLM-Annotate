@@ -1,0 +1,77 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { beforeEach, expect, it, vi } from "vitest";
+
+import source from "../../../docs/benchmarks/latest_benchmarks_summary.json";
+import { api } from "../lib/api";
+import { BenchmarksPage } from "./BenchmarksPage";
+
+const fixture = {
+  ...structuredClone(source),
+  local_overlay: [],
+  sources: { snapshot: "snapshot", local_overlay: "local", local_overlay_count: 0 },
+};
+
+let snapshot: typeof fixture;
+beforeEach(() => {
+  snapshot = structuredClone(fixture);
+});
+
+let load: (signal: AbortSignal) => Promise<unknown>;
+vi.mock("../lib/hooks", () => ({
+  useApiData: (loader: typeof load) => {
+    load = loader;
+    return { data: snapshot };
+  },
+}));
+
+it("renders unavailable stress timings and distinguishes zero from missing GPU counters", () => {
+  Object.assign(snapshot.long_video_stress, { job_elapsed_s: null, queue_wait_s: null, final_status: null });
+  Object.assign(snapshot.long_video_stress.engine, { peak_vram_mb: 1.5, oom_downgrades: 0, permanent_failed_windows: null });
+  const html = renderToStaticMarkup(createElement(BenchmarksPage));
+  expect(html).toContain("1.5 MiB");
+  expect(html).toContain("Memory downgrades 0 · Failed windows —");
+  expect(html).toContain("Job elapsed <strong>—</strong>");
+});
+
+it("renders an empty snapshot without asserting clip results", () => {
+  snapshot.kpi_runs = [];
+  snapshot.raw_vs_refined_examples = [];
+  const html = renderToStaticMarkup(createElement(BenchmarksPage));
+  expect(html).toContain("No benchmark runs available");
+  expect(html).not.toContain("Refinement improved");
+});
+
+it("keeps GPU measurements and counters independent", () => {
+  Object.assign(snapshot.kpi_runs[0].runtime, { peak_vram_mb: null, oom_downgrades: 7 });
+  Object.assign(snapshot.long_video_stress.engine, { oom_downgrades: Infinity, permanent_failed_windows: 2 });
+  const html = renderToStaticMarkup(createElement(BenchmarksPage));
+  expect(html).toContain("Memory downgrades — · Failed windows 2");
+  expect(html).not.toContain("Infinity");
+  expect(html).toContain("OOM 7");
+  expect(html).toContain("N/A · API");
+  expect(html).toContain('role="region" aria-label="Results by run" tabindex="0"');
+});
+
+it.each(["duplicate", "status"])("rejects a malformed %s refresh before replacing results", async (fault) => {
+  renderToStaticMarkup(createElement(BenchmarksPage));
+  if (fault === "duplicate") snapshot.kpi_runs[1].id = snapshot.kpi_runs[0].id;
+  else Object.assign(snapshot.long_video_stress, { final_status: { invalid: true } });
+  const request = vi.spyOn(api, "getAdminBenchmarks").mockResolvedValue(snapshot as unknown as Awaited<ReturnType<typeof api.getAdminBenchmarks>>);
+  try {
+    await expect(load(new AbortController().signal)).rejects.toThrow("benchmark snapshot");
+  } finally {
+    request.mockRestore();
+  }
+});
+
+it("keeps historical dates, precision and hardware separate from the current sample", () => {
+  const html = renderToStaticMarkup(createElement(BenchmarksPage));
+  const history = html.split('aria-labelledby="bench-history-heading"')[1].split("</section>")[0];
+  expect(history).toContain("2026-12-04");
+  expect(history).toContain("not repeated");
+  expect(history).not.toContain(source.environment.gpu);
+  expect(history).toContain(">0.79</td>");
+  expect(history).toContain(">0.87</td>");
+  expect(html).toContain("cannot verify every query match");
+});

@@ -11,6 +11,7 @@ import {
   barWidth,
   chartRuns,
   fmtInterval,
+  fmtMemory,
   fmtNumber,
   fmtSeconds,
   fmtSigned,
@@ -23,13 +24,17 @@ import { useApiData } from "../lib/hooks";
 import type { AdminBenchmarks, BenchmarkRun } from "../types";
 
 function metric(run: BenchmarkRun, key: string): number | null {
-  const value = run.metrics[key];
-  return typeof value === "number" ? value : null;
+  const value = run.metrics?.[key];
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
 function runtime(run: BenchmarkRun, key: string): number | null {
-  const value = run.runtime[key];
-  return typeof value === "number" ? value : null;
+  const value = run.runtime?.[key];
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function count(value: number | null | undefined) {
+  return value != null && Number.isSafeInteger(value) && value >= 0 ? value : "—";
 }
 
 function MetricBars({ run, title }: { run: BenchmarkRun; title?: string }) {
@@ -61,11 +66,11 @@ function MetricBars({ run, title }: { run: BenchmarkRun; title?: string }) {
 
 function BenchmarkTable({ data }: { data: AdminBenchmarks }) {
   return (
-    <div className="table-wrap">
-      <table className="table bench-table" aria-label="Verified real-model KPI runs">
+    <div className="table-wrap" role="region" aria-label="Results by run" tabIndex={0}>
+      <table className="table bench-table" aria-label="Results by run">
         <thead>
           <tr>
-            <th>Real run</th>
+            <th>Run</th>
             <th className="right">R@.3</th>
             <th className="right">R@.5</th>
             <th className="right">mIoU</th>
@@ -85,11 +90,11 @@ function BenchmarkTable({ data }: { data: AdminBenchmarks }) {
               <tr key={run.id}>
                 <td>
                   <div className="bench-run">
-                    <span className={`bench-dot bench-dot--${run.model === "VideoJev-4B" ? "gpu" : "api"}`} aria-hidden="true" />
+                    <span className={`bench-dot bench-dot--${/^gemini/i.test(run.model) ? "api" : "gpu"}`} aria-hidden="true" />
                     <div>
                       <div className="bench-run__title">{runTitle(run)}</div>
                       <div className="muted small">
-                        {modelDisplayName(run.model)} · {run.duration_seconds.toFixed(0)} s · {run.evidence_scope}
+                        {modelDisplayName(run.model)} · {fmtSeconds(run.duration_seconds)}
                       </div>
                     </div>
                   </div>
@@ -99,15 +104,15 @@ function BenchmarkTable({ data }: { data: AdminBenchmarks }) {
                 <td className="right tabular">{fmtNumber(metric(run, "temporal_miou"))}</td>
                 <td className="right tabular">{fmtNumber(metric(run, "complete_clip_rate"))}</td>
                 <td className="right tabular">{fmtNumber(metric(run, "complete_clip_rate_strict"))}</td>
-                <td className="right tabular">{fp === null ? "—" : fp}</td>
+                <td className="right tabular">{count(fp)}</td>
                 <td className="right tabular">{fmtSeconds(runtime(run, "total_processing_seconds"))}</td>
                 <td className="right tabular">
-                  {peak === null ? (
-                    <span className="muted">n/a · API</span>
+                  {/^gemini/i.test(run.model) ? (
+                    <span className="muted">N/A · API</span>
                   ) : (
                     <>
-                      {peak.toFixed(1)} MB
-                      <span className="muted small"> · OOM {oom ?? 0}</span>
+                      {fmtMemory(peak)}
+                      <span className="muted small"> · OOM {count(oom)}</span>
                     </>
                   )}
                 </td>
@@ -120,12 +125,44 @@ function BenchmarkTable({ data }: { data: AdminBenchmarks }) {
   );
 }
 
+// Fail a malformed refresh before it replaces the last usable snapshot.
+function validateSnapshot(b: AdminBenchmarks) {
+  const contract = b?.adapter_contract;
+  const protocol = contract?.adapter_protocol;
+  const entry = contract?.benchmark_entry_point;
+  const schema = contract?.kpi_json_schema;
+  const lists = [
+    b?.kpi_runs, b?.local_overlay, b?.model_selection?.candidates, b?.model_selection?.eliminated,
+    b?.raw_vs_refined_examples, b?.evidence_notes, protocol?.members, protocol?.request_fields,
+    protocol?.proposal_fields, protocol?.current_adapters, entry?.commands, entry?.flags, entry?.outputs,
+    entry?.extension_steps, schema?.required_sections, schema?.config_fields, schema?.aggregate_metrics,
+    schema?.runtime_fields, schema?.unit_fields,
+  ];
+  const status = b?.long_video_stress?.final_status;
+  if (b?.schema !== "vlm-admin-benchmarks-v1" || typeof b.generated_at !== "string"
+    || (status != null && typeof status !== "string")
+    || !b.long_video_stress?.engine || !b.long_video_stress.stages || !b.tuning_note
+    || !b.historical_reference?.cooking || !b.historical_reference.driving || !b.environment
+    || !b.verifier_architecture || !b.sources
+    || lists.some((list) => !Array.isArray(list) || list.some((item) => item == null))
+    || new Set(b.kpi_runs.map((run) => run.id)).size !== b.kpi_runs.length
+    || new Set(b.local_overlay.map((run) => run.id)).size !== b.local_overlay.length
+    || b.kpi_runs.some((run) => typeof run.id !== "string" || typeof run.model !== "string" || typeof run.video !== "string")
+    || b.local_overlay.some((run) => typeof run.id !== "string" || typeof run.model !== "string" || typeof run.dataset !== "string")) {
+    throw new Error("The benchmark snapshot is incomplete or has an unsupported format.");
+  }
+}
+
 export function BenchmarksPage() {
-  const data = useApiData((signal) => api.getAdminBenchmarks(signal), []);
+  const data = useApiData(async (signal) => {
+    const snapshot = await api.getAdminBenchmarks(signal);
+    validateSnapshot(snapshot);
+    return snapshot;
+  }, []);
   if (data.loading && !data.data) {
     return (
       <div className="page page--wide">
-        <Loading label="Loading benchmark evidence…" />
+        <Loading label="Loading benchmarks…" />
       </div>
     );
   }
@@ -138,11 +175,14 @@ export function BenchmarksPage() {
     );
   }
   const b = data.data;
-  const realRuns = b.kpi_runs.length;
+  const runCount = b.kpi_runs.length;
+  const videos = new Set(b.kpi_runs.map((run) => run.video));
   const primary = b.model_selection;
   const tune = b.tuning_note;
   const long = b.long_video_stress;
+  const minutes = fmtNumber(long.video_seconds == null ? null : long.video_seconds / 60, 1);
   const hist = b.historical_reference;
+  const historicalDate = hist.label?.match?.(/\b\d{4}-\d{2}-\d{2}\b/)?.[0];
   const contract = b.adapter_contract;
   const contractProtocol = contract.adapter_protocol;
   const entry = contract.benchmark_entry_point;
@@ -153,7 +193,7 @@ export function BenchmarksPage() {
       <PageHeader
         kicker="Administration"
         title="Model benchmarks"
-        subtitle="Verified real-model KPIs, honest tuning boundary and the plug-and-play evaluation contract — Administrator only."
+        subtitle="Compare detection accuracy, processing time and GPU memory use across models."
         actions={
           <div className="row">
             <span className="chip chip--done">
@@ -168,36 +208,36 @@ export function BenchmarksPage() {
 
       {data.error ? <ErrorNotice error={data.error} onRetry={data.reload} title="Refresh failed" /> : null}
 
-      <Notice tone="info" title="Evidence boundary — read before quoting numbers">
-        {b.scope} External {b.generated_at.slice(0, 10)} snapshot · {realRuns} real runs · no mock detections.{" "}
-        {b.sources.local_overlay_count > 0
-          ? `${b.sources.local_overlay_count} local overlay run${b.sources.local_overlay_count === 1 ? "" : "s"} listed separately below.`
-          : "No local benchmark overlay in this clone; committed snapshot only."}
+      <Notice tone="info" title="Scope and limitations">
+        Snapshot dated {b.generated_at.slice(0, 10)}. The {minutes}-minute
+        video tests processing separately. The snapshot omits the full prediction records, so we cannot verify every query match
+        or confirm which inputs produced each cached result.
+        {b.local_overlay.length > 0 && " Local results are listed separately."}
       </Notice>
 
       <section className="bench-kpis" aria-label="Benchmark highlights">
         <Frame className="bench-kpi">
-          <span className="label">Verified real runs</span>
-          <strong className="bench-kpi__value">{realRuns}</strong>
-          <span className="muted small">Session-2 matched samples: 40 s demo, 20 s cooking, 30 s driving</span>
+          <span className="label">Benchmark runs</span>
+          <strong className="bench-kpi__value">{runCount}</strong>
+          <span className="muted small">{runCount ? `Across ${videos.size} clips` : "No benchmark runs available"}</span>
         </Frame>
         <Frame className="bench-kpi">
-          <span className="label">Audited Gemini candidates</span>
+          <span className="label">Gemini models</span>
           <strong className="bench-kpi__value">{primary.listed_model_count} listed</strong>
           <span className="muted small">
-            Primary <code>{primary.primary}</code> · fallback <code>{primary.fallback}</code>
+            {primary.candidates.length} compared · Primary <code>{primary.primary}</code> · fallback <code>{primary.fallback}</code>
           </span>
         </Frame>
         <Frame className="bench-kpi">
-          <span className="label">Real GPU headroom</span>
-          <strong className="bench-kpi__value">{long.engine.peak_vram_mb?.toFixed(0) ?? "—"} MB</strong>
-          <span className="muted small">Peak VRAM · 0 OOM downgrades · 0 failed windows · RTX 4060 8 GB</span>
+          <span className="label">Peak GPU memory</span>
+          <strong className="bench-kpi__value">{fmtMemory(long.engine.peak_vram_mb)}</strong>
+          <span className="muted small">Memory downgrades {count(long.engine.oom_downgrades)} · Failed windows {count(long.engine.permanent_failed_windows)}</span>
         </Frame>
         <Frame className="bench-kpi">
-          <span className="label">Long 10-min real API+worker</span>
-          <strong className="bench-kpi__value">{long.job_elapsed_s.toFixed(1)} s</strong>
+          <span className="label">Processing time</span>
+          <strong className="bench-kpi__value">{fmtSeconds(long.job_elapsed_s)}</strong>
           <span className="muted small">
-            job elapsed (+{long.queue_wait_s.toFixed(1)} s queue) · status <strong>{long.final_status}</strong>
+            {minutes} min video · {fmtSeconds(long.queue_wait_s)} in queue · <strong>{long.final_status ?? "—"}</strong>
           </span>
         </Frame>
       </section>
@@ -205,10 +245,10 @@ export function BenchmarksPage() {
       <section className="stack" aria-labelledby="bench-table-heading">
         <div className="section-title">
           <div>
-            <h3 id="bench-table-heading">Verified real-model KPI runs</h3>
+            <h3 id="bench-table-heading">Results by run</h3>
             <p className="muted small">
-              Real VideoJev-4B GPU runs and live Gemini calls. R@.3/.5 = Event Recall at IoU; CCR = Complete Clip Rate
-              (2 s tolerance); FP@.3 = false positives. Gemini has no local load, VRAM or OOM readout.
+              R@.3 and R@.5 measure recall at overlap thresholds of 0.3 and 0.5. mIoU is mean intersection over union. CCR is complete clip rate
+              (2 s tolerance, zero for strict CCR). FP@.3 counts false positives. A dash means unavailable. Local GPU metrics do not apply to Gemini.
             </p>
           </div>
         </div>
@@ -219,7 +259,7 @@ export function BenchmarksPage() {
         <div className="section-title">
           <div>
             <h3 id="bench-chart-heading">Recall and mIoU at a glance</h3>
-            <p className="muted small">Bars are drawn from the same KPI fields and always print the exact number beside them.</p>
+            <p className="muted small">Values are rounded to three decimal places.</p>
           </div>
         </div>
         <div className="bench-bars-grid">
@@ -231,7 +271,7 @@ export function BenchmarksPage() {
 
       <section className="stack" aria-labelledby="bench-tuning-heading">
         <div className="section-title">
-          <h3 id="bench-tuning-heading">Baseline vs improved — open tuning decision</h3>
+          <h3 id="bench-tuning-heading">Baseline and improved configurations</h3>
         </div>
         <Notice tone="warning" title={tune.status}>
           {tune.summary}
@@ -241,10 +281,10 @@ export function BenchmarksPage() {
       <div className="bench-two-col">
         <section className="stack" aria-labelledby="bench-models-heading">
           <div className="section-title">
-            <h3 id="bench-models-heading">Live Gemini model audit</h3>
+            <h3 id="bench-models-heading">Gemini model comparison</h3>
             <span className="muted small">listed {primary.listed_model_count} · {primary.audited_at}</span>
           </div>
-          <div className="table-wrap">
+          <div className="table-wrap" role="region" aria-label="Gemini models" tabIndex={0}>
             <table className="table" aria-label="Gemini model audit">
               <thead>
                 <tr>
@@ -268,21 +308,21 @@ export function BenchmarksPage() {
                       <div className="muted small">{candidate.decision}</div>
                     </td>
                     <td className="right tabular">
-                      {candidate.refine_success === null ? "—" : `${candidate.refine_success}/${candidate.refine_attempts}`}
-                      {candidate.refine_median_latency_s !== null ? (
-                        <div className="muted small">{candidate.refine_median_latency_s.toFixed(2)} s med.</div>
+                      {candidate.refine_success == null ? "—" : `${candidate.refine_success}/${count(candidate.refine_attempts)}`}
+                      {Number.isFinite(candidate.refine_median_latency_s) ? (
+                        <div className="muted small">{fmtNumber(candidate.refine_median_latency_s, 2)} s med.</div>
                       ) : null}
                     </td>
                     <td className="right tabular">
-                      {candidate.detect_success === null ? "—" : `${candidate.detect_success}/${candidate.detect_attempts}`}
-                      {candidate.detect_median_latency_s !== null ? (
-                        <div className="muted small">{candidate.detect_median_latency_s.toFixed(1)} s med.</div>
+                      {candidate.detect_success == null ? "—" : `${candidate.detect_success}/${count(candidate.detect_attempts)}`}
+                      {Number.isFinite(candidate.detect_median_latency_s) ? (
+                        <div className="muted small">{fmtNumber(candidate.detect_median_latency_s, 2)} s med.</div>
                       ) : null}
                     </td>
                     <td className="right tabular">
                       {fmtNumber(candidate.detect_recall_iou03)} / {fmtNumber(candidate.detect_mean_temporal_iou)}
                     </td>
-                    <td className="right tabular">{candidate.detect_false_positives ?? "—"}</td>
+                    <td className="right tabular">{count(candidate.detect_false_positives)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -304,13 +344,14 @@ export function BenchmarksPage() {
         <section className="stack" aria-labelledby="bench-history-heading">
           <div className="section-title">
             <h3 id="bench-history-heading">Historical reference only</h3>
-            <span className="chip chip--partial">Not regenerated</span>
+            <span className="chip chip--partial">Archived</span>
           </div>
-          <Notice tone="warning" title={hist.label}>
-            Prior 53-video held-out run for context; it is not part of this Session-2/3 matched sample.
+          <Notice tone="warning" title="Earlier evaluation">
+            The {hist.videos}-video held-out evaluation{historicalDate && ` from ${historicalDate}`} was not repeated.
+            It used a different sample and hardware. Results are shown for context only.
           </Notice>
-          <div className="table-wrap">
-            <table className="table" aria-label="Historical full-set reference">
+          <div className="table-wrap" role="region" aria-label="Historical results" tabIndex={0}>
+            <table className="table bench-history" aria-label="Historical full-set reference">
               <thead>
                 <tr>
                   <th>Set</th>
@@ -327,7 +368,7 @@ export function BenchmarksPage() {
                   <td className="right tabular">{hist.cooking.videos}</td>
                   <td className="right tabular">{fmtNumber(hist.cooking.coverage)}</td>
                   <td className="right tabular">{fmtNumber(hist.cooking.iou_recall_03)}</td>
-                  <td className="right tabular">{fmtNumber(hist.cooking.ccr)}</td>
+                  <td className="right tabular">{fmtNumber(hist.cooking.ccr, 2)}</td>
                   <td className="right tabular">{fmtNumber(hist.cooking.review_load)}</td>
                 </tr>
                 <tr>
@@ -335,26 +376,22 @@ export function BenchmarksPage() {
                   <td className="right tabular">{hist.driving.videos}</td>
                   <td className="right tabular">{fmtNumber(hist.driving.coverage)}</td>
                   <td className="right tabular">{fmtNumber(hist.driving.iou_recall_03)}</td>
-                  <td className="right tabular">{fmtNumber(hist.driving.ccr)}</td>
+                  <td className="right tabular">{fmtNumber(hist.driving.ccr, 2)}</td>
                   <td className="right tabular">{fmtNumber(hist.driving.review_load)}</td>
                 </tr>
               </tbody>
             </table>
           </div>
           <p className="muted small">{hist.caveat}</p>
-          <p className="muted small">
-            Environment: {b.environment.gpu}; engine {b.environment.engine_runtime}; app/scoring {b.environment.app_and_scoring}.
-          </p>
         </section>
       </div>
 
       <section className="stack" aria-labelledby="bench-refine-heading">
         <div className="section-title">
           <div>
-            <h3 id="bench-refine-heading">Raw vs auto-refined prompt — real A/B examples</h3>
+            <h3 id="bench-refine-heading">Raw vs auto-refined prompt</h3>
             <p className="muted small">
-              {b.raw_vs_refined_examples.length} real pairs from the matched sample. Refinement helps demo Gemini
-              strongly, is neutral on VideoJev boundaries and mixed on clips; it is not claimed universally helpful.
+              {b.raw_vs_refined_examples.length} pairs from the sample. Compare overlap before and after refinement for each clip.
             </p>
           </div>
         </div>
@@ -370,7 +407,7 @@ export function BenchmarksPage() {
                   ΔIoU {fmtSigned(example.iou_delta)}
                 </span>
               </div>
-              <p className="muted small">GT {fmtInterval(example.gt_interval_s)}</p>
+              <p className="muted small">Reference {fmtInterval(example.gt_interval_s)}</p>
               <div className="bench-example__pair">
                 <div>
                   <span className="label">Raw prompt → prediction</span>
@@ -395,43 +432,43 @@ export function BenchmarksPage() {
       <section className="stack" aria-labelledby="bench-long-heading">
         <div className="section-title">
           <div>
-            <h3 id="bench-long-heading">Long-video real API + worker stress</h3>
+            <h3 id="bench-long-heading">Long-video processing test</h3>
             <p className="muted small">
-              {long.dataset} · {long.video_seconds.toFixed(0)} s · single prompt “{long.prompt}” · GT {fmtInterval(long.gt_interval_s)}
+              {long.dataset} · {fmtSeconds(long.video_seconds)} · single prompt “{long.prompt}” · Reference {fmtInterval(long.gt_interval_s)}
             </p>
           </div>
-          <span className="chip chip--done">Search done · real GPU</span>
+          <span className="chip">Status · {long.final_status ?? "—"}</span>
         </div>
         <div className="bench-stages">
           {Object.entries(long.stages).map(([name, stage]) => (
             <div key={name} className="bench-stage">
               <span className="label">{name}</span>
-              <strong className="tabular">{stage.seconds === null ? "—" : `${stage.seconds.toFixed(1)} s`}</strong>
+              <strong className="tabular">{fmtSeconds(stage?.seconds)}</strong>
               <span className="muted small">
-                {stage.total !== null ? `${stage.processed}/${stage.total} windows` : stage.processed !== null ? `${stage.processed} processed` : "stage"}
+                {stage?.total != null ? `${count(stage.processed)}/${count(stage.total)} windows` : stage?.processed != null ? `${count(stage.processed)} processed` : null}
               </span>
             </div>
           ))}
         </div>
         <div className="bench-two-col">
           <Frame className="bench-note">
-            <h4>Measured real behaviour</h4>
+            <h4>Processing details</h4>
             <ul className="bench-list">
               <li>
                 Job elapsed <strong>{fmtSeconds(long.job_elapsed_s)}</strong> after <strong>{fmtSeconds(long.queue_wait_s)}</strong> queue
-                wait; peak VRAM <strong>{long.engine.peak_vram_mb?.toFixed(2) ?? "—"} MB</strong>; OOM downgrades{" "}
-                <strong>{long.engine.oom_downgrades ?? 0}</strong>; failed attempts <strong>{long.engine.failed_attempts ?? 0}</strong>.
+                wait; peak VRAM <strong>{fmtMemory(long.engine.peak_vram_mb)}</strong>; OOM downgrades{" "}
+                <strong>{count(long.engine.oom_downgrades)}</strong>; failed attempts <strong>{count(long.engine.failed_attempts)}</strong>.
               </li>
               <li>
                 Engine windows: {long.engine.window_counts ? Object.entries(long.engine.window_counts).map(([k, v]) => `${k} = ${v}`).join(", ") : "—"}
-                {" · "}inference total <strong>{((long.engine.inference_ms_total ?? 0) / 1000).toFixed(1)} s</strong>.
+                {" · "}inference total <strong>{long.engine.inference_ms_total == null ? "—" : fmtSeconds(long.engine.inference_ms_total / 1000)}</strong>.
               </li>
               <li>
                 {long.candidates
-                  ? `Best candidate IoU ${fmtNumber(long.candidates.best_iou)} (R@.3 ${fmtNumber(long.candidates.recall_iou03)}, R@.5 ${fmtNumber(long.candidates.recall_iou05)}); predicted ${long.candidates.predicted_events} intervals with ${long.candidates.false_positives_iou03} false positives at IoU≥0.3; coverage ${fmtNumber(long.candidates.coverage)}; review load ${fmtNumber(long.candidates.review_load)}.`
+                  ? `Best candidate IoU ${fmtNumber(long.candidates.best_iou)} (R@.3 ${fmtNumber(long.candidates.recall_iou03)}, R@.5 ${fmtNumber(long.candidates.recall_iou05)}); predicted ${count(long.candidates.predicted_events)} intervals with ${count(long.candidates.false_positives_iou03)} false positives at IoU≥0.3; coverage ${fmtNumber(long.candidates.coverage)}; review load ${fmtNumber(long.candidates.review_load)}.`
                   : "Candidate evaluation unavailable."}
               </li>
-              {long.cooperative_cancel_restart ? (
+              {long.cooperative_cancel_restart?.after_cancel ? (
                 <li>
                   Cooperative cancel + restart on {long.cooperative_cancel_restart.search}: cancel HTTP {long.cooperative_cancel_restart.cancel_http} →{" "}
                   {long.cooperative_cancel_restart.after_cancel.status} (canceled {long.cooperative_cancel_restart.after_cancel.canceled_videos}, “{long.cooperative_cancel_restart.after_cancel.error_message}”) → retry HTTP{" "}
@@ -443,7 +480,7 @@ export function BenchmarksPage() {
             </ul>
           </Frame>
           <Frame className="bench-note">
-            <h4>Environment & cold-load caveat</h4>
+            <h4>Environment and startup time</h4>
             <dl className="bench-dl">
               <dt>GPU</dt>
               <dd>{b.environment.gpu}</dd>
@@ -463,10 +500,9 @@ export function BenchmarksPage() {
       <section className="stack" aria-labelledby="bench-contract-heading">
         <div className="section-title">
           <div>
-            <h3 id="bench-contract-heading">Plug-and-play adapter evaluation contract</h3>
+            <h3 id="bench-contract-heading">Adapter evaluation requirements</h3>
             <p className="muted small">
-              One adapter protocol in, deterministic model-free KPI JSON/CSV out. Adding a future model is an engineering
-              integration (adapter + runner branch), not a spreadsheet exercise; see{" "}
+              Each model uses the same scoring format. For integration instructions, see{" "}
               <code>docs/BENCHMARK_ADAPTER_CONTRACT.md</code>.
             </p>
           </div>
@@ -480,7 +516,7 @@ export function BenchmarksPage() {
             <p className="small">
               <code>{contractProtocol.module}</code>
             </p>
-            <div className="table-wrap">
+            <div className="table-wrap" role="region" aria-label="Adapter members" tabIndex={0}>
               <table className="table bench-compact" aria-label="Adapter interface members">
                 <thead>
                   <tr>
@@ -569,15 +605,14 @@ export function BenchmarksPage() {
         <section className="stack" aria-labelledby="bench-local-heading">
           <div className="section-title">
             <div>
-              <h3 id="bench-local-heading">Local overlay runs (not committed)</h3>
+              <h3 id="bench-local-heading">Local benchmark runs</h3>
               <p className="muted small">
-                Optional allow-listed rows read from <code>eval_results/benchmark_kpis/</code> on this machine only;
-                absent on a fresh clone.
+                These local results are separate from the published snapshot.
               </p>
             </div>
             <span className="chip chip--partial">{b.local_overlay.length} local</span>
           </div>
-          <div className="table-wrap">
+          <div className="table-wrap" role="region" aria-label="Local results" tabIndex={0}>
             <table className="table" aria-label="Local benchmark overlay">
               <thead>
                 <tr>
@@ -596,7 +631,7 @@ export function BenchmarksPage() {
                     <td><code>{run.id}</code></td>
                     <td>{run.model}</td>
                     <td>{run.dataset}</td>
-                    <td className="right tabular">{run.n_units ?? "—"}</td>
+                    <td className="right tabular">{count(run.n_units)}</td>
                     <td className="right tabular">{fmtNumber(run.event_recall_iou03)}</td>
                     <td className="right tabular">{fmtNumber(run.temporal_miou)}</td>
                     <td className="right tabular">{fmtSeconds(run.total_processing_seconds)}</td>
@@ -609,17 +644,21 @@ export function BenchmarksPage() {
       ) : null}
 
       <Frame className="bench-note bench-governance">
-        <h4>Governance notes for this page</h4>
-        <ul className="bench-list">
-          {b.evidence_notes.map((note) => (
-            <li key={note}>{note}</li>
-          ))}
-          <li>{b.verifier_architecture.mvp_consolidation}</li>
-          <li className="muted">{b.verifier_architecture.extension_hook}</li>
-        </ul>
-        <p className="muted small">
-          Source snapshot <code>{b.sources.snapshot}</code> · optional local overlay <code>{b.sources.local_overlay}</code>.
-        </p>
+        <details>
+          <summary>Methodology and sources</summary>
+          <p>{b.scope}</p>
+          <p>{hist.label}</p>
+          <ul className="bench-list">
+            {b.evidence_notes.map((note) => (
+              <li key={note}>{note}</li>
+            ))}
+            <li>{b.verifier_architecture.mvp_consolidation}</li>
+            <li className="muted">{b.verifier_architecture.extension_hook}</li>
+          </ul>
+          <p className="muted small">
+            Source snapshot <code>{b.sources.snapshot}</code> · local results <code>{b.sources.local_overlay}</code>.
+          </p>
+        </details>
       </Frame>
     </div>
   );
