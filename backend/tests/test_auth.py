@@ -154,6 +154,52 @@ def test_dataset_admin_scope_and_privilege_escalation(auth_client) -> None:
     assert [item["id"] for item in listing.json()] == [dataset["id"]]
 
 
+def test_dataset_admin_invites_and_adds_a_peer_dataset_admin(auth_client) -> None:
+    """USR-4 / CE-2: a Dataset Administrator sets up a dataset with another Dataset
+    Administrator, without waiting for the global Administrator."""
+    admin = bootstrap_admin(auth_client)
+    owner_invite = invite_user(
+        auth_client, admin["access_token"], "owner@example.com", role="dataset_admin"
+    )
+    owner = accept_invitation(auth_client, owner_invite["token"], "Olga Owner")
+    dataset = create_dataset(auth_client, owner["access_token"], "Shared dataset")
+
+    peer_invite = invite_user(
+        auth_client, owner["access_token"], "peer@example.com", role="dataset_admin"
+    )
+    assert peer_invite["role"] == "dataset_admin"
+    peer = accept_invitation(auth_client, peer_invite["token"], "Pia Peer")
+    assert peer["user"]["role"] == "dataset_admin"
+
+    url = f"/api/v1/datasets/{dataset['id']}/members"
+    added = auth_client.post(
+        url, json={"email": "peer@example.com"}, headers=auth_header(owner["access_token"])
+    )
+    assert added.status_code == 201
+    assert added.json()["role"] == "dataset_admin"
+    assert (
+        auth_client.get(
+            f"/api/v1/datasets/{dataset['id']}", headers=auth_header(peer["access_token"])
+        ).status_code
+        == 200
+    )
+
+    # Neither may remove the other: access is by membership alone, so a peer must
+    # not be able to lock the dataset's creator out. An Administrator can.
+    for caller, target in ((owner, peer), (peer, owner)):
+        refused = auth_client.delete(
+            f"{url}/{target['user']['id']}", headers=auth_header(caller["access_token"])
+        )
+        assert refused.status_code == 403
+        assert refused.json()["code"] == "FORBIDDEN"
+    assert (
+        auth_client.delete(
+            f"{url}/{peer['user']['id']}", headers=auth_header(admin["access_token"])
+        ).status_code
+        == 204
+    )
+
+
 def test_lockout_after_failed_logins(auth_client) -> None:
     bootstrap_admin(auth_client)
     for _ in range(3):

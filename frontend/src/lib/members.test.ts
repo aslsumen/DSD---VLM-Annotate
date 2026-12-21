@@ -25,7 +25,11 @@ describe("invitableRoles", () => {
     expect(invitableRoles("administrator")).toEqual(["annotator", "dataset_admin", "administrator"]);
   });
 
-  it.each(["dataset_admin", "annotator", null] as const)("limits %s to annotators", (role) => {
+  it("lets a Dataset Administrator invite Annotators and Dataset Administrators, not Administrators", () => {
+    expect(invitableRoles("dataset_admin")).toEqual(["annotator", "dataset_admin"]);
+  });
+
+  it.each(["annotator", null] as const)("limits %s to annotators", (role) => {
     expect(invitableRoles(role)).toEqual(["annotator"]);
   });
 });
@@ -77,7 +81,7 @@ describe("memberErrorMessage", () => {
     expect(message("MEMBER_EXISTS")).toBe("x@example.test is already a member of this dataset.");
     expect(message("INVALID_EMAIL")).toBe("Enter a valid email address.");
     expect(message("VALIDATION_ERROR")).toBe("Enter a valid email address.");
-    expect(message("FORBIDDEN")).toBe("Dataset Administrators can only add Annotators.");
+    expect(message("FORBIDDEN")).toBe("Dataset Administrators cannot add Administrators, who open every dataset anyway.");
   });
 
   it("keeps the server message for anything else", () => {

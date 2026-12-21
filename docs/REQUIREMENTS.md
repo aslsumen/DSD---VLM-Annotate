@@ -55,15 +55,16 @@ who must annotate a dataset they do not manage uses a separate account with the 
 | Role | Goal | MVP |
 |---|---|---|
 | Administrator | Manage users, roles and all datasets | Yes |
-| Dataset Administrator | Manage only datasets they uploaded or were assigned; assign annotators to them | Should (after the MVP works) |
+| Dataset Administrator | Manage datasets they created or were assigned and share them with Annotators and Dataset Administrators | Should (after the MVP works) |
 | Annotator | Review candidates and validate annotations in assigned datasets | Yes |
 
 | Functionality | Administrator | Dataset Administrator | Annotator |
 |---|---|---|---|
-| Invite users / manage accounts and roles | Yes | **Yes — within their own datasets (CE-2)** | No |
+| Invite users (CE-2) | Any role | Annotators and Dataset Administrators | No |
+| Manage existing accounts and roles | Yes | No | No |
 | See the list of annotators | Yes | Yes | No |
-| Assign datasets to users (incl. Dataset Admins) | Yes | No | No |
-| Assign annotators to datasets | Yes | Yes (only datasets they can access) | No |
+| Assign datasets to users | Any dataset, any role | Yes, to Annotators and Dataset Administrators on datasets they can access | No |
+| Remove dataset members | Any member | Annotators only on datasets they can access | No |
 | Create and manage datasets | Yes | Yes (own scope) | No |
 | Upload videos | Yes | Yes (own scope) | No |
 | Define prompts / initiate VLM processing | Yes | Yes (own scope) | No |
@@ -135,7 +136,7 @@ Status column: **I** implemented in the current repository · **P** partial · *
 | USR-1 | Personal account; **sign in with email** (no username, CE-2) | Must | CE/T | **I** (login/session API and the SPA's sign-in / invitation-acceptance / forgot-password screens; no mail transport, so an administrator hands the invitation link over manually) |
 | USR-2 | Two base roles with the permissions in §2; **roles are global** | Must | CM/CE | **I** (global `administrator`/`dataset_admin`/`annotator` enforced on the auth, dataset, search and — since 2026-11-25 — shared legacy video/job/candidate routes; the SPA hides actions by role but the server is the authority) |
 | USR-3 | Administrator assigns datasets to any user; users see only assigned datasets | Must | CM/CE | **P** (assign and remove from the dataset page; annotators filtered) |
-| USR-4 | Dataset Administrator: almost all rights within own datasets; sees all annotators; assigns only within own datasets; **may invite users (CE-2)** | Should | CE-2 | **P** (create dataset, invite, add and remove annotators in the UI) |
+| USR-4 | Dataset Administrator: almost all rights within own datasets; sees all annotators; assigns only within own datasets; **may invite users (CE-2)** | Should | CE-2 | **P** (create dataset; invite and add Annotators and Dataset Administrators, not Administrators; remove Annotators, in the UI) |
 | USR-5 | Administrator (and Dataset Admin) enters email + role; system sends a single-use invitation; person sets password; account created | Must | T/CE-2 | **P** (single-use 48 h token, invite and accept in the UI; no mail transport yet) |
 | USR-6 | Password reset by email | Should | T | **P** (Admin-generated single-use links and `#/reset-password/<token>` UI implemented; 30 min, shared password policy, burns other open links, revokes all sessions; `test_password_reset_links.py`, `test_auth_refresh_reset.py`, browser QA. No mail transport exists, so `POST /auth/password-reset/request` returns **501 `EMAIL_DELIVERY_UNAVAILABLE`** by default and no orphan token is minted; links are delivered out of band. Email delivery remains future work) |
 | USR-7 | Deactivate a user | Should | T | **N** (deferred; `User.is_active` exists and login checks it, but there is no deactivate/reactivate or existing-user role-change endpoint/UI. Roles are selected at invitation time only. Not claimed as delivered) |

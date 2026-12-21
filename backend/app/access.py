@@ -57,7 +57,11 @@ from .models import (
 #: listed because :func:`_require_membership_then_roles` lets it through first.
 DATASET_WRITE_ROLES: tuple[UserRole, ...] = (UserRole.dataset_admin,)
 
+# Global roles a Dataset Administrator may invite or add to an accessible dataset.
+DATASET_ADMIN_ASSIGNABLE_ROLES = (UserRole.annotator, UserRole.dataset_admin)
+
 __all__ = [
+    "DATASET_ADMIN_ASSIGNABLE_ROLES",
     "DATASET_WRITE_ROLES",
     "can_access_legacy_projects",
     "dataset_for_candidate",

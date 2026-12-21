@@ -98,7 +98,8 @@ At start-up the app verifies the session or anonymously checks access to `GET /a
   create datasets, upload, manage members and launch searches. Annotators only review.
 - **Dataset members** (dataset page): `GET`/`POST /datasets/{id}/members`.
   Administrators get account suggestions from `GET /auth/users`; Dataset
-  Administrators type the email and can add Annotators only. An unknown email
+  Administrators type the email and can add Annotators and Dataset Administrators
+  (not Administrators); they remove Annotators only. An unknown email
   offers an invitation. Accepting an invitation creates the account but grants no
   dataset: add the person afterwards. Removing a member has no API route yet.
 
