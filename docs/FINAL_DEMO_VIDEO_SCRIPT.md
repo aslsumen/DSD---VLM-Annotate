@@ -47,7 +47,7 @@ Every implemented feature on the release branch, mapped to its exact UI/API rout
 | 25 | Exports: worker-built ZIP per dataset, OpenLABEL 1.0.0 primary + ActivityNet-style JSON + THUMOS-style CSV | `#/export?dataset=:id`; `POST /api/v1/datasets/:id/exports`, `GET /api/v1/exports/:id`, `/download` | Scene 6 live export create → ready THUMOS; zip evidence card from real Session-2 archives |
 | 26 | Rejected candidates exported as negatives with clips; unreviewed inclusion chosen explicitly | `label_polarity: "negative"` / `"positive"` / `"unreviewed"`; include_unreviewed toggle | Scene 6 live text + real export verification card; export QA |
 | 27 | PII-free archives; latest-`reviewed_at` consolidation; `annotation_count` only; documented note handling | Export worker; `export_verification.json`; ZIP inspection | Scene 6 read-only note + real ZIP facts; `verify-openlabel.py` + Session-2 evidence |
-| 28 | Verifier role architectural placeholder only (no full workflow) | Hook comment in `backend/app/services/pipeline.py`; read-only note in Export + admin Dataset views; `frontend/src/lib/verifier.ts` | Scene 6 live Export note; preflight 04/09; `FINAL_MVP_SCOPE_AND_FUTURE_WORK.md` |
+| 28 | Latest-verdict export consolidation (multi-reviewer adjudication deferred) | Hook comment in `backend/app/services/pipeline.py`; read-only note in Export + admin Dataset views; `frontend/src/lib/verifier.ts` | Scene 6 live Export note; preflight 04/09; `FINAL_MVP_SCOPE_AND_FUTURE_WORK.md` |
 | 29 | Real-model smoke, real benchmark bundle, migration evidence, tests and CI | `scripts/smoke_videojev.py`, `eval_results/demo_bundle/`, `docs/evidence/`, `docs/ACCEPTANCE_TEST_REPORT_2026-12.md` | Closing card metrics; Scene 4 historical/label boundary; final release report |
 | 30 | Environment/security hygiene: secrets/weights/datasets/videos gitignored, clean tree | `.gitignore`, final security scan | Closing card + final release report; not filmed |
 
@@ -60,7 +60,7 @@ Every implemented feature on the release branch, mapped to its exact UI/API rout
 - Scene 2 opens with two designed algorithm cards: the 6-stage VLM pipeline (sliding windows → frame sampling → coarse scoring → edge-weighted fusion + smoothing → hysteresis → boundary refinement) and the adapter contrast (local VideoJev-4B vs cloud Gemini 3.5-flash-lite), before the live Auto-Refine flow.
 - Scene 3 overlays a real-timings card: 8 GB RTX 4060 measurements, long 10-min real API+worker stress, 0 OOM, and the explicit not-executed boundary.
 - Scene 4 is entirely the Admin Benchmarks tab: 13 real KPI runs, recall/mIoU bars, baseline-vs-improved honest tradeoff, 34-model Gemini audit, raw→refined A/B, long stress, historical label and the plug-and-play evaluation contract.
-- Scene 6 closes with the real export verification card (formats, polarity, privacy, verifier placeholder).
+- Scene 6 closes with the real export verification card (formats, polarity, privacy, adjudication deferred).
 - The build manifest records the exact dedicated AI/benchmark seconds and percentage (`ai_algorithm_focus`), computed from the final timeline rather than estimated: **99.3 s = 38.4%** on the final render (see Production record).
 
 **Other pacing/framing rules:**
@@ -127,12 +127,12 @@ Storyboard plan (the actual measured timings, manifest and exact final subtitle 
 | Mobile (`[MOBILE — 390×844]`, framed on 1280×720) | Bruno's mobile review: Rejected tab, own verdict/note; Play selected interval; Next Frame; touch layout visible. | “Mobile 390×844: the same review flow, with no horizontal overflow.” / “Touch targets stay at least 44 px; timeline and notes remain usable.” / “Playback stays bounded and frame stepping remains reachable.” / “Bruno's own rejected verdict appears on mobile — independent per reviewer.” |
 | Inactivity (`[INACTIVITY — 2-hour sliding timeout · real 401 notice]`) | Isolated short-timeout sub-run: sign in, idle past timeout, reload → Sign in with banner “You were signed out after 2 hours of inactivity. Sign in again to continue.” | “Sliding inactivity timeout: a short-test instance exercises the real 401 path.” / “After idling past the timeout, the next request is rejected.” / “A readable banner explains the sign-out; sign in again to continue.” |
 
-### Scene 6 — Exports, ML Formats, Verifier Placeholder & Privacy (~30–35 s)
+### Scene 6 — Exports, ML Formats, Review Consolidation & Privacy (~30–35 s)
 
 | Cue / visual | Action | Caption / subtitle (exact script) |
 |---|---|---|
-| Export UI | `[ADMIN — Export · OpenLABEL / ActivityNet / THUMOS · verifier placeholder]`; show dataset, OpenLABEL default, ActivityNet/THUMOS radio options, negative-polarity text, mock warning; choose THUMOS CSV; **Create export**; worker builds; reload → **Ready** row; scroll to read-only Verifier note. | “Export: OpenLABEL 1.0.0 primary, plus ActivityNet JSON and THUMOS CSV variants.” / “Rejected candidates stay in every export as label_polarity: negative, with their clips.” / “Unreviewed rows are included only when chosen; mock items are explicitly labelled.” / “The worker builds the archive; Download appears when it is ready.” / “Read-only note: MVP consolidates by latest reviewed_at; Verifier adjudication is a future hook.” / “No verifier workflow ships; independent per-reviewer rows remain the source of truth.” |
-| Export evidence card (12 s) | Generated summary of real Session-2 ZIPs: OpenLABEL 3,390,478 B; ActivityNet 3,391,810 B; THUMOS 3,391,086 B; 6 items each; checks list; verifier note. | “Real exports: OpenLABEL 3,390,478 B · ActivityNet 3,391,810 B · THUMOS 3,391,086 B.” / “All three carry final-interval clips, canonical labels and no duplicated action names.” / “No reviewer account PII or emails; only annotation_count travels, with a documented note policy.” / “Verifier stays an honest placeholder; MVP export uses the latest saved decision.” |
+| Export UI | `[ADMIN — Export · OpenLABEL / ActivityNet / THUMOS · review consolidation note]`; show dataset, OpenLABEL default, ActivityNet/THUMOS radio options, negative-polarity text, mock warning; choose THUMOS CSV; **Create export**; worker builds; reload → **Ready** row; scroll to the read-only review note. | “Export: OpenLABEL 1.0.0 primary, plus ActivityNet JSON and THUMOS CSV variants.” / “Rejected candidates stay in every export as label_polarity: negative, with their clips.” / “Unreviewed rows are included only when chosen; mock items are explicitly labelled.” / “The worker builds the archive; Download appears when it is ready.” / “The read-only note explains that each candidate is exported once using its latest saved verdict; multi-reviewer adjudication is not part of this release.” |
+| Export evidence card (12 s) | Generated summary of real Session-2 ZIPs: OpenLABEL 3,390,478 B; ActivityNet 3,391,810 B; THUMOS 3,391,086 B; 6 items each; checks list; review note. | “Real exports: OpenLABEL 3,390,478 B · ActivityNet 3,391,810 B · THUMOS 3,391,086 B.” / “All three carry final-interval clips, canonical labels and no duplicated action names.” / “No reviewer account PII or emails; only annotation_count travels, with a documented note policy.” / “Adjudication is deferred; each candidate uses its latest saved verdict.” |
 
 ### Scene 7 — Closing Summary Card (~14 s)
 
@@ -159,7 +159,7 @@ Storyboard plan (the actual measured timings, manifest and exact final subtitle 
 | 3 | Async queue, progress, cancel/restart & real timings | 43.83 s |
 | 4 | Admin Benchmarks & real-model evidence | 28.13 s |
 | 5 | Precision review, multi-tab/multi-user protection & mobile | 46.87 s |
-| 6 | Exports, ML formats, Verifier placeholder & privacy | 30.83 s |
+| 6 | Exports, ML formats, review consolidation & privacy | 30.83 s |
 | 7 | Closing summary | 16.00 s |
 | **Total** | **7 scenes / 16 film segments** | **258.80 s** |
 
@@ -229,11 +229,11 @@ Independent `ffprobe` (WSL Ubuntu) output saved at `eval_results/demo_video/ffpr
 | 50 | 208370 ms | 211970 ms | 1 line(s), 14.7 cps | Readable banner explains the sign-out; sign in again. |
 | 51 | 212010 ms | 214337 ms | 1 line(s), 18.9 cps | Export: OpenLABEL plus ActivityNet / THUMOS. |
 | 52 | 214377 ms | 222840 ms | 2 line(s), 8.3 cps | Rejected candidates export as negatives; worker builds the THUMOS ZIP. |
-| 53 | 222880 ms | 227800 ms | 2 line(s), 15.7 cps | Read-only Verifier note: latest reviewed_at wins; no verifier workflow ships. |
+| 53 | 222880 ms | 227800 ms | 2 line(s), 15.7 cps | Read-only note: each candidate uses its latest saved verdict; adjudication is deferred. |
 | 54 | 228250 ms | 232000 ms | 2 line(s), 17.9 cps | Real exports: OpenLABEL, ActivityNet and THUMOS ZIPs, 3.39 MB each. |
 | 55 | 232150 ms | 235860 ms | 2 line(s), 18.1 cps | All carry final clips, canonical labels, no duplicate action names. |
 | 56 | 235900 ms | 239350 ms | 2 line(s), 18.0 cps | No account PII; only annotation_count; note policy documented. |
-| 57 | 239500 ms | 242500 ms | 1 line(s), 17.0 cps | Verifier stays a placeholder; latest decision wins. |
+| 57 | 239500 ms | 242500 ms | 1 line(s), 17.0 cps | Adjudication is deferred; the latest saved verdict wins. |
 | 58 | 243120 ms | 248120 ms | 2 line(s), 18.0 cps | Final MVP: 501 backend, 323 frontend and 97 engine tests pass; zero open critical defects. |
 | 59 | 248240 ms | 253360 ms | 2 line(s), 17.6 cps | Real evidence is traceable: Admin Benchmarks, real-model smoke and a verified demo bundle. |
 | 60 | 253520 ms | 258480 ms | 2 line(s), 17.7 cps | Run it live, split speaking parts, explain the algorithm — and keep this film as backup. |

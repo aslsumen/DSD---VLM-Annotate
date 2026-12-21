@@ -13,17 +13,17 @@ export const EXPORT_FORMATS: ExportFormatOption[] = [
   {
     value: "openlabel",
     label: "OpenLABEL 1.0.0 bundle (default)",
-    hint: "manifest.json, labels.csv, openlabel.json and clips cut at each final interval.",
+    hint: "A ZIP with manifest.json, labels.csv, openlabel.json and one clip per candidate at its final interval.",
   },
   {
     value: "activitynet",
     label: "OpenLABEL bundle + ActivityNet-style JSON",
-    hint: "Adds activitynet.json with one localization annotation per candidate (canonical label + prompt).",
+    hint: "Also includes activitynet.json with one localization record per candidate (label and prompt).",
   },
   {
     value: "thumos",
     label: "OpenLABEL bundle + THUMOS-style CSV",
-    hint: "Adds thumos.csv with a flat video/label/start/end/score table (canonical label + prompt).",
+    hint: "Also includes thumos.csv: a flat table of video, label, start, end and score.",
   },
 ];
 

@@ -193,7 +193,7 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
       {data.error ? <ErrorNotice error={data.error} onRetry={data.reload} title="Refresh failed" /> : null}
       {actionError ? <ErrorNotice error={actionError} title="The action failed" /> : null}
       {session.role === "administrator" ? (
-        <div className="verifier-note verifier-note--inline" role="note" aria-label="Verifier architectural placeholder">
+        <div className="verifier-note verifier-note--inline" role="note" aria-label="How review decisions are exported">
           <Icon name="info" size={15} />
           <div>
             <strong>{VERIFIER_NOTE_TITLE}</strong>

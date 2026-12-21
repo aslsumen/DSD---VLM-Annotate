@@ -6,6 +6,7 @@ import io
 import json
 import zipfile
 
+from app.services.storage import StorageError
 from tests.conftest import create_action, create_project, upload_video
 
 
@@ -205,3 +206,31 @@ def test_partial_clip_failure_keeps_candidates_reviewable(client, worker, extrac
     assert candidates
     assert all(candidate["clip_status"] == "failed" for candidate in candidates)
     assert client.get(f"/api/v1/candidates/{candidates[0]['id']}/clip").status_code == 404
+
+
+def test_clip_storage_error_marks_candidates_failed_without_attribute_error(
+    client, worker, app, monkeypatch
+) -> None:
+    project, action, video = _prepare(client)
+    original = app.state.storage.path_for
+
+    def _path_for(key: str):
+        if key.startswith("clips/"):
+            raise StorageError("storage key is not a usable path")
+        return original(key)
+
+    monkeypatch.setattr(app.state.storage, "path_for", _path_for)
+    created = client.post(f"/api/v1/videos/{video['id']}/jobs", json={"action_id": action["id"]})
+    assert created.status_code == 202, created.text
+    assert worker.run_once() is True
+
+    job = client.get(f"/api/v1/jobs/{created.json()['id']}").json()
+    assert job["status"] == "succeeded"
+    assert job["error_code"] == "CLIP_EXTRACTION_PARTIAL"
+
+    candidates = client.get(f"/api/v1/projects/{project['id']}/candidates").json()
+    assert candidates
+    assert all(candidate["clip_status"] == "failed" for candidate in candidates)
+    assert all(
+        candidate["clip_error"].startswith("STORAGE_ERROR: ") for candidate in candidates
+    )

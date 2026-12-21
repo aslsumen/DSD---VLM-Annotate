@@ -54,7 +54,7 @@ from ..models import (
 from ..validation import clamp_to_duration, preview_window
 from .media import ClipExtractor, MediaError, MediaProbe
 from .review import latest_annotations_by_candidate
-from .storage import LocalStorage, StorageError
+from .storage import LocalStorage, StorageError, StorageLimitError
 from .storage_gc import flush_pending_deletions, record_deletions
 
 logger = logging.getLogger(__name__)
@@ -417,7 +417,12 @@ def execute_job(
                 )
             elif job.kind == JobKind.dataset_export:
                 _run_export_job(
-                    session, job, storage=storage, settings=settings, extractor=extractor
+                    session,
+                    job,
+                    storage=storage,
+                    probe=probe,
+                    settings=settings,
+                    extractor=extractor,
                 )
             else:  # pragma: no cover - enum guard
                 raise ApiError(500, "UNKNOWN_JOB_KIND", f"unknown job kind {job.kind}")
@@ -435,7 +440,7 @@ def execute_job(
                 _settle_search_status(session, search_video.search_id)
         except JobInterrupted:
             raise  # must not reach the generic handler below
-        except (AdapterError, MediaError, StorageError) as exc:
+        except (AdapterError, MediaError) as exc:
             _record_failure(
                 session,
                 job,
@@ -443,6 +448,33 @@ def execute_job(
                 exc,
                 settings=settings,
                 retryable=getattr(exc, "retryable", True),
+                commit=False,
+            )
+            _commit_with_search_video(session, job)
+        except StorageError as exc:
+            # StorageError has no ``code`` attribute: reaching for ``exc.code``
+            # here used to raise AttributeError and lose the real failure.
+            # Both subclasses are deterministic (an unsafe key, or a stream over
+            # the configured limit), so a retry would fail the same way.
+            if isinstance(exc, StorageLimitError):
+                code = "EXPORT_TOO_LARGE"
+                message = (
+                    f"The export archive exceeds the configured limit of "
+                    f"{settings.max_export_bytes} bytes. Reduce the number of "
+                    f"candidates or shorten corrected intervals, or raise "
+                    f"VLM_MAX_EXPORT_BYTES."
+                )
+            else:
+                code = "STORAGE_ERROR"
+                message = str(exc)
+            _record_failure(
+                session,
+                job,
+                code,
+                exc,
+                settings=settings,
+                retryable=False,
+                message=message,
                 commit=False,
             )
             _commit_with_search_video(session, job)
@@ -828,7 +860,8 @@ def _run_candidate_job(
         except (MediaError, StorageError) as exc:
             failures += 1
             candidate.clip_status = ClipStatus.failed
-            candidate.clip_error = f"{exc.code}: {exc}"
+            # MediaError carries ``code``; StorageError does not.
+            candidate.clip_error = f"{getattr(exc, 'code', 'STORAGE_ERROR')}: {exc}"
             logger.warning("clip extraction failed for candidate %s: %s", candidate.id, exc)
         recorder.update(done=index, processed=index - failures, failed=failures)
         _set_progress(session, job, 0.88 + 0.11 * index / len(created))
@@ -851,6 +884,7 @@ def _run_export_job(
     job: ProcessingJob,
     *,
     storage: LocalStorage,
+    probe: MediaProbe,
     settings: Settings,
     extractor: ClipExtractor,
 ) -> None:
@@ -1018,7 +1052,9 @@ def _run_export_job(
             # into the archive straight away, so at most one clip sits in the temp dir.
             for index, item in enumerate(items):
                 _set_progress(session, job, 0.1 + 0.7 * index / len(items))
-                _cut_export_clip(item, archive, tmp_path, storage, extractor, source_keys)
+                _cut_export_clip(
+                    item, archive, tmp_path, storage, extractor, source_keys, probe=probe
+                )
 
             exported_at = _now().isoformat()
             manifest = {
@@ -1098,6 +1134,8 @@ def _cut_export_clip(
     storage: LocalStorage,
     extractor: ClipExtractor,
     source_keys: dict[int, str],
+    *,
+    probe: MediaProbe,
 ) -> None:
     """Cut one item's clip at its final interval and add it to the archive.
 
@@ -1121,6 +1159,18 @@ def _cut_export_clip(
             extractor.extract_frames(source, cut, final["start_frame"], final["end_frame"], fps)
         else:
             extractor.extract(source, cut, clip["start_seconds"], clip["end_seconds"])
+        # A cut that produced no usable video stream (empty file, audio-only
+        # output, truncated container) must not be archived as a "ready" clip.
+        metadata = probe.probe(cut)
+        if (
+            not metadata.codec
+            or not metadata.width
+            or not metadata.height
+            or metadata.duration_seconds <= 0
+        ):
+            raise MediaError(
+                "CLIP_EXTRACTION_FAILED", "extracted clip has no usable video stream"
+            )
         # H.264 does not compress further; skip the deflate pass.
         archive.write(cut, arcname=name, compress_type=zipfile.ZIP_STORED)
         clip["file"], clip["status"] = name, "ready"
@@ -1915,11 +1965,13 @@ def _record_failure(
     *,
     settings: Settings,
     retryable: bool,
+    message: str | None = None,
     commit: bool = True,
 ) -> None:
     _fence(session, job)
     job.error_code = code
-    job.error_message = str(exc)[:4000]
+    detail = (message or str(exc))[:4000]
+    job.error_message = detail
     job.updated_at = _now()
     job.stages_json = _interrupted_stages(job)
     if retryable and job.attempts < job.max_attempts:
@@ -1932,7 +1984,7 @@ def _record_failure(
         job.status = JobStatus.failed
         job.finished_at = _now()
         if job.kind == JobKind.dataset_export:
-            _fail_export(session, job.export_id, str(exc))
+            _fail_export(session, job.export_id, detail)
     if commit:
         session.commit()
 

@@ -203,7 +203,7 @@ const zipCard = `
     <div class="chk"><b>✓</b><span><strong>One consolidated row per candidate</strong> by latest saved <span class="mono">reviewed_at</span>, tie-break annotation id; the free-text note is documented.</span></div>
     <div class="chk"><b>✓</b><span><strong>Real ZIPs verified:</strong> 6 items each; OpenLABEL 3,390,478 B · ActivityNet 3,391,810 B · THUMOS 3,391,086 B.</span></div>
   </div>
-  <div class="real">Future <strong>Verifier</strong> adjudication is an architectural placeholder only: the MVP Export screen shows a read-only note; no verifier role or conflict-resolution UI ships.</div>
+  <div class="real"><strong>Multi-reviewer adjudication is deferred:</strong> the Export screen shows a read-only note explaining that each candidate is exported once using its latest saved verdict; no conflict-resolution UI ships.</div>
   <div class="foot"><span>Admin → Export: select dataset + format (OpenLABEL default); rejected = negative; unreviewed included only when chosen.</span><span class="mono">manifest.json · labels.csv · openlabel.json · clips/</span></div>
 </div></div>`;
 
@@ -233,7 +233,7 @@ const closingCard = `
   <div class="lines">
     <div class="ln"><i>✓</i><span><strong>Admin Benchmarks tab + plug-and-play contract</strong> — real VideoJev/Gemini KPIs, 34-model audit, raw→refined A/B, long 10-min stress, historical label kept honest.</span></div>
     <div class="ln"><i>✓</i><span><strong>Reviewer + multi-user protection</strong> — synced timeline, frame stepping, Set Start/End, stale 412 preserved draft, independent Bruno context, mobile 390×844, 2-hour inactivity notice.</span></div>
-    <div class="ln"><i>✓</i><span><strong>Verifier is a placeholder, not a claim</strong> — independent rows are consolidated by latest <span class="mono">reviewed_at</span>; the extension point is documented and shown read-only.</span></div>
+    <div class="ln"><i>✓</i><span><strong>Adjudication is deferred, not claimed</strong> — independent rows are consolidated by latest <span class="mono">reviewed_at</span>; the read-only Export note states the policy plainly.</span></div>
   </div>
   <div class="cmd"><span>$</span> node frontend/qa/record_demo_video.cjs &amp;&amp; .venv/Scripts/python.exe scripts/build_demo_video.py<br><span>→</span> re-record &amp; rebuild all 3 videos + SRT from this repo — demo video is a backup, not a substitute for running it live.</div>
   <div class="foot"><span>Jan 8 check-in with Gordan → Jan 12 final presentation · every teammate should be able to run the live demo and explain the algorithm — split speaking parts.</span><span class="mono">main · released</span></div>

@@ -334,7 +334,7 @@ async function checkTimestamp(s,p,project) {
     'import sys,zipfile,json,csv,io; z=zipfile.ZipFile(sys.argv[1]); m=json.loads(z.read("manifest.json")); r=list(csv.DictReader(io.StringIO(z.read("labels.csv").decode()))); print(json.dumps([m["dataset"],m["items"][0]["search"]["prompt"],"project" in m,r[0]["prompt"]]))',datasetZip]);
   assert.deepEqual(JSON.parse(datasetCheck),[{id:project.id,name:project.name},'A person stretches.',false,'A person stretches.']);
   await exportRow.getByRole('button', {name:'Delete', exact:true}).click();
-  await p.getByText('No export has been created for this dataset.', {exact:true}).waitFor();
+  await p.getByText('No exports yet. Create one to download this dataset.', {exact:true}).waitFor();
   // Retain the OpenLABEL regression for the supported legacy contract using its own IDs.
   const credentials = {headers: auth(await login(s))};
   const legacy = await s.json('post','/projects',201,{...credentials,data:{name:'Legacy export fixture'}});

@@ -84,7 +84,15 @@ def _export_cut(
     }  # fmt: skip
     archive_path = tmp / "a.zip"
     with zipfile.ZipFile(archive_path, "w") as archive:
-        _cut_export_clip(item, archive, tmp, storage, FFmpegClipExtractor(), {candidate_id: key})
+        _cut_export_clip(
+            item,
+            archive,
+            tmp,
+            storage,
+            FFmpegClipExtractor(),
+            {candidate_id: key},
+            probe=FFmpegMediaProbe(),
+        )
     assert item["clip"]["status"] == "ready", item
     with zipfile.ZipFile(archive_path) as archive:
         clip = tmp / "clip.mp4"
