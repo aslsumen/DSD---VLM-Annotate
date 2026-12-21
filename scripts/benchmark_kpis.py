@@ -691,10 +691,28 @@ def _write_provenance(path: Path, payload: dict[str, Any]) -> None:
         pending.replace(path)
 
 
+def _runtime_digests(directory: Path) -> dict[str, str | None]:
+    digests: dict[str, str | None] = {}
+    for name in ("manifest.json", "metrics.json"):
+        try:
+            raw = (directory / name).read_bytes()
+        except FileNotFoundError:
+            digests[name] = None
+            continue
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except ValueError as exc:
+            raise ValueError(f"invalid {name}; use --run --force") from exc
+        if not isinstance(data, dict):
+            raise ValueError(f"invalid {name}; use --run --force")
+        digests[name] = hashlib.sha256(raw).hexdigest()
+    return digests
+
+
 def _cached_inputs(
     provenance: Path, events: Path | None, unit: dict[str, Any], prompts: list[dict[str, Any]],
     model: str, algorithm_mode: str,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], bool]:
     """Reject cheap mismatches before reading a potentially large source video."""
     saved = _load_json(provenance)
     if not isinstance(saved, dict) or not isinstance(saved.get("inputs"), dict):
@@ -704,7 +722,50 @@ def _cached_inputs(
             or inputs.get("model") != model or inputs.get("algorithm") != algorithm_mode
             or (events is not None and saved.get("events") != _file_digest(events))):
         raise ValueError("changed prediction inputs or output; use --run --force")
-    return inputs
+    if events is not None:
+        if "runtime" not in saved and "resumed" not in saved:
+            warnings.warn(f"{events}: legacy provenance without verified runtime", stacklevel=2)
+        elif not isinstance(saved.get("resumed"), bool) or "runtime" not in saved:
+            raise ValueError("incomplete prediction provenance; use --run --force")
+        elif saved["runtime"] != _runtime_digests(events.parent):
+            raise ValueError("changed prediction runtime files; use --run --force")
+    return inputs, saved.get("resumed") is True
+
+
+def _engine_digest(launcher: Path) -> str:
+    """Fingerprint the console script and the package its interpreter resolves, without importing it."""
+    launcher = launcher.absolute()
+    with launcher.open("rb") as stream:
+        first = stream.readline(4096)
+    python = launcher.with_name("python.exe" if os.name == "nt" else "python")
+    python_script = first.startswith(b"#!") and b"python" in first
+    options = []
+    if python_script:
+        interpreter = os.fsdecode(first[2:].strip()).removeprefix("/usr/bin/env ").removeprefix("-S ")
+        # Preserve spaces in executable paths and respect Python launch flags.
+        executable, _, flags = interpreter.partition(" -")
+        python = Path(executable)
+        if flags:
+            options = ("-" + flags).split()
+    if python_script or python.is_file():
+        probe = (
+            "import importlib.util, sys; sys.path[0] = sys.argv[1]; "
+            "print(importlib.util.find_spec('video_grounding').submodule_search_locations[0])"
+        )
+        package = Path(subprocess.check_output(
+            [str(python), *options, "-c", probe, str(launcher.parent)], text=True, timeout=15,
+        ).strip())
+    else:
+        # A standalone executable has no associated Python package to probe.
+        return _file_digest(launcher)
+    sources = sorted(package.rglob("*.py"))
+    if not sources:
+        raise ValueError("cannot fingerprint video_grounding package sources")
+    digest = hashlib.sha256(_file_digest(launcher).encode())
+    for source in sources:
+        digest.update(source.relative_to(package).as_posix().encode())
+        digest.update(_file_digest(source).encode())
+    return digest.hexdigest()
 
 
 def _prediction_inputs(
@@ -720,8 +781,9 @@ def _prediction_inputs(
     }
     if model == "videojev":
         inputs["config"] = _file_digest(engine_config)
-        assert engine_bin is not None
-        inputs["engine"] = _file_digest(Path(shutil.which(engine_bin) or engine_bin))
+        if not engine_bin:
+            raise ValueError("missing engine executable")
+        inputs["engine"] = _engine_digest(Path(shutil.which(engine_bin) or engine_bin))
     else:
         sys.path.insert(0, str(ROOT / "backend"))
         try:
@@ -729,6 +791,10 @@ def _prediction_inputs(
         finally:
             sys.path.pop(0)
         settings = get_settings()
+        inputs["adapter"] = {
+            name: _file_digest(ROOT / "backend/app/adapters" / name)
+            for name in ("gemini.py", "registry.py", "__init__.py")
+        }
         inputs["config"] = {key: getattr(settings, key) for key in (
             "gemini_model", "gemini_fallback_models", "gemini_frame_fps", "gemini_max_frame_side",
             "gemini_frames_per_request", "gemini_max_frames", "gemini_max_request_bytes",
@@ -771,22 +837,17 @@ def _run_videojev(
     engine_bin: str,
     engine_config: Path,
     algorithm_mode: str,
-    force: bool,
+    resumed: bool,
 ) -> None:
-    if (dest / "events.json").is_file() and not force:
-        return
     dest.mkdir(parents=True, exist_ok=True)
     if not unit["video_path"].is_file():
         raise FileNotFoundError(f"video missing: {unit['video_path']}")
     if not engine_config.is_file():
         raise FileNotFoundError(f"engine config missing: {engine_config}")
     prompts_path = dest / "prompts.json"
-    if (dest / "job.sqlite").is_file() and not force and not (dest / "events.json").is_file():
+    if resumed:
         cmd = [engine_bin, "resume", "--job", str(dest)]
     else:
-        if force:
-            for name in ("events.json", "manifest.json", "metrics.json"):
-                (dest / name).unlink(missing_ok=True)
         cmd = [
             engine_bin,
             "scan",
@@ -920,6 +981,7 @@ def evaluate(
             if run:
                 out_dir.mkdir(parents=True, exist_ok=True)
             with _cache_lock(out_dir):
+                resumed = False
                 if run:
                     provenance = out_dir / "prediction_inputs.json"
                     events = out_dir / "events.json"
@@ -927,18 +989,27 @@ def evaluate(
                     checkpoint = out_dir / "job.sqlite"
                     previous = None
                     if not force and (cached or checkpoint.exists()):
-                        previous = _cached_inputs(
+                        previous, resumed = _cached_inputs(
                             provenance, events if cached else None, unit, prompts, model, algorithm_mode,
                         )
                     inputs = _prediction_inputs(unit, prompts, model, algorithm_mode, engine_config, resolved_engine)
                     if previous is not None and previous != inputs:
                         raise ValueError("changed prediction inputs; use --run --force")
                     if force and model == "videojev":
-                        # Never associate a previous checkpoint with the next run's inputs.
+                        # Clear exports before discarding the previous checkpoint and input identity.
+                        clips = out_dir / "clips"
+                        if clips.exists():
+                            shutil.rmtree(clips)
                         checkpoint.unlink(missing_ok=True)
+                        for name in ("events.json", "manifest.json", "metrics.json"):
+                            (out_dir / name).unlink(missing_ok=True)
                     if not cached:
                         # Mark unfinished runs before inference so partial output cannot become a cache hit.
-                        _write_provenance(provenance, {"inputs": inputs})
+                        resumed = model == "videojev" and checkpoint.is_file()
+                        clips = out_dir / "clips"
+                        if model == "videojev" and not resumed and clips.is_dir() and any(clips.iterdir()):
+                            raise ValueError("orphaned clips without checkpoint; use --run --force")
+                        _write_provenance(provenance, {"inputs": inputs, "resumed": resumed})
                         _write_unit_context(out_dir, unit, prompts)
                         if model == "videojev":
                             _run_videojev(
@@ -947,7 +1018,7 @@ def evaluate(
                                 engine_bin=resolved_engine or "",
                                 engine_config=engine_config,
                                 algorithm_mode=algorithm_mode,
-                                force=force,
+                                resumed=resumed,
                             )
                         elif model == "gemini":
                             _run_gemini(unit, out_dir, prompts)
@@ -974,7 +1045,7 @@ def evaluate(
                             continue
                         warnings.warn(f"{found}: legacy predictions without verified provenance", stacklevel=2)
                     else:
-                        inputs = _cached_inputs(
+                        inputs, resumed = _cached_inputs(
                             provenance, found / "events.json", unit, prompts, model, algorithm_mode,
                         )
                         if model == "videojev" and engine_config.is_file() and inputs.get("config") != _file_digest(engine_config):
@@ -988,14 +1059,21 @@ def evaluate(
                 if pred.get("scan_complete") is False:
                     raise ValueError("scan_incomplete")
                 runtime = _runtime_from_dirs(found, pred)
+                if resumed:
+                    # The scheduler resets its clock at resume, so these are only partial timings.
+                    runtime["total_processing_seconds"] = runtime["time_to_first_clip_seconds"] = None
                 row = score_unit(
                     pred, unit["gt_events"], prompts, unit["duration_seconds"], runtime=runtime, unit_id=unit["unit_id"],
                 )
+                row["resumed"] = resumed
                 errors.extend(_unit_error(pred, found, unit["unit_id"]))
                 if run and not cached:
                     if inputs != _prediction_inputs(unit, prompts, model, algorithm_mode, engine_config, resolved_engine):
                         raise ValueError("prediction inputs changed during inference")
-                    _write_provenance(provenance, {"inputs": inputs, "events": _file_digest(events)})
+                    _write_provenance(provenance, {
+                        "inputs": inputs, "events": _file_digest(events),
+                        "runtime": _runtime_digests(found), "resumed": resumed,
+                    })
         except CacheBusyError:
             raise
         except Exception as exc:  # noqa: BLE001 - record failures per unit and continue scoring

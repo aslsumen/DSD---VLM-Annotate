@@ -379,7 +379,26 @@ def test_gemini_model_change_invalidates_cache(tmp_path, monkeypatch):
     monkeypatch.setattr(bk, "_run_gemini", lambda _, dest, prompts: (dest / "events.json").write_text('{"events":[]}'))
     args = {"model": "gemini", "dataset": "demo", "prompt_mode": "raw", "algorithm_mode": "improved",
             "predictions_root": tmp_path, "run": True}
+    monkeypatch.setattr(bk, "ROOT", tmp_path)
+    adapter = tmp_path / "backend/app/adapters/gemini.py"
+    adapter.parent.mkdir(parents=True)
+    adapter.write_text("SYSTEM_PROMPT = 'first'")
+    dependencies = [adapter.with_name(name) for name in ("registry.py", "__init__.py")]
+    for dependency in dependencies:
+        dependency.write_text("# original")
     bk.evaluate(**args)
+    with monkeypatch.context() as patch:
+        patch.setattr(bk, "_run_gemini", lambda *a: pytest.fail("unexpected Gemini call"))
+        bk.evaluate(**args)
+        for dependency in dependencies:
+            dependency.write_text("# changed")
+            with pytest.raises(RuntimeError, match="changed prediction inputs"):
+                bk.evaluate(**args)
+            dependency.write_text("# original")
+    adapter.write_text("SYSTEM_PROMPT = 'second'")
+    with pytest.raises(RuntimeError, match="changed prediction inputs"):
+        bk.evaluate(**args)
+    adapter.write_text("SYSTEM_PROMPT = 'first'")
     settings.gemini_model = "two"
     with pytest.raises(RuntimeError, match="changed prediction inputs"):
         bk.evaluate(**args)
@@ -429,7 +448,8 @@ def test_cache_hit_is_read_only_and_legacy_prompt_metadata(tmp_path, monkeypatch
     inputs = bk._prediction_inputs(unit, unit["prompts"], "videojev", "improved", video, str(video))
     (dest / "prediction_inputs.json").write_text(json.dumps({"inputs": inputs, "events": bk._file_digest(events)}))
     monkeypatch.setattr(Path, "write_text", lambda *a, **kw: pytest.fail("cache hit wrote files"))
-    bk.evaluate(**args, run=True)
+    with pytest.warns(UserWarning, match="without verified runtime"):
+        bk.evaluate(**args, run=True)
 
 
 def test_interrupted_scan_does_not_authorize_partial_events(tmp_path, monkeypatch):
@@ -708,3 +728,199 @@ def test_failed_report_preserves_complete_files(tmp_path, monkeypatch, fault):
     with pytest.raises(KeyboardInterrupt if fault == "after_rename" else (OSError, ValueError)):
         bk._write_outputs(summary, [{"unit": 3}], tmp_path)
     assert {p: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+
+@pytest.fixture
+def cache_case(tmp_path, monkeypatch):
+    video = tmp_path / "input"
+    video.write_bytes(b"fixture")
+    unit = {"unit_id": "clip", "video_path": video, "duration_seconds": 10,
+            "prompts": [{"query_id": "q", "text": "wave"}], "gt_events": []}
+    monkeypatch.setattr(bk, "load_units", lambda *a, **kw: [unit])
+    args = dict(model="videojev", dataset="demo", prompt_mode="raw", algorithm_mode="improved",
+                predictions_root=tmp_path, engine_bin=str(video), engine_config=video)
+    dest = tmp_path / "videojev/demo/raw/improved/clip"
+    dest.mkdir(parents=True)
+    return args, dest
+
+
+def test_cache_engine_package_change(cache_case, tmp_path, monkeypatch):
+    args, dest = cache_case
+    launcher = tmp_path / "video-grounding"
+    launcher.write_text(f"#!{sys.executable}\nfrom video_grounding.cli import main\n", encoding="utf-8")
+    package = tmp_path / "video_grounding"
+    package.mkdir()
+    (package / "__init__.py").write_text("raise AssertionError('must not import the engine')")
+    implementation = package / "fusion.py"
+    implementation.write_text("threshold = 1")
+    original = launcher.read_bytes()
+    launcher.write_text(f"#!{sys.executable} -s\n", encoding="utf-8")
+    flagged = bk._engine_digest(launcher)
+    launcher.write_bytes(original)
+    assert bk._engine_digest(launcher) != flagged
+    args["engine_bin"] = str(launcher)
+    monkeypatch.setattr(bk, "_run_videojev", lambda *a, **kw: (dest / "events.json").write_text('{"events":[]}'))
+    bk.evaluate(**args, run=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(bk, "_run_videojev", lambda *a, **kw: pytest.fail("unexpected scan"))
+        bk.evaluate(**args, run=True)
+    extra = package / "extra.py"
+    extra.write_text("enabled = True")
+    added = bk._engine_digest(launcher)
+    renamed = extra.rename(package / "other.py")
+    assert bk._engine_digest(launcher) != added
+    renamed.unlink()
+    assert bk._engine_digest(launcher) != added
+    implementation.write_text("threshold = 2")
+    with pytest.raises(RuntimeError, match="changed prediction inputs"):
+        bk.evaluate(**args, run=True)
+    launcher.unlink()
+    bk.evaluate(**args)
+
+
+def test_cache_resume_and_force(cache_case, monkeypatch):
+    args, dest = cache_case
+    commands = []
+
+    def scan(cmd, **kwargs):
+        commands.append(cmd[1])
+        if len(commands) <= 2:
+            (dest / "job.sqlite").touch()
+            return bk.subprocess.CompletedProcess(cmd, 1)
+        if cmd[1] == "scan":
+            assert not (dest / "clips").exists()
+        (dest / "events.json").write_text('{"events":[]}')
+        (dest / "manifest.json").write_text('{"timings":{"total_s":2,"first_clip_s":1}}')
+        return bk.subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(bk.subprocess, "run", scan)
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="scan failed"):
+            bk.evaluate(**args, run=True)
+    for run in (True, True, False):
+        summary, rows = bk.evaluate(**args, run=run)
+        assert rows[0]["runtime"]["total_processing_seconds"] is None
+        assert rows[0]["runtime"]["time_to_first_clip_seconds"] is None
+        assert rows[0]["resumed"] and summary["runtime"]["speed_ratio"] is None
+    resumed_row = rows[0]
+    summary, rows = bk.evaluate(**args, run=True, force=True)
+    assert not rows[0]["resumed"] and summary["runtime"]["speed_ratio"] == 5
+    assert commands == ["scan", "resume", "resume", "scan"]
+    rows[0]["runtime"]["time_to_first_clip_seconds"] = 0
+    _, mixed = bk.aggregate_metrics([resumed_row, rows[0]])
+    assert mixed["time_to_first_clip_seconds"] == 0
+    assert mixed["total_processing_seconds"] is mixed["speed_ratio"] is mixed["real_time_factor"] is None
+
+
+def test_cache_force_removes_clips(cache_case, monkeypatch):
+    args, dest = cache_case
+    (dest / "clips").mkdir()
+    (dest / "clips/old.mp4").touch()
+
+    def scan(cmd, **kwargs):
+        assert not (dest / "clips").exists()
+        (dest / "events.json").write_text('{"events":[]}')
+        return bk.subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(bk.subprocess, "run", scan)
+    with monkeypatch.context() as patch:
+        def blocked(path):
+            raise PermissionError("locked clips")
+
+        patch.setattr(bk.shutil, "rmtree", blocked)
+        with pytest.raises(RuntimeError, match="locked clips"):
+            bk.evaluate(**args, run=True, force=True)
+        assert not (dest / "prediction_inputs.json").exists()
+    bk.evaluate(**args, run=True, force=True)
+
+
+@pytest.mark.parametrize("filename", ["manifest.json", "metrics.json"])
+def test_cache_runtime_provenance(cache_case, monkeypatch, filename):
+    args, dest = cache_case
+    monkeypatch.setattr(bk, "_run_videojev", lambda *a, **kw: (dest / "events.json").write_text('{"events":[]}'))
+    path = dest / filename
+    path.write_text("{}")
+    bk.evaluate(**args, run=True)
+    for value in ('{"timings":{"total_s":1},"oom_downgrades":1}', None):
+        if value is None:
+            path.unlink()
+        else:
+            path.write_text(value)
+        for run in (True, False):
+            with pytest.raises(RuntimeError, match="changed prediction"):
+                bk.evaluate(**args, run=run)
+    bk.evaluate(**args, run=True, force=True)
+    assert json.loads((dest / "prediction_inputs.json").read_text())["runtime"][filename] is None
+    path.write_text("{}")
+    with pytest.raises(RuntimeError, match="changed prediction"):
+        bk.evaluate(**args)
+
+
+def test_cache_orphan_clips_after_interruption(cache_case, monkeypatch):
+    args, dest = cache_case
+    clips = dest / "clips"
+    clips.mkdir()
+    with bk._cache_lock(dest), pytest.raises(bk.CacheBusyError):
+        bk.evaluate(**args, run=True, force=True)
+    assert clips.exists()
+
+    def interrupt(*a, **kw):
+        assert not clips.exists()
+        clips.mkdir()
+        (clips / "partial.mp4").touch()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(bk, "_run_videojev", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        bk.evaluate(**args, run=True, force=True)
+    with pytest.raises(RuntimeError, match="force"):
+        bk.evaluate(**args, run=True)
+
+    def retry(*a, **kw):
+        assert not clips.exists()
+        (dest / "events.json").write_text('{"events":[]}')
+
+    monkeypatch.setattr(bk, "_run_videojev", retry)
+    bk.evaluate(**args, run=True, force=True)
+
+
+@pytest.mark.parametrize("bad", ["", "{", "[]"])
+def test_cache_malformed_runtime(cache_case, monkeypatch, bad):
+    args, dest = cache_case
+    def scan(*a, **kw):
+        (dest / "events.json").write_text('{"events":[]}')
+        (dest / "manifest.json").write_text(bad)
+    monkeypatch.setattr(bk, "_run_videojev", scan)
+    with pytest.raises(RuntimeError, match="manifest.json"):
+        bk.evaluate(**args, run=True)
+    assert "events" not in json.loads((dest / "prediction_inputs.json").read_text())
+
+
+def test_cache_runtime_metadata_loss(cache_case, monkeypatch):
+    args, dest = cache_case
+    monkeypatch.setattr(bk, "_run_videojev", lambda *a, **kw: (dest / "events.json").write_text('{"events":[]}'))
+    bk.evaluate(**args, run=True)
+    path = dest / "prediction_inputs.json"
+    saved = json.loads(path.read_text())
+    for key in ("runtime", "resumed"):
+        path.write_text(json.dumps({k: v for k, v in saved.items() if k != key}))
+        with pytest.raises(RuntimeError, match="provenance"):
+            bk.evaluate(**args)
+
+def test_cache_unreadable_runtime(cache_case, monkeypatch):
+    args, dest = cache_case
+    monkeypatch.setattr(bk, "_run_videojev", lambda *a, **kw: (dest / "events.json").write_text('{"events":[]}'))
+    metrics = dest / "metrics.json"
+    metrics.write_text('{"oom_downgrades":0}')
+    bk.evaluate(**args, run=True)
+    read = Path.read_bytes
+
+    def denied(path):
+        if path == metrics:
+            raise PermissionError("locked metrics")
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", denied)
+    for run in (True, False):
+        with pytest.raises(RuntimeError, match="locked metrics"):
+            bk.evaluate(**args, run=run)
