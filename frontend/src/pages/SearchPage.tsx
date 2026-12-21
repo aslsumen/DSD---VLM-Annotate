@@ -2,7 +2,7 @@
  * Search status (DET-3, NFR-9; Design Description v1.2, 4.4 and 5.3):
  * queued → running → done, or failed / partial, with one row per video job.
  */
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 
 import { JobStages } from "../components/JobStages";
 import { ErrorNotice, Frame, Loading, Notice, PageHeader, ProgressBar, SearchChip } from "../components/ui";
@@ -43,6 +43,19 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
   const active = data.data ? isActive(data.data.search.status) : false;
   const reload = data.reload;
   useStatusPolling(data, active, 2500);
+  // Finished searches stop polling. Check for uploads when returning to the tab.
+  useEffect(() => {
+    if (active || changing || data.loading || !data.data) return;
+    const onVisible = () => {
+      if (document.visibilityState === "visible") reload();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
+  }, [active, changing, data.loading, data.data, reload]);
 
   async function changeSearch(kind: "retry" | "cancel" | "extend") {
     setChanging(true);
@@ -196,7 +209,7 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
             </div>
             <ProgressBar value={summary.progress} label="Search progress" thick />
             <div className="muted small tabular">
-              {search.done_videos} of {search.total_videos} videos processed · {formatDuration(search.elapsed_seconds ?? 0)} elapsed
+              {search.done_videos} of {search.total_videos} videos processed · {formatDuration(search.elapsed_seconds ?? 0)} since the first job started (including idle time)
             </div>
             <p className="muted small">
               You can leave this page. Processing continues in the background.

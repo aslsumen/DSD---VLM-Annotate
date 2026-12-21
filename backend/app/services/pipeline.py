@@ -1686,15 +1686,15 @@ def refresh_searches_for_video(
     return search_ids
 
 
-def settle_searches(session: Session, search_ids: Iterable[int]) -> None:
-    """Derive each Search from a snapshot that includes a peer's committed rows.
+def settle_searches(session: Session, search_ids: Iterable[int], *, commit: bool = True) -> None:
+    """Derive each Search in place (commit=False) or converge after committing.
 
     Split out for callers that had to keep their own write atomic first — notably
     ``DELETE /videos/{id}``, which drops the video and its SearchVideo rows in one
     transaction and can only converge the aggregate afterwards.
     """
     for search_id in sorted(set(search_ids)):
-        _settle_search_status(session, search_id)
+        _settle_search_status(session, search_id, commit=commit)
 
 
 def _repair_drifted_search_video(

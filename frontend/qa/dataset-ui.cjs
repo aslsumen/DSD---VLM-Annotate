@@ -505,10 +505,18 @@ c.commit()
   const detail = () => s.json('get', '/searches/' + grown.searchId, 200, admin);
   const before = await detail();
   assert.equal(before.new_videos, 0);
-  await s.call('post', grownBase + '/videos', 201, {...admin, multipart: {file: {
-    name: 'synthetic-later.mp4', mimeType: 'video/mp4', buffer: await require('node:fs/promises').readFile(grown.mp4),
-  }}});
-  assert.equal((await detail()).new_videos, 1);
+  await context(async (_, p) => {
+    await open(s, p, grown.search, await login(s));
+    await p.getByRole('link', {name: 'Review candidates'}).waitFor();
+    assert.equal(await p.getByRole('button', {name: /^Run on/}).count(), 0);
+    await s.call('post', grownBase + '/videos', 201, {...admin, multipart: {file: {
+      name: 'synthetic-later.mp4', mimeType: 'video/mp4', buffer: await require('node:fs/promises').readFile(grown.mp4),
+    }}});
+    assert.equal((await detail()).new_videos, 1);
+    // Headless Chromium keeps every tab visible even after bringToFront().
+    await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await p.getByRole('button', {name: 'Run on 1 new video'}).waitFor({timeout: 10000});
+  });
   await context(async (_, p) => {
     await open(s, p, grown.search, await login(s, emailB));
     await p.getByText('1 ready video of this dataset is not part of this search yet.', {exact: false}).waitFor();

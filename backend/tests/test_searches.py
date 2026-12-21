@@ -2450,3 +2450,157 @@ def test_concurrent_extensions_queue_each_new_video_once(client) -> None:
     assert sorted(response.status_code for response in responses) == [202, 409]
     assert len(_job_by_video(search["id"])) == 4
     assert _count_rows(ProcessingJob) == 4
+
+
+def _clear_request_scope(search_id: int) -> None:
+    with db.SessionLocal() as session:
+        session.execute(update(Search).where(Search.id == search_id).values(request_scope_json="{}"))
+        session.commit()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("selection", [False, True])
+def test_extend_preserves_configuration_and_creation_replay(
+    client, settings, monkeypatch, legacy, selection
+) -> None:
+    dataset = _create_dev_dataset(client, "Replay")["id"]
+    first = _upload_dataset_video(client, dataset, "selected.mp4")["id"]
+    excluded = _upload_dataset_video(client, dataset, "other.mp4")["id"]
+    payload = {"prompt": "wave", "adapter_name": "mock", "params": {"threshold": 0.4}}
+    if selection:
+        payload["video_ids"] = [first]
+    search = _create_search(client, dataset, payload)["id"]
+    if legacy:
+        _clear_request_scope(search)
+    assert _search_detail(client, search)["new_videos"] == 0
+    monkeypatch.setattr(settings, "vlm_adapter", "gemini")
+    new = _upload_dataset_video(client, dataset, "later.mp4")["id"]
+    assert _search_detail(client, search)["new_videos"] == 1
+    response = _extend(client, dataset, search)
+    assert response.status_code == 202, response.text
+    jobs = _job_by_video(search)
+    assert (excluded in jobs) == (not selection)
+    assert _job_row(jobs[new]).adapter_name == "mock"
+    assert _job_row(jobs[new]).params_json == _job_row(jobs[first]).params_json
+    assert _create_search(client, dataset, payload)["id"] == search
+    assert _job_by_video(search) == jobs
+    if selection:
+        changed = dict(payload, video_ids=[first, new])
+        assert _create_search(client, dataset, changed, expected=409)["code"] == "IDEMPOTENCY_KEY_REUSED"
+
+
+@pytest.mark.parametrize("problem", ["no_jobs", "different_params", "invalid_params", "no_adapter"])
+def test_extend_rejects_unrecoverable_legacy_configuration(client, problem) -> None:
+    dataset = _create_dev_dataset(client, "Unknown configuration")["id"]
+    if problem != "no_jobs":
+        _upload_dataset_video(client, dataset, "one.mp4")
+        _upload_dataset_video(client, dataset, "two.mp4")
+    search = _launch_search(client, dataset)["id"]
+    _clear_request_scope(search)
+    jobs = _job_by_video(search)
+    if jobs:
+        with db.SessionLocal() as session:
+            job = session.get(ProcessingJob, next(iter(jobs.values())))
+            if problem == "no_adapter":
+                job.adapter_name = None
+            else:
+                job.params_json = "bad" if problem == "invalid_params" else '{"threshold": 0.8}'
+            session.commit()
+    _upload_dataset_video(client, dataset, "later.mp4")
+    response = _extend(client, dataset, search)
+    assert response.status_code == 409
+    assert response.json()["code"] == "SEARCH_CONFIGURATION_UNAVAILABLE"
+    assert _job_by_video(search) == jobs
+    assert _count_rows(ProcessingJob) == len(jobs)
+
+
+def test_extend_reopens_search_before_first_commit_is_visible(client, worker, monkeypatch) -> None:
+    from app.api import searches
+
+    dataset = _create_dev_dataset(client, "Atomic")["id"]
+    _upload_dataset_video(client, dataset, "first.mp4")
+    search = _launch_search(client, dataset)["id"]
+    assert worker.run_once()
+    assert _search_detail(client, search)["status"] == "done"
+    _upload_dataset_video(client, dataset, "later.mp4")
+    observed = []
+
+    def observe(session, ids, *, commit=True):
+        if commit:
+            snapshot = _search_detail(client, search)
+            observed.append((snapshot["status"], snapshot["queued_videos"], snapshot["finished_at"]))
+        pipeline.settle_searches(session, ids, commit=commit)
+
+    monkeypatch.setattr(searches, "settle_searches", observe)
+    assert _extend(client, dataset, search).status_code == 202
+    assert observed == [("running", 1, None)]
+
+
+def test_extend_does_not_mask_unrelated_integrity_errors(client, monkeypatch) -> None:
+    from app.api import searches
+    from sqlalchemy.exc import IntegrityError
+
+    dataset = _create_dev_dataset(client, "Integrity")["id"]
+    search = _launch_search(client, dataset)["id"]
+    _upload_dataset_video(client, dataset, "later.mp4")
+
+    def fail_insert(*args, **kwargs):
+        raise IntegrityError("insert job", {}, ValueError("unrelated constraint"))
+
+    monkeypatch.setattr(searches, "enqueue_candidate_job", fail_insert)
+    with pytest.raises(IntegrityError, match="unrelated constraint"):
+        _extend(client, dataset, search)
+    assert _search_detail(client, search)["new_videos"] == 1
+    assert _count_rows(ProcessingJob) == 0
+
+
+def test_extend_empty_search_on_first_upload(client, worker) -> None:
+    dataset = _create_dev_dataset(client, "Empty")["id"]
+    search = _launch_search(client, dataset)
+    assert search["status"] == "done"
+    _upload_dataset_video(client, dataset, "first.mp4")
+    response = _extend(client, dataset, search["id"])
+    assert response.status_code == 202
+    assert response.json()["status"] == "queued"
+    assert response.json()["finished_at"] is None
+    assert worker.run_once()
+    assert _search_detail(client, search["id"])["done_videos"] == 1
+
+
+@pytest.mark.parametrize("state", ["running", "canceled", "failed"])
+def test_extend_leaves_existing_job_untouched(client, state) -> None:
+    dataset = _create_dev_dataset(client, "Existing job")["id"]
+    first = _upload_dataset_video(client, dataset, "first.mp4")["id"]
+    search = _launch_search(client, dataset)["id"]
+    original = _job_by_video(search)[first]
+    if state == "canceled":
+        assert client.post(f"/api/v1/datasets/{dataset}/searches/{search}/cancel").status_code == 200
+    else:
+        with db.SessionLocal() as session:
+            job = claim_next_job(session)
+            assert job.id == original
+            if state == "failed":
+                fail_job_now(session, job, "TEST_FAILURE", "failed on purpose")
+        if state == "running":
+            _mark_search_running(search, first)
+    _upload_dataset_video(client, dataset, "later.mp4")
+    response = _extend(client, dataset, search)
+    assert response.status_code == 202
+    assert response.json()["queued_videos"] == 1
+    assert _job_by_video(search)[first] == original
+    assert _job_row(original).status == JobStatus(state)
+    assert _count_rows(ProcessingJob) == 2
+
+
+def test_extend_unavailable_original_adapter_queues_nothing(client, monkeypatch) -> None:
+    from app.adapters.mock import MockTemporalAdapter
+
+    dataset = _create_dev_dataset(client, "Offline")["id"]
+    _upload_dataset_video(client, dataset, "first.mp4")
+    search = _launch_search(client, dataset)["id"]
+    _upload_dataset_video(client, dataset, "later.mp4")
+    monkeypatch.setattr(MockTemporalAdapter, "is_available", lambda self: False)
+    response = _extend(client, dataset, search)
+    assert response.status_code == 409
+    assert response.json()["code"] == "ADAPTER_UNAVAILABLE"
+    assert _count_rows(ProcessingJob) == 1

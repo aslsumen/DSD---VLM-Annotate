@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, Query, status
-from sqlalchemy import func, select, update
+from sqlalchemy import Select, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -204,7 +204,7 @@ def _aggregate(session: Session, search: Search, principal: Principal) -> Search
     return _with_counts(search, counts)
 
 
-def _new_videos(session: Session, search: Search) -> list[Video]:
+def _new_videos_stmt(search: Search) -> Select[tuple[Video]]:
     """Ready videos of the search's dataset that the search has not run on yet (DS-7).
 
     A search over "every ready video" takes every ready video it has no row for:
@@ -212,22 +212,23 @@ def _new_videos(session: Session, search: Search) -> list[Video]:
     started.  A search over an explicit selection only takes videos uploaded
     after it: the videos left out of the selection stay out.
     """
-    scope = _load_scope(search.request_scope_json) or {}
+    scope = _load_scope(search.request_scope_json)
     stmt = select(Video).where(
         Video.dataset_id == search.dataset_id,
         Video.status == VideoStatus.ready,
         Video.id.not_in(select(SearchVideo.video_id).where(SearchVideo.search_id == search.id)),
     )
-    if scope.get("video_ids") is not None:
+    # Only an explicit null proves that the original request covered all ready videos.
+    if not scope or "video_ids" not in scope or scope["video_ids"] is not None:
         stmt = stmt.where(Video.created_at > search.created_at)
-    return list(session.scalars(stmt.order_by(Video.id)))
+    return stmt
 
 
 def _detail(session: Session, search: Search, principal: Principal) -> SearchDetailOut:
     """Full search payload: aggregate counts plus one row per SearchVideo."""
     agg = _aggregate(session, search, principal)
     out = SearchDetailOut(**agg.model_dump())
-    out.new_videos = len(_new_videos(session, search))
+    out.new_videos = session.scalar(_new_videos_stmt(search).with_only_columns(func.count(Video.id))) or 0
     out.videos = [
         SearchVideoOut.model_validate(sv)
         for sv in session.scalars(
@@ -239,10 +240,13 @@ def _detail(session: Session, search: Search, principal: Principal) -> SearchDet
     return out
 
 
-def _video_ids_for(session: Session, search_id: int) -> list[int]:
+def _legacy_initial_video_ids(session: Session, search: Search) -> list[int]:
+    """Legacy extensions only add later uploads. Exclude those on creation replay."""
     return sorted(
         session.scalars(
-            select(SearchVideo.video_id).where(SearchVideo.search_id == search_id)
+            select(SearchVideo.video_id)
+            .join(Video, Video.id == SearchVideo.video_id)
+            .where(SearchVideo.search_id == search.id, Video.created_at <= search.created_at)
         )
     )
 
@@ -314,7 +318,7 @@ def _mismatched_fields(
         requested_ids = wanted["video_ids"]
         if requested_ids is None:
             return []
-        if _video_ids_for(session, existing.id) != list(requested_ids):
+        if _legacy_initial_video_ids(session, existing) != list(requested_ids):
             legacy.append("video_ids")
         return legacy
 
@@ -674,6 +678,40 @@ def retry_search(
     return _detail(session, search, principal)
 
 
+def _extension_config(session: Session, search: Search) -> tuple[str, dict[str, object]]:
+    """Use the recorded request, or recover one unambiguous configuration from old jobs."""
+    scope = _load_scope(search.request_scope_json)
+    if scope:
+        name, params = scope.get("adapter_name"), scope.get("params")
+        if isinstance(name, str) and name and isinstance(params, dict):
+            return name, params
+    else:
+        jobs = session.execute(
+            select(ProcessingJob.adapter_name, ProcessingJob.params_json)
+            .join(SearchVideo, SearchVideo.job_id == ProcessingJob.id)
+            .where(SearchVideo.search_id == search.id)
+            .distinct()
+        )
+        recovered = None
+        for adapter, raw in jobs:
+            try:
+                parsed = json.loads(raw)
+            except (TypeError, ValueError):
+                break
+            if not adapter or not isinstance(parsed, dict):
+                break
+            if recovered is not None and recovered != (adapter, parsed):
+                break
+            recovered = (adapter, parsed)
+        else:
+            if recovered is not None:
+                return recovered
+    raise ApiError(
+        409, "SEARCH_CONFIGURATION_UNAVAILABLE",
+        "Cannot determine the original model and parameters. Start a new search.",
+    )
+
+
 @router.post(
     "/datasets/{dataset_id}/searches/{search_id}/extend",
     response_model=SearchDetailOut,
@@ -701,47 +739,45 @@ def extend_search(
         raise ApiError(404, "SEARCH_NOT_FOUND", f"search {search_id} does not exist")
     _require_search_access(session, principal, search)
 
-    scope = _load_scope(search.request_scope_json) or {}
-    params = scope.get("params") if isinstance(scope.get("params"), dict) else {}
-
-    # Two extensions released together must not both queue the same video:
-    # SQLite serializes the writers here, other databases hit uq_search_video.
+    # Serialize extensions before reading eligibility. PostgreSQL locks the parent
+    # row; SQLite ignores FOR UPDATE, so reserve the writer there instead.
     reserve_sqlite_writer(session)
-    videos = _new_videos(session, search)
+    search = session.scalar(
+        select(Search).where(Search.id == search_id).with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if search is None:
+        raise ApiError(404, "SEARCH_NOT_FOUND", f"search {search_id} does not exist")
+    videos = list(session.scalars(_new_videos_stmt(search).order_by(Video.id)))
     if not videos:
         session.rollback()
         raise ApiError(
             409, "SEARCH_UP_TO_DATE", "this search already covers every ready video of the dataset"
         )
-    # The adapter the search was created with; the configured default for older rows.
-    adapter = get_adapter(scope.get("adapter_name") or None, settings)
-    try:
-        # enqueue_candidate_job flushes, so a duplicate row can surface on any turn.
-        for video in videos:
-            job = enqueue_candidate_job(
-                session,
-                video=video,
-                action=None,
-                adapter_name=adapter.name,
-                params=params,
-                idempotency_key=None,
-                max_attempts=settings.worker_max_attempts,
+    name, params = _extension_config(session, search)
+    adapter = get_adapter(name, settings)
+    for video in videos:
+        job = enqueue_candidate_job(
+            session,
+            video=video,
+            action=None,
+            adapter_name=adapter.name,
+            params=params,
+            idempotency_key=None,
+            max_attempts=settings.worker_max_attempts,
+        )
+        session.add(
+            SearchVideo(
+                search_id=search.id,
+                video_id=video.id,
+                job_id=job.id,
+                status=SearchVideoStatus.queued,
             )
-            session.add(
-                SearchVideo(
-                    search_id=search.id,
-                    video_id=video.id,
-                    job_id=job.id,
-                    status=SearchVideoStatus.queued,
-                )
-            )
-        session.flush()
-    except IntegrityError:
-        # A concurrent extension queued these videos first; its jobs are the ones kept.
-        session.rollback()
-        raise ApiError(
-            409, "SEARCH_UP_TO_DATE", "this search already covers every ready video of the dataset"
-        ) from None
+        )
+    session.flush()
+    # Readers must never see queued jobs under a finished search. Reconcile
+    # again after commit in case a worker finished another video concurrently.
+    settle_searches(session, [search_id], commit=False)
     session.commit()
     logger.info(
         "search %s extended to %d new video(s) by %s",
@@ -749,7 +785,6 @@ def extend_search(
         len(videos),
         principal.user.id if principal.user is not None else "api-token",
     )
-    # The search reopens: queued rows next to finished ones derive "running".
     settle_searches(session, [search_id])
     session.expire_all()
     search = _search_or_404(session, search_id)

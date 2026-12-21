@@ -13,6 +13,8 @@ MVP**: no managed cloud deployment, mail transport or full Verifier workflow is 
   video with the search's prompt, model and parameters, and the search page shows **Run on N new videos**. Processed
   videos are not run again; `409 SEARCH_UP_TO_DATE` when nothing is new. `SearchDetailOut` gains `new_videos`. No
   database migration.
+- Older searches only accept later uploads. If the previous jobs do not identify a single model and configuration,
+  extension returns `409 SEARCH_CONFIGURATION_UNAVAILABLE`. The user can start a new search instead.
 
 ### Security and configuration (breaking for explicitly open development scripts)
 

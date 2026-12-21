@@ -213,8 +213,9 @@ different request.
 Reusing a key for a different request is rejected with `409 IDEMPOTENCY_KEY_REUSED` and
 `details.mismatched_fields` naming every field that differs. When `video_ids` was omitted the original request
 meant "every ready video", so a video uploaded later does not turn a legitimate replay into a conflict. Rows
-written before the column existed store `{}`; those fall back to the older dataset + prompt comparison (and the
-live video rows) with a logged warning.
+written before the column existed store `{}`. For these rows the API logs a warning and compares the dataset and
+prompt. For explicit selections it also compares the surviving search videos uploaded by the creation time of
+the search. This excludes later extensions. Deleted original selections cannot be reconstructed.
 
 **Search extension (DS-7).** `POST /api/v1/datasets/{id}/searches/{search_id}/extend` (Administrator or Dataset
 Administrator with access) adds one `SearchVideo` and one queued job per ready video of the dataset that the search
@@ -223,7 +224,14 @@ are left alone, and the search re-derives `queued`/`running` until the new video
 `video_ids` only takes videos uploaded after it, so the videos left out of the selection stay out. It returns `202` with
 the search, or `409 SEARCH_UP_TO_DATE` when nothing is new (also the answer to a concurrent second call). `GET
 /searches/{id}` and the other `SearchDetailOut` responses carry `new_videos`, the number of videos this call would queue.
-The stored request scope is not changed, so an `Idempotency-Key` replay of the creating request still matches.
+The API commits the queued jobs and reopened search status together. Extension leaves the stored creation scope
+unchanged so that a replay with the original `Idempotency-Key` still matches.
+
+Older searches without a recorded scope only accept uploads made after search creation. This protects videos that
+may have been deliberately excluded. The API recovers the adapter and parameters from the remaining jobs when
+they agree. If the configuration is missing, invalid or ambiguous, the API returns
+`409 SEARCH_CONFIGURATION_UNAVAILABLE` without queuing any jobs. Start a new search to choose a configuration.
+The `new_videos` count measures video eligibility independently of model availability.
 
 **Search cancel and restart.** `POST /api/v1/datasets/{id}/searches/{search_id}/cancel` cancels every `queued` or
 `running` video of the search and returns `200` with the settled search; it is idempotent, so a retry after a flaky
