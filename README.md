@@ -293,7 +293,7 @@ vs improved remains an open tuning decision. See [MODEL_EVALUATION.md](docs/MODE
 [FINAL_MVP_SCOPE_AND_FUTURE_WORK.md](docs/FINAL_MVP_SCOPE_AND_FUTURE_WORK.md).
 
 **Known limitations / deferred:** no email transport (invitation/reset links handed over manually), no
-existing-user role changes or deactivation (`USR-7`), no AWS/managed hosting or 50-video assignment scheduler, no
+AWS/managed hosting or 50-video assignment scheduler, no
 full Verifier conflict-resolution workflow (architectural placeholder only), and no self-hosted multi-worker
 distributed rate limiter (the included limiter is per process). Course/Scrum Markdown deliverables and
 slide-by-slide blueprints are prepared in `docs/` and `presentations/source/`; PPTX generation and course-page

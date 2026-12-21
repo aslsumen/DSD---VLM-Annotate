@@ -6,6 +6,19 @@ The release candidate on `main` (branch `fix/audit-remediation` merged after the
 independent audit findings and prepares the remaining course deliverables as Markdown. It is a **self-hosted/local
 MVP**: no managed cloud deployment, mail transport or full Verifier workflow is included.
 
+### Account management (USR-7, 2026-12-21)
+
+- Administrators can now **change the global role** of an account and **deactivate or reactivate** it from the Users
+  page (`PATCH /api/v1/auth/users/{id}`, Administrator only). Deactivation revokes every open session and reset link
+  at once; sign-in then answers `403 ACCOUNT_DISABLED` ("This account has been deactivated…"). A role change applies
+  on the person's next request; an already-open workspace shows it within about 30 seconds. A deactivated account
+  inside a lockout window still answers `429 ACCOUNT_LOCKED` first; reactivation clears the lockout. Dataset memberships and review decisions are kept. An Administrator cannot change
+  their own account (`409 CANNOT_CHANGE_OWN_ACCOUNT`) and the last active Administrator cannot be demoted or
+  deactivated (`409 LAST_ADMINISTRATOR`). No database migration is needed (`users.is_active` already existed).
+- Dataset Administrators can now **see the Users list**, read-only and limited to Dataset Administrators and
+  Annotators (`GET /api/v1/auth/users`); Administrator accounts are not listed to them. Annotators still get `403` and
+  have no Users page.
+
 ### Security and configuration (breaking for explicitly open development scripts)
 
 - **Sign-in is fail-closed by default.** `Settings.auth_required` defaults `true`; `.env.example` sets
@@ -69,7 +82,7 @@ MVP**: no managed cloud deployment, mail transport or full Verifier workflow is 
 ### Known limitations / not done
 
 No 53-video GPU rerun (2026-12-04 result stays historical), no 20/30-minute GPU runs, no product-footage accuracy
-claim, no email transport, no existing-user deactivation/role changes (`USR-7`), no full Verifier workflow, no AWS/
+claim, no email transport, no full Verifier workflow, no AWS/
 managed deployment/TLS, no multi-browser/physical-device certification, per-process limiter only. See
 `docs/ACCEPTANCE_TEST_REPORT_2026-12.md` and `docs/FINAL_MVP_SCOPE_AND_FUTURE_WORK.md`.
 

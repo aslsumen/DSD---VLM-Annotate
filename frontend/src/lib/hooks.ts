@@ -10,6 +10,8 @@ export interface ApiDataState<T> {
   /** True while a request is in flight (including background polling). */
   loading: boolean;
   reload: () => void;
+  /** Apply a confirmed mutation while the next read reconciles the list. */
+  updateData: (update: (current: T | null) => T | null) => void;
 }
 
 /**
@@ -67,11 +69,11 @@ export function useApiData<T>(
 
   const reload = useCallback(() => setVersion((current) => current + 1), []);
 
-  return { data, error, loading, reload };
+  return { data, error, loading, reload, updateData: setData };
 }
 
 export function useStatusPolling(
-  { error, loading, reload }: ApiDataState<unknown>,
+  { error, loading, reload }: Pick<ApiDataState<unknown>, "error" | "loading" | "reload">,
   active: boolean,
   delay: number,
 ): void {

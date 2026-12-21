@@ -341,6 +341,21 @@ class LoginResponse(BaseModel):
     user: UserOut
 
 
+class UserUpdate(BaseModel):
+    """Administrator change to an existing account (USR-7): role and/or activation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    role: UserRole | None = None
+    is_active: bool | None = None
+
+    @model_validator(mode="after")
+    def _one_change(self) -> UserUpdate:
+        if self.role is None and self.is_active is None:
+            raise ValueError("provide role or is_active")
+        return self
+
+
 class InvitationCreate(BaseModel):
     email: str = Field(min_length=3, max_length=320)
     role: UserRole = UserRole.annotator
