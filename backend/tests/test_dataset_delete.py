@@ -212,8 +212,9 @@ def test_delete_requires_current_generation_even_for_same_name(client):
     assert client.delete(path, headers={"If-Match": "*"}).status_code == 412
     assert _delete(client, original).status_code == 204
     replacement = client.post(url, json={"name": "Same"}).json()
-    if db.engine.dialect.name == "sqlite":
-        assert replacement["id"] == original["id"]
+    # IDs are never reused, so the stale confirmation targets a missing dataset.
+    assert replacement["id"] != original["id"]
+    assert _delete(client, original).status_code == 404
     stale = dict(replacement, deletion_etag=original["deletion_etag"])
     response = _delete(client, stale)
     assert response.status_code == 412

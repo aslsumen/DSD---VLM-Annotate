@@ -139,7 +139,9 @@ def flush_pending_deletions(
     sweep).  A row whose key is unrecoverable is dropped: ``path_for`` rejects
     it, so no future attempt could ever remove it.
     """
-    statement = select(PendingDeletion).order_by(PendingDeletion.id)
+    # Fewest attempts first: entries that keep failing (an inaccessible file) move
+    # behind fresh ones instead of filling every bounded sweep forever.
+    statement = select(PendingDeletion).order_by(PendingDeletion.attempts, PendingDeletion.id)
     if keys is not None:
         wanted = [key for key in keys if key]
         if not wanted:

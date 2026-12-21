@@ -526,7 +526,10 @@ def cancel_search(
             if exc.code != "JOB_NOT_CANCELABLE":
                 raise
             session.rollback()
-    session.refresh(search)
+    # Each cancel_job committed, so the dataset may have been deleted since the
+    # last one: answer 404 rather than failing to refresh a vanished row.
+    session.expire_all()
+    search = _search_or_404(session, search_id)
     return _detail(session, search, principal)
 
 

@@ -176,7 +176,16 @@ The tag identifies a particular creation of the dataset and remains stable as it
 
 The server checks access, identity and active work under a dataset lock. A `204` means the database deletion
 and the file cleanup queue have committed together. The request attempts a bounded first batch. The worker
-removes remaining files and retries temporary storage failures.
+removes remaining files and retries temporary storage failures; each sweep takes the entries with the fewest failed
+attempts first, so a file that stays inaccessible never holds back later cleanups.
+
+**IDs are never reused (2026-12-22).** Every SQLite table is `AUTOINCREMENT` (migration `b7f3e1a9c5d2` rebuilds
+existing databases; PostgreSQL sequences never reuse a value). A request that still names a row of a deleted dataset
+(a candidate decision with `If-Match`, a video, a membership, a search) therefore answers `404` instead of acting
+on a newer row, and an `engine/job-<id>` or `engine/features/video-<id>` cleanup never meets a new owner. Review
+writes (`PUT`/`DELETE /candidates/{id}/annotation`) take the dataset lock like the other dataset writers, so a
+deletion either completes before them (`404 CANDIDATE_NOT_FOUND`) or waits for their commit; cancelling a search
+whose dataset is deleted after the last cancellation answers `404 SEARCH_NOT_FOUND`.
 
 **Client use (2026-12-07, updated 2026-12-09).** The dataset page uses `GET/POST /api/v1/datasets/{id}/members`
 (`{email}`) and `DELETE /api/v1/datasets/{id}/members/{user_id}` (204; `404 MEMBER_NOT_FOUND`; a Dataset

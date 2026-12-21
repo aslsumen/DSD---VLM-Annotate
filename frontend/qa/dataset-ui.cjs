@@ -541,7 +541,7 @@ c.commit()
   });
   console.log('PASS datasets are searched by name, ignoring case and accents');
 
-  // A stale confirmation must not delete a replacement with the same name and SQLite ID.
+  // A stale confirmation must not delete a replacement with the same name: IDs are never reused.
   await context(async (_, p) => {
     const data = {name: 'Reused number'};
     const original = await s.json('post', '/datasets', 201, {...admin, data});
@@ -551,13 +551,81 @@ c.commit()
     await dialog(p).getByLabel('Type ' + data.name + ' to confirm').fill(data.name);
     await s.call('delete', path, 204, {headers: {...admin.headers, 'If-Match': original.deletion_etag}});
     const replacement = await s.json('post', '/datasets', 201, {...admin, data});
-    assert.equal(replacement.id, original.id);
+    assert.notEqual(replacement.id, original.id);
     await dialog(p).getByRole('button', {name: 'Delete dataset'}).click();
-    await p.getByText('DATASET_CHANGED', {exact: true}).waitFor();
+    await p.getByText('DATASET_NOT_FOUND', {exact: true}).first().waitFor();
     await dialog(p).waitFor({state: 'detached'});
-    assert.equal((await s.json('get', path, 200, admin)).deletion_etag, replacement.deletion_etag);
+    const kept = await s.json('get', '/datasets/' + replacement.id, 200, admin);
+    assert.equal(kept.deletion_etag, replacement.deletion_etag);
   });
   console.log('PASS stale confirmation preserves the replacement dataset');
+
+  // A multiline name confirms when typed on one line; a long unbroken name wraps at 390 px.
+  await context(async (_, p) => {
+    await p.setViewportSize({width: 390, height: 844});
+    const token = await login(s);
+    const multi = await s.json('post', '/datasets', 201, {...admin, data: {name: 'Line one\nLine two'}});
+    await open(s, p, '#/workspace/datasets/' + multi.id, token);
+    await p.getByRole('button', {name: 'Delete dataset'}).click();
+    const typed = dialog(p).getByRole('textbox');
+    await typed.fill('Line one Line two');
+    assert.equal(await dialog(p).getByRole('button', {name: 'Delete dataset'}).isEnabled(), true);
+    await dialog(p).getByRole('button', {name: 'Cancel'}).click();
+    await s.call('delete', '/datasets/' + multi.id, 204, {headers: {...admin.headers, 'If-Match': multi.deletion_etag}});
+
+    const long = await s.json('post', '/datasets', 201, {...admin, data: {name: 'W'.repeat(200)}});
+    await open(s, p, '#/workspace/datasets/' + long.id, token);
+    await p.getByRole('button', {name: 'Delete dataset'}).click();
+    await dialog(p).waitFor();
+    const widths = await p.evaluate(() => {
+      const box = el => el.getBoundingClientRect();
+      const dialogBox = document.querySelector('[role="dialog"]');
+      return {
+        page: document.documentElement.scrollWidth,
+        heading: box(document.querySelector('.page-header h1')).right,
+        dialog: box(dialogBox).right,
+        overflow: [...dialogBox.querySelectorAll('*')].filter(el => el.scrollWidth > el.clientWidth + 1 &&
+          getComputedStyle(el).overflowX === 'visible' && el.clientWidth > 0).length,
+      };
+    });
+    assert.ok(widths.page <= 390, JSON.stringify(widths));
+    assert.ok(widths.heading <= 390 && widths.dialog <= 390, JSON.stringify(widths));
+    assert.equal(widths.overflow, 0, JSON.stringify(widths));
+    if (process.env.QA_SHOTS) await p.screenshot({path: process.env.QA_SHOTS + '/dataset-delete-long-390.png'});
+    await dialog(p).getByRole('button', {name: 'Cancel'}).click();
+    await s.call('delete', '/datasets/' + long.id, 204, {headers: {...admin.headers, 'If-Match': long.deletion_etag}});
+  });
+  console.log('PASS multiline and long dataset names confirm and wrap at 390 px');
+
+  // A deletion answered after the person opened another dataset must not move them.
+  await context(async (_, p) => {
+    const token = await login(s);
+    const slow = await s.json('post', '/datasets', 201, {...admin, data: {name: 'Slow answer'}});
+    const other = await s.json('post', '/datasets', 201, {...admin, data: {name: 'Opened meanwhile'}});
+    let release, sent;
+    const held = new Promise(resolve => { release = resolve; });
+    const requested = new Promise(resolve => { sent = resolve; });
+    await p.route(url => url.pathname.endsWith('/datasets/' + slow.id), async route => {
+      if (route.request().method() !== 'DELETE') return route.continue();
+      sent();
+      const response = await route.fetch();
+      await held;
+      await route.fulfill({response});
+    });
+    await open(s, p, '#/workspace/datasets/' + slow.id, token);
+    await p.getByRole('button', {name: 'Delete dataset'}).click();
+    await dialog(p).getByRole('textbox').fill(slow.name);
+    await dialog(p).getByRole('button', {name: 'Delete dataset'}).click();
+    await requested;
+    await p.evaluate(id => { location.hash = '#/workspace/datasets/' + id; }, other.id);
+    await head(p, other.name).waitFor();
+    release();
+    await p.waitForTimeout(500);
+    assert.equal(await p.evaluate(() => location.hash), '#/workspace/datasets/' + other.id);
+    await head(p, other.name).waitFor();
+    await s.call('get', '/datasets/' + slow.id, 404, admin);
+  });
+  console.log('PASS a late deletion answer does not leave the dataset opened meanwhile');
 
   // Deleting a dataset: refused while a search runs, then removes videos, searches, decisions and exports.
   const doomed = await freshFixture();

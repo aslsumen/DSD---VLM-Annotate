@@ -1170,6 +1170,12 @@ textarea.input {
   gap: 4px;
   min-width: 0;
 }
+/* Long unbroken names (datasets, files) wrap instead of widening the page or a dialog. */
+.page-header h1,
+.dialog-title,
+.dialog-body {
+  overflow-wrap: anywhere;
+}
 .page-header__actions {
   display: flex;
   gap: 8px;

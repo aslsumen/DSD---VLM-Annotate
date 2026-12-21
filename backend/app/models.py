@@ -693,3 +693,12 @@ class PasswordResetToken(Base):
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
     used_at: Mapped[datetime | None] = mapped_column(UTCDateTime, default=None)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+# SQLite gives a new row the highest live rowid plus one, so deleting the newest
+# dataset hands its video, job, search, candidate and annotation IDs to the next
+# rows. A stale request or a deferred storage cleanup would then act on the
+# replacement. AUTOINCREMENT never reuses an ID; PostgreSQL sequences never do.
+# Existing SQLite databases are rebuilt by migration b7f3e1a9c5d2.
+for _table in Base.metadata.tables.values():
+    _table.dialect_kwargs["sqlite_autoincrement"] = True

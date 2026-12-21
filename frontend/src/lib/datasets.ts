@@ -12,9 +12,14 @@ export function matchesDatasetQuery(name: string, query: string): boolean {
   return fold(query).split(/\s+/).filter(Boolean).every((word) => target.includes(word));
 }
 
-/** True when the typed confirmation is the dataset name, ignoring case and surrounding spaces. */
+/**
+ * True when the typed confirmation is the dataset name, ignoring case and spacing.
+ * A name may contain line breaks, which a one-line input cannot hold: every run of
+ * whitespace counts as one space, so "Line one Line two" confirms "Line one\nLine two".
+ */
 export function confirmsDatasetName(name: string, typed: string): boolean {
-  return typed.trim().toLocaleLowerCase() === name.trim().toLocaleLowerCase();
+  const normal = (value: string) => value.trim().replace(/\s+/g, " ").toLocaleLowerCase();
+  return normal(typed) !== "" && normal(typed) === normal(name);
 }
 
 function plural(count: number, one: string, many: string): string {

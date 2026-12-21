@@ -23,7 +23,7 @@ import { api, toApiError, type ApiError } from "../lib/api";
 import { confirmsDatasetName, datasetDeleteErrorMessage, datasetDeletionSummary } from "../lib/datasets";
 import { formatBytes, formatClock, formatDate, formatResolution, percent } from "../lib/format";
 import { useApiData, useStatusPolling } from "../lib/hooks";
-import { navigate } from "../lib/router";
+import { navigate, parseRoute } from "../lib/router";
 import { loadHistory } from "../lib/operations";
 import { historySearchStatus, isActive } from "../lib/search";
 import { useSession } from "../lib/session";
@@ -150,7 +150,9 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
     setDatasetError(null);
     try {
       await api.deleteDataset(datasetId, deleteTag);
-      navigate("/");
+      // The person may have moved on while the request ran: only leave the deleted dataset's own view.
+      const route = parseRoute(window.location.hash);
+      if (route.name === "dataset" && route.datasetId === datasetId) navigate("/");
     } catch (failure) {
       const error = toApiError(failure);
       if (error.status === 412 || error.status === 404) {

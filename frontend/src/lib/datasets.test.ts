@@ -27,6 +27,13 @@ describe("confirmsDatasetName", () => {
     expect(confirmsDatasetName("Cooking", "Cook")).toBe(false);
     expect(confirmsDatasetName("Cooking", "")).toBe(false);
   });
+
+  it("accepts a multiline name typed on one line", () => {
+    expect(confirmsDatasetName("Line one\nLine two", "line one line two")).toBe(true);
+    expect(confirmsDatasetName("A\r\n  B", "A B")).toBe(true);
+    expect(confirmsDatasetName("A\nB", "AB")).toBe(false);
+    expect(confirmsDatasetName("   ", "")).toBe(false);
+  });
 });
 
 describe("datasetDeletionSummary", () => {
