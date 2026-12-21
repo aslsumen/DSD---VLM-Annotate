@@ -1,10 +1,10 @@
 /**
  * Users (USR-2, USR-4, USR-5; Design Description v1.2, 5.5).
  *
- * Wired to the Sprint 3 auth API: the user list (Administrators only) and
- * invitations. No mail transport exists yet, so the invitation link is shown once
- * for the inviter to send. Dataset membership is managed on each dataset page.
- * Not yet available in the backend: role changes and deactivation (USR-7).
+ * Wired to the Sprint 3 auth API: the user list (Administrators only),
+ * invitations, role changes and deactivation (USR-7). No mail transport exists
+ * yet, so the invitation link is shown once for the inviter to send. Dataset
+ * membership is managed on each dataset page.
  */
 import { useCallback, useState } from "react";
 
@@ -16,7 +16,11 @@ import { formatDate, formatDateTime } from "../lib/format";
 import { useApiData } from "../lib/hooks";
 import { ROLE_LABEL } from "../lib/search";
 import { useSession } from "../lib/session";
-import type { PasswordResetLink, User } from "../types";
+import { accountChangeBlocked, ASSIGNABLE_ROLES, roleChangeSummary, userUpdateErrorMessage } from "../lib/users";
+import type { PasswordResetLink, User, UserRole } from "../types";
+
+/** Which account change is being confirmed. */
+type AccountChange = { user: User; kind: "role"; role: UserRole } | { user: User; kind: "active" };
 
 export function UsersPage() {
   const session = useSession();
@@ -32,6 +36,48 @@ export function UsersPage() {
   const [resetBusyId, setResetBusyId] = useState<number | null>(null);
   const [resetError, setResetError] = useState<ApiError | null>(null);
   const [resetCopied, setResetCopied] = useState(false);
+  const [change, setChange] = useState<AccountChange | null>(null);
+  const [changeBusy, setChangeBusy] = useState(false);
+  const [changeError, setChangeError] = useState<string | null>(null);
+  const [changed, setChanged] = useState("");
+  const viewer = { role: session.role, userId: session.user?.id ?? null };
+
+  function openChange(next: AccountChange) {
+    setChangeError(null);
+    setChanged("");
+    setChange(next);
+  }
+
+  function closeChange() {
+    if (!changeBusy) setChange(null);
+  }
+
+  async function applyChange() {
+    if (!change || changeBusy) return;
+    const { user } = change;
+    const name = user.full_name || user.email;
+    setChangeBusy(true);
+    setChangeError(null);
+    try {
+      if (change.kind === "role") {
+        const updated = await api.updateUser(user.id, { role: change.role });
+        setChanged(`${name} is now ${updated.role === "dataset_admin" ? "a" : "an"} ${ROLE_LABEL[updated.role]}.`);
+      } else {
+        const updated = await api.updateUser(user.id, { is_active: !user.is_active });
+        setChanged(
+          updated.is_active
+            ? `${name} can sign in again.`
+            : `${name} is deactivated and was signed out everywhere.`,
+        );
+      }
+      setChange(null);
+      users.reload();
+    } catch (failure) {
+      setChangeError(userUpdateErrorMessage(toApiError(failure)));
+    } finally {
+      setChangeBusy(false);
+    }
+  }
 
   async function generateReset(user: User) {
     if (resetBusyId !== null) return;
@@ -83,6 +129,7 @@ export function UsersPage() {
         <>
           {users.error ? <ErrorNotice error={users.error} onRetry={users.reload} /> : null}
           {resetError ? <ErrorNotice error={resetError} title="Password reset link was not created" /> : null}
+          {changed ? <p className="small" role="status">{changed}</p> : null}
           {users.loading && !users.data ? <Loading /> : null}
           {users.data ? (
             users.data.length > 0 ? (
@@ -98,38 +145,67 @@ export function UsersPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {users.data.map((user) => (
-                      <tr key={user.id}>
-                        <td>
-                          <div className="stack-xs">
-                            <span className="strong">{user.full_name}</span>
-                            <span className="muted small">{user.email}</span>
-                          </div>
-                        </td>
-                        <td>{ROLE_LABEL[user.role]}</td>
-                        <td>
-                          <span className={user.is_active ? "chip chip--done" : "chip chip--failed"}>
-                            {user.is_active ? "Active" : "Deactivated"}
-                          </span>
-                        </td>
-                        <td className="muted">{formatDate(user.created_at)}</td>
-                        <td>
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-sm"
-                            disabled={!user.is_active || resetBusyId !== null}
-                            title={
-                              user.is_active
-                                ? "Generate a single-use password reset link"
-                                : "This account is deactivated"
-                            }
-                            onClick={() => void generateReset(user)}
-                          >
-                            {resetBusyId === user.id ? "Generating…" : "Reset password"}
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                    {users.data.map((user) => {
+                      const blocked = accountChangeBlocked(viewer, user);
+                      const name = user.full_name || user.email;
+                      return (
+                        <tr key={user.id}>
+                          <td>
+                            <div className="stack-xs">
+                              <span className="strong">{user.full_name}</span>
+                              <span className="muted small">{user.email}</span>
+                            </div>
+                          </td>
+                          <td>{ROLE_LABEL[user.role]}</td>
+                          <td>
+                            <span className={user.is_active ? "chip chip--done" : "chip chip--failed"}>
+                              {user.is_active ? "Active" : "Deactivated"}
+                            </span>
+                          </td>
+                          <td className="muted">{formatDate(user.created_at)}</td>
+                          <td>
+                            <div className="chips-row">
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                disabled={blocked !== null}
+                                title={blocked ?? "Change the global role of this account"}
+                                aria-label={`Change role of ${name}`}
+                                onClick={() => openChange({ user, kind: "role", role: user.role })}
+                              >
+                                Change role
+                              </button>
+                              <button
+                                type="button"
+                                className={user.is_active ? "btn btn-danger btn-sm" : "btn btn-secondary btn-sm"}
+                                disabled={blocked !== null}
+                                title={
+                                  blocked ??
+                                  (user.is_active ? "Block sign-in and end every session" : "Allow sign-in again")
+                                }
+                                aria-label={`${user.is_active ? "Deactivate" : "Reactivate"} ${name}`}
+                                onClick={() => openChange({ user, kind: "active" })}
+                              >
+                                {user.is_active ? "Deactivate" : "Reactivate"}
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                disabled={!user.is_active || resetBusyId !== null}
+                                title={
+                                  user.is_active
+                                    ? "Generate a single-use password reset link"
+                                    : "This account is deactivated"
+                                }
+                                onClick={() => void generateReset(user)}
+                              >
+                                {resetBusyId === user.id ? "Generating…" : "Reset password"}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -147,10 +223,77 @@ export function UsersPage() {
 
       <p className="muted small">
         Open a dataset to add members. Invited users can be added after they create their account.
-        Role changes and account deactivation are unavailable.
+        {isAdmin ? " Another Administrator has to change your own role or deactivate you." : ""}
       </p>
 
       {inviting ? <InviteDialog onClose={closeInvite} onInvited={() => users.reload()} /> : null}
+      {change ? (
+        <Dialog
+          title={
+            change.kind === "role"
+              ? `Change role of ${change.user.full_name || change.user.email}`
+              : `${change.user.is_active ? "Deactivate" : "Reactivate"} ${change.user.full_name || change.user.email}?`
+          }
+          onClose={closeChange}
+          busy={changeBusy}
+          actions={
+            <>
+              <button type="button" className="btn btn-ghost" disabled={changeBusy} onClick={closeChange}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className={change.kind === "active" && change.user.is_active ? "btn btn-danger" : "btn btn-primary"}
+                disabled={changeBusy || (change.kind === "role" && change.role === change.user.role)}
+                onClick={() => void applyChange()}
+              >
+                {changeBusy
+                  ? "Saving…"
+                  : change.kind === "role"
+                    ? "Save role"
+                    : change.user.is_active
+                      ? "Deactivate account"
+                      : "Reactivate account"}
+              </button>
+            </>
+          }
+        >
+          <div className="stack">
+            {change.kind === "role" ? (
+              <>
+                <div className="chips-row" role="radiogroup" aria-label="Role">
+                  {ASSIGNABLE_ROLES.map((item) => (
+                    <button
+                      key={item}
+                      type="button"
+                      role="radio"
+                      aria-checked={change.role === item}
+                      className={change.role === item ? "pill is-on" : "pill"}
+                      disabled={changeBusy}
+                      onClick={() => setChange({ ...change, role: item })}
+                    >
+                      {ROLE_LABEL[item]}
+                    </button>
+                  ))}
+                </div>
+                <p className="muted small">{roleChangeSummary(change.user, change.role)}</p>
+              </>
+            ) : change.user.is_active ? (
+              <p>
+                They will be signed out everywhere and can no longer sign in. Their dataset memberships and
+                review decisions are kept, so you can reactivate the account later.
+              </p>
+            ) : (
+              <p>They can sign in again with their current password, and find the datasets they were a member of.</p>
+            )}
+            {changeError ? (
+              <div className="field-error" role="alert">
+                {changeError}
+              </div>
+            ) : null}
+          </div>
+        </Dialog>
+      ) : null}
       {resetLink && resetFor ? (
         <Dialog
           title="Password reset link"

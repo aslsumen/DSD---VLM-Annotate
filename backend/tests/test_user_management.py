@@ -1,0 +1,185 @@
+"""Administrator role changes and account deactivation (USR-7)."""
+
+from __future__ import annotations
+
+from tests.conftest import (
+    accept_invitation,
+    auth_header,
+    bootstrap_admin,
+    create_dataset,
+    invite_user,
+)
+
+PASSWORD = "invited-password"
+
+
+def _invite(client, admin_token: str, email: str, role: str = "annotator") -> dict:
+    invitation = invite_user(client, admin_token, email, role=role)
+    return accept_invitation(client, invitation["token"], email.split("@")[0].title(), PASSWORD)
+
+
+def _patch(client, token: str, user_id: int, **body):
+    return client.patch(
+        f"/api/v1/auth/users/{user_id}", json=body, headers=auth_header(token)
+    )
+
+
+def _login(client, email: str, password: str = PASSWORD):
+    return client.post("/api/v1/auth/login", json={"email": email, "password": password})
+
+
+def test_deactivated_account_cannot_sign_in_and_loses_its_sessions(auth_client) -> None:
+    admin = bootstrap_admin(auth_client)
+    ana = _invite(auth_client, admin["access_token"], "ana@example.com")
+    ana_id = ana["user"]["id"]
+    assert auth_client.get("/api/v1/auth/me", headers=auth_header(ana["access_token"])).status_code == 200
+
+    response = _patch(auth_client, admin["access_token"], ana_id, is_active=False)
+    assert response.status_code == 200
+    assert response.json()["is_active"] is False
+
+    # The open session is refused at once, and a new sign-in is refused too.
+    stale = auth_client.get("/api/v1/auth/me", headers=auth_header(ana["access_token"]))
+    assert stale.status_code == 401
+    refused = _login(auth_client, "ana@example.com")
+    assert refused.status_code == 403
+    assert refused.json()["code"] == "ACCOUNT_DISABLED"
+    # No reset link can bring the account back either.
+    link = auth_client.post(
+        f"/api/v1/auth/users/{ana_id}/password-reset-link",
+        headers=auth_header(admin["access_token"]),
+    )
+    assert link.status_code == 409
+
+    listed = auth_client.get("/api/v1/auth/users", headers=auth_header(admin["access_token"]))
+    assert next(u for u in listed.json() if u["id"] == ana_id)["is_active"] is False
+
+
+def test_deactivation_revokes_open_reset_links(auth_client) -> None:
+    admin = bootstrap_admin(auth_client)
+    ana = _invite(auth_client, admin["access_token"], "ana@example.com")
+    link = auth_client.post(
+        f"/api/v1/auth/users/{ana['user']['id']}/password-reset-link",
+        headers=auth_header(admin["access_token"]),
+    ).json()
+    _patch(auth_client, admin["access_token"], ana["user"]["id"], is_active=False)
+    _patch(auth_client, admin["access_token"], ana["user"]["id"], is_active=True)
+
+    reset = auth_client.post(
+        "/api/v1/auth/password-reset/confirm",
+        json={"token": link["token"], "new_password": "brand-new-password"},
+    )
+    assert reset.status_code == 400
+
+
+def test_reactivated_account_signs_in_and_keeps_its_datasets(auth_client) -> None:
+    admin = bootstrap_admin(auth_client)
+    dataset = create_dataset(auth_client, admin["access_token"], "Kitchen")
+    ana = _invite(auth_client, admin["access_token"], "ana@example.com")
+    added = auth_client.post(
+        f"/api/v1/datasets/{dataset['id']}/members",
+        json={"user_id": ana["user"]["id"]},
+        headers=auth_header(admin["access_token"]),
+    )
+    assert added.status_code == 201
+
+    _patch(auth_client, admin["access_token"], ana["user"]["id"], is_active=False)
+    response = _patch(auth_client, admin["access_token"], ana["user"]["id"], is_active=True)
+    assert response.json()["is_active"] is True
+
+    session = _login(auth_client, "ana@example.com")
+    assert session.status_code == 200
+    listing = auth_client.get(
+        "/api/v1/datasets", headers=auth_header(session.json()["access_token"])
+    )
+    assert [item["id"] for item in listing.json()] == [dataset["id"]]
+
+
+def test_role_change_applies_to_the_next_request(auth_client) -> None:
+    admin = bootstrap_admin(auth_client)
+    ana = _invite(auth_client, admin["access_token"], "ana@example.com")
+    token = ana["access_token"]
+    refused = auth_client.post(
+        "/api/v1/datasets", json={"name": "Mine", "description": ""}, headers=auth_header(token)
+    )
+    assert refused.status_code == 403
+
+    response = _patch(auth_client, admin["access_token"], ana["user"]["id"], role="dataset_admin")
+    assert response.status_code == 200
+    assert response.json()["role"] == "dataset_admin"
+    assert auth_client.get("/api/v1/auth/me", headers=auth_header(token)).json()["role"] == "dataset_admin"
+    created = auth_client.post(
+        "/api/v1/datasets", json={"name": "Mine", "description": ""}, headers=auth_header(token)
+    )
+    assert created.status_code == 201
+
+    # And back: the same session loses the manager rights.
+    _patch(auth_client, admin["access_token"], ana["user"]["id"], role="annotator")
+    again = auth_client.post(
+        "/api/v1/datasets", json={"name": "Other", "description": ""}, headers=auth_header(token)
+    )
+    assert again.status_code == 403
+
+
+def test_only_administrators_manage_accounts(auth_client) -> None:
+    admin = bootstrap_admin(auth_client)
+    dana = _invite(auth_client, admin["access_token"], "dana@example.com", "dataset_admin")
+    ana = _invite(auth_client, admin["access_token"], "ana@example.com")
+    for caller in (dana, ana):
+        response = _patch(auth_client, caller["access_token"], ana["user"]["id"], is_active=False)
+        assert response.status_code == 403
+    anonymous = auth_client.patch(
+        f"/api/v1/auth/users/{ana['user']['id']}", json={"is_active": False}
+    )
+    assert anonymous.status_code == 401
+    assert _login(auth_client, "ana@example.com").status_code == 200
+
+
+def test_administrator_cannot_change_their_own_account(auth_client) -> None:
+    admin = bootstrap_admin(auth_client)
+    for body in ({"is_active": False}, {"role": "annotator"}):
+        response = _patch(auth_client, admin["access_token"], admin["user"]["id"], **body)
+        assert response.status_code == 409
+        assert response.json()["code"] == "CANNOT_CHANGE_OWN_ACCOUNT"
+    me = auth_client.get("/api/v1/auth/me", headers=auth_header(admin["access_token"]))
+    assert me.json()["role"] == "administrator"
+
+
+def test_another_administrator_can_be_demoted_and_deactivated(auth_client) -> None:
+    admin = bootstrap_admin(auth_client)
+    second = _invite(auth_client, admin["access_token"], "second@example.com", "administrator")
+    second_id = second["user"]["id"]
+    assert _patch(auth_client, admin["access_token"], second_id, role="annotator").status_code == 200
+    assert _patch(auth_client, admin["access_token"], second_id, role="administrator").status_code == 200
+    assert _patch(auth_client, admin["access_token"], second_id, is_active=False).status_code == 200
+    # Changing a deactivated account's role is allowed and keeps it deactivated.
+    response = _patch(auth_client, admin["access_token"], second_id, role="dataset_admin")
+    assert response.status_code == 200
+    assert response.json() == {**response.json(), "role": "dataset_admin", "is_active": False}
+
+
+def test_last_active_administrator_is_protected(auth_client) -> None:
+    """With the static API token (no user), nobody may remove the last administrator."""
+    admin = bootstrap_admin(auth_client)
+    auth_client.app.state.settings.api_token = "static-token"
+    try:
+        for body in ({"is_active": False}, {"role": "dataset_admin"}):
+            response = _patch(auth_client, "static-token", admin["user"]["id"], **body)
+            assert response.status_code == 409, response.text
+            assert response.json()["code"] == "LAST_ADMINISTRATOR"
+    finally:
+        auth_client.app.state.settings.api_token = None
+
+
+def test_update_validates_its_input(auth_client) -> None:
+    admin = bootstrap_admin(auth_client)
+    ana = _invite(auth_client, admin["access_token"], "ana@example.com")
+    url_id = ana["user"]["id"]
+    for body in ({}, {"role": "viewer"}, {"is_active": False, "email": "x@example.com"}):
+        response = auth_client.patch(
+            f"/api/v1/auth/users/{url_id}", json=body, headers=auth_header(admin["access_token"])
+        )
+        assert response.status_code == 422, body
+    missing = _patch(auth_client, admin["access_token"], 9999, is_active=False)
+    assert missing.status_code == 404
+    assert missing.json()["code"] == "USER_NOT_FOUND"

@@ -242,6 +242,47 @@ exports.runDatasetUi = async function runDatasetUi({
   });
   console.log('PASS annotator sees no member controls');
 
+  // Users page (USR-7): an Administrator changes a role, deactivates and reactivates an account.
+  const staff = 'ui-staff@example.test';
+  await invite(staff, 'annotator');
+  const staffToken = await login(s, staff);
+  const account = async () => (await s.json('get', '/auth/users', 200, admin)).find(u => u.email === staff);
+  await context(async (_, p) => {
+    await open(s, p, '#/users', await login(s));
+    const staffName = 'QA ui-staff';
+    await p.getByRole('button', {name: 'Change role of ' + staffName}).waitFor();
+    // Their own row: another Administrator has to change it.
+    assert.ok(await p.getByRole('button', {name: 'Change role of Synthetic Administrator'}).isDisabled());
+    assert.ok(await p.getByRole('button', {name: 'Deactivate Synthetic Administrator'}).isDisabled());
+
+    await p.getByRole('button', {name: 'Change role of ' + staffName}).click();
+    assert.ok(await dialog(p).getByRole('button', {name: 'Save role'}).isDisabled());
+    await dialog(p).getByRole('radio', {name: 'Dataset Administrator', exact: true}).click();
+    await dialog(p).getByText('keep the datasets they are a member of', {exact: false}).waitFor();
+    await dialog(p).getByRole('button', {name: 'Save role'}).click();
+    await p.getByRole('status').getByText(staffName + ' is now a Dataset Administrator.').waitFor();
+    assert.equal((await account()).role, 'dataset_admin');
+    // The open session gets the new role on its next request.
+    assert.equal((await s.json('get', '/auth/me', 200, {headers: auth(staffToken)})).role, 'dataset_admin');
+
+    await p.getByRole('button', {name: 'Deactivate ' + staffName}).click();
+    await dialog(p).getByText('signed out everywhere', {exact: false}).waitFor();
+    await dialog(p).getByRole('button', {name: 'Deactivate account'}).click();
+    await p.getByRole('status').getByText(staffName + ' is deactivated and was signed out everywhere.').waitFor();
+    await p.getByRole('button', {name: 'Reactivate ' + staffName}).waitFor();
+    assert.equal((await account()).is_active, false);
+    await s.call('get', '/auth/me', 401, {headers: auth(staffToken)});
+    const refused = await s.json('post', '/auth/login', 403, {data: {email: staff, password}});
+    assert.equal(refused.code, 'ACCOUNT_DISABLED');
+
+    await p.getByRole('button', {name: 'Reactivate ' + staffName}).click();
+    await dialog(p).getByRole('button', {name: 'Reactivate account'}).click();
+    await p.getByRole('status').getByText(staffName + ' can sign in again.').waitFor();
+    assert.equal((await account()).is_active, true);
+  });
+  await login(s, staff);
+  console.log('PASS administrator changes a role, deactivates and reactivates an account from the Users page');
+
   // Thumbnails come from the protected thumbnail route and carry a real picture.
   const candidates = await s.json('get', '/searches/' + fixture.searchId + '/candidates', 200, admin);
   assert.ok(candidates.length >= 2);

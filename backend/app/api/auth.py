@@ -34,6 +34,7 @@ from ..schemas import (
     PasswordResetLinkOut,
     PasswordResetRequest,
     UserOut,
+    UserUpdate,
 )
 from ..security import (
     DUMMY_PASSWORD_HASH,
@@ -423,6 +424,80 @@ def list_users(
     session: Session = Depends(get_db),
 ) -> list[User]:
     return list(session.scalars(select(User).order_by(User.id)))
+
+
+@router.patch("/users/{user_id}", response_model=UserOut)
+def update_user(
+    user_id: int,
+    payload: UserUpdate,
+    principal: Principal = Depends(require_roles(UserRole.administrator)),
+    session: Session = Depends(get_db),
+) -> User:
+    """Change an account's global role or deactivate/reactivate it (USR-7, Administrators only).
+
+    The role is read from the user row on every request, so a change applies to
+    the person's next request. Deactivation revokes every open session and reset
+    link at once; ``login`` then answers ``403 ACCOUNT_DISABLED``. Dataset
+    memberships and review decisions are kept, so a reactivated account finds its
+    datasets again.
+    """
+    user = session.get(User, user_id)
+    if user is None:
+        raise ApiError(404, "USER_NOT_FOUND", "the user does not exist")
+    if principal.user is not None and principal.user.id == user.id:
+        # An administrator who demotes or deactivates themselves could leave nobody
+        # able to manage accounts; another administrator has to do it.
+        raise ApiError(
+            409, "CANNOT_CHANGE_OWN_ACCOUNT", "you cannot change your own role or deactivate yourself"
+        )
+
+    role = payload.role if payload.role is not None else user.role
+    is_active = payload.is_active if payload.is_active is not None else user.is_active
+    if user.role == UserRole.administrator and user.is_active and (
+        role != UserRole.administrator or not is_active
+    ):
+        others = session.scalar(
+            select(func.count())
+            .select_from(User)
+            .where(
+                User.id != user.id,
+                User.role == UserRole.administrator,
+                User.is_active.is_(True),
+            )
+        )
+        if not others:
+            raise ApiError(
+                409, "LAST_ADMINISTRATOR", "at least one active administrator must remain"
+            )
+
+    now = utcnow()
+    if user.is_active and not is_active:
+        session.execute(
+            update(UserSession)
+            .where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None))
+            .values(revoked_at=now)
+        )
+        session.execute(
+            update(PasswordResetToken)
+            .where(PasswordResetToken.user_id == user.id, PasswordResetToken.used_at.is_(None))
+            .values(used_at=now)
+        )
+    if not user.is_active and is_active:
+        # A fresh start: earlier failed attempts do not lock the reactivated account.
+        user.failed_login_count = 0
+        user.locked_until = None
+    user.role = role
+    user.is_active = is_active
+    session.commit()
+    session.refresh(user)
+    logger.info(
+        "user %s updated by %s: role=%s active=%s",
+        user.id,
+        principal.user.id if principal.user is not None else "api-token",
+        user.role.value,
+        user.is_active,
+    )
+    return user
 
 
 PASSWORD_RESET_TOKEN_LIFETIME = timedelta(minutes=30)
