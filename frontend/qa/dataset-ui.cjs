@@ -691,6 +691,28 @@ c.commit()
   });
   console.log('PASS stale confirmation preserves the replacement dataset');
 
+  await context(async (_, p) => {
+    const ds = await s.json('post', '/datasets', 201, {...admin, data: {name: 'Changing inventory'}});
+    const path = '/datasets/' + ds.id;
+    await open(s, p, '#/workspace' + path, await login(s));
+    const remove = p.locator('.page-header').getByRole('button', {name: 'Delete dataset'});
+    await remove.click();
+    await dialog(p).getByRole('textbox').fill(ds.name);
+    await s.call('post', path + '/searches', 202, {...admin, data: {prompt: 'wave', adapter_name: 'mock'}});
+    await dialog(p).getByRole('button', {name: 'Delete dataset'}).click();
+    await p.getByText('DATASET_CHANGED', {exact: true}).first().waitFor();
+    await dialog(p).waitFor({state: 'detached'});
+    await p.locator('.page-header').getByText(/0 videos · 1 search/).waitFor();
+    await remove.click();
+    await dialog(p).getByText(/0 videos and 1 search/).waitFor();
+    assert.equal(await dialog(p).getByRole('textbox').inputValue(), '');
+    await dialog(p).getByRole('textbox').fill(ds.name);
+    await dialog(p).getByRole('button', {name: 'Delete dataset'}).click();
+    await p.getByRole('searchbox', {name: 'Search datasets by name'}).waitFor();
+    await s.call('get', path, 404, admin);
+  });
+  console.log('PASS a changed deletion summary requires a new confirmation');
+
   // A multiline name confirms when typed on one line; a long unbroken name wraps at 390 px.
   await context(async (_, p) => {
     await p.setViewportSize({width: 390, height: 844});

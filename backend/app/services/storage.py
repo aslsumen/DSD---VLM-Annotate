@@ -46,7 +46,7 @@ class StorageBackend(Protocol):
     """Boundary for a future S3/object-storage implementation."""
 
     def save_stream(
-        self, stream: BinaryIO, *, subdir: str, suffix: str, max_bytes: int
+        self, stream: BinaryIO, *, subdir: str, suffix: str, max_bytes: int, owner_id: int | None = None
     ) -> StoredFile: ...
 
     def path_for(self, key: str) -> Path: ...
@@ -68,12 +68,14 @@ class LocalStorage:
 
     # -- public API ----------------------------------------------------
     def save_stream(
-        self, stream: BinaryIO, *, subdir: str, suffix: str, max_bytes: int
+        self, stream: BinaryIO, *, subdir: str, suffix: str, max_bytes: int, owner_id: int | None = None
     ) -> StoredFile:
         if not suffix.startswith(".") or len(suffix) > 10:
             raise StorageError(f"invalid suffix: {suffix!r}")
         safe_subdir = subdir.rstrip("/")
-        key = f"{safe_subdir}/{uuid.uuid4().hex}{suffix.lower()}"
+        # A collector can identify an active writer before its key is published.
+        prefix = "" if owner_id is None else f"{owner_id:d}-"
+        key = f"{safe_subdir}/{prefix}{uuid.uuid4().hex}{suffix.lower()}"
         # path_for validates before any directory is created on disk.
         final_path = self.path_for(key)
         final_path.parent.mkdir(parents=True, exist_ok=True)

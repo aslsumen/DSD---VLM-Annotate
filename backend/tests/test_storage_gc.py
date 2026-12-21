@@ -506,3 +506,42 @@ def test_stale_worker_cannot_fail_or_heartbeat_a_reused_job(client):
     with db.SessionLocal() as peer:
         assert peer.get(ProcessingJob, old_id) is None
         assert peer.get(ProcessingJob, new_id).status.value == "running"
+
+
+def test_export_sweep_keeps_published_files_and_collects_abandoned_copies(client, worker):
+    from app.models import DatasetExport
+
+    storage = _storage(client)
+    dataset = _create_dataset(client)
+    _upload_video(client, dataset["id"])
+    _launch_search(client, dataset["id"])
+    assert worker.run_once()
+    created = client.post(
+        f"/api/v1/datasets/{dataset['id']}/exports", json={"include_unreviewed": True}
+    ).json()
+    assert worker.run_once()
+    root = storage.path_for("exports")
+    abandoned = [root / ("a" * 32 + ".zip"), root / ("42-" + "b" * 32 + ".zip.part")]
+    unrelated = root / "operator-backup.zip"
+    for path in [*abandoned, unrelated]:
+        path.write_bytes(b"fixture")
+    with db.SessionLocal() as session:
+        key = session.get(DatasetExport, created["export"]["id"]).storage_key
+        purge_storage(session, storage, grace_seconds=300)
+        assert all(path.exists() for path in abandoned)
+        purge_storage(session, storage, grace_seconds=0)
+        assert not any(path.exists() for path in abandoned)
+        assert unrelated.exists()
+        assert storage.exists(key)
+
+
+def test_cleanup_retries_progress_even_with_a_full_batch_of_new_work(client):
+    from app.services.storage_gc import flush_pending_deletions
+
+    with db.SessionLocal() as session:
+        session.add(PendingDeletion(storage_key="old", reason="video", attempts=10))
+        session.commit()
+        record_deletions(session, keys=["new1", "new2", "new3"], reason="video")
+        session.commit()
+        assert flush_pending_deletions(session, _storage(client), limit=2) == 2
+        assert set(session.scalars(select(PendingDeletion.storage_key))) == {"new2", "new3"}

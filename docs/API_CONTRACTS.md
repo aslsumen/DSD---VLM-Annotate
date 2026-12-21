@@ -174,11 +174,14 @@ For `DELETE /api/v1/datasets/{id}`, send the exact `deletion_etag` from the conf
 `If-Match` header, including the double quotes. Missing headers return `428 DATASET_PRECONDITION_REQUIRED`.
 A stale tag or wildcard returns `412 DATASET_CHANGED`. Refresh and ask for confirmation again before retrying.
 The tag identifies a particular creation of the dataset and remains stable as its contents change.
+The browser also sends the displayed counts as optional query parameters `expected_videos` and
+`expected_searches`. A mismatch under the deletion lock returns `412 DATASET_CHANGED` and requires
+a new confirmation. These counts do not detect replacements or changes to individual annotations.
 
 The server checks access, identity and active work under a dataset lock. A `204` means the database deletion
 and the file cleanup queue have committed together. The request attempts a bounded first batch. The worker
-removes remaining files and retries temporary storage failures; each sweep takes the entries with the fewest failed
-attempts first, so a file that stays inaccessible never holds back later cleanups.
+removes remaining files in batches. Each sweep reserves at least one slot for the oldest entries and prioritizes
+the fewest failures for the rest. A failed key returns to the tail with its original creation time and error history.
 
 **IDs are never reused (2026-12-22).** Every SQLite table is `AUTOINCREMENT` (migration `b7f3e1a9c5d2` rebuilds
 existing databases; PostgreSQL sequences never reuse a value). A request that still names a row of a deleted dataset
@@ -304,12 +307,11 @@ the row delete it inserts `pending_deletions` intent rows (`storage_key`, `is_tr
 afterwards. The `pending_deletions` queue is therefore the record of what still has to go, and a process that dies
 between the commit and the unlink leaves the work queued rather than lost. The worker drains it on every tick
 (`purge_storage`, before claiming a job, inside a `try/except` so a locked file can never stop job processing) and each
-delete call also flushes the keys it just queued. The same sweep additionally collects the two places a late writer can
-create an unreferenced key: a preview clip extracted for a video that was deleted meanwhile, and an `engine/` scratch
-directory whose job or video no longer exists. Both are keyed by ownership, not by age alone — a file younger than
-`VLM_STORAGE_GC_GRACE_SECONDS` (default 300 s) is assumed to belong to a running writer and an `engine/` directory is
-kept while its job is queued, running or retryable after failure, or its video still exists (the next search reuses the feature cache) — so the
-sweep never races a live extraction. A key that `path_for` rejects is dropped from the queue instead of retried forever.
+delete attempts an immediate cleanup batch. The sweep checks for abandoned preview clips, engine directories
+and export archives after `VLM_STORAGE_GC_GRACE_SECONDS` (default 300 s). It preserves referenced files,
+active writers, retryable engine work and live video feature caches. New export names include the export ID and
+a unique attempt identifier. A canceled worker discards its unpublished ZIP, and the sweep recovers abandoned
+ZIP and partial files after a crash. A key that `path_for` rejects is dropped from the queue instead of retried forever.
 A queued deletion checks the current owner before unlinking, including after SQLite reuses an ID.
 A temporary directory-removal error retains the intent. Each preview extraction writes to a unique
 key. A pending candidate with a running job protects its output through publication, even past the grace period.

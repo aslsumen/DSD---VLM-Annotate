@@ -78,7 +78,9 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
   const [deletingVideo, setDeletingVideo] = useState<Video | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [toast, setToast] = useState("");
-  const [deleteTag, setDeleteTag] = useState<string | null>(null);
+  const [confirmation, setConfirmation] = useState<{
+    tag: string; videos: number; searches: number;
+  } | null>(null);
   const [datasetBusy, setDatasetBusy] = useState(false);
   const [datasetError, setDatasetError] = useState<string | null>(null);
   const [confirmName, setConfirmName] = useState("");
@@ -140,23 +142,24 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
   function openDatasetDelete() {
     setDatasetError(null);
     setConfirmName("");
-    setDeleteTag(dataset.deletion_etag);
+    setActionError(null);
+    setConfirmation({ tag: dataset.deletion_etag, videos: videos.length, searches: searches.length });
   }
 
   async function removeDataset() {
-    if (datasetBusy || !deleteTag || deleteTag !== dataset.deletion_etag ||
+    if (datasetBusy || !confirmation || confirmation.tag !== dataset.deletion_etag ||
         !confirmsDatasetName(dataset.name, confirmName)) return;
     setDatasetBusy(true);
     setDatasetError(null);
     try {
-      await api.deleteDataset(datasetId, deleteTag);
+      await api.deleteDataset(datasetId, confirmation.tag, confirmation.videos, confirmation.searches);
       // The person may have moved on while the request ran: only leave the deleted dataset's own view.
       const route = parseRoute(window.location.hash);
       if (route.name === "dataset" && route.datasetId === datasetId) navigate("/");
     } catch (failure) {
       const error = toApiError(failure);
       if (error.status === 412 || error.status === 404) {
-        setDeleteTag(null);
+        setConfirmation(null);
         setActionError(error);
       } else {
         setDatasetError(datasetDeleteErrorMessage(error));
@@ -428,14 +431,14 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
         </Dialog>
       ) : null}
 
-      {deleteTag && deleteTag === dataset.deletion_etag ? (
+      {confirmation && confirmation.tag === dataset.deletion_etag ? (
         <Dialog
           title={`Delete ${dataset.name}?`}
-          onClose={() => setDeleteTag(null)}
+          onClose={() => setConfirmation(null)}
           busy={datasetBusy}
           actions={
             <>
-              <button type="button" className="btn btn-ghost" disabled={datasetBusy} onClick={() => setDeleteTag(null)}>
+              <button type="button" className="btn btn-ghost" disabled={datasetBusy} onClick={() => setConfirmation(null)}>
                 Cancel
               </button>
               <button
@@ -456,7 +459,7 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
               if (confirmsDatasetName(dataset.name, confirmName)) void removeDataset();
             }}
           >
-            <Notice tone="warning">{datasetDeletionSummary(videos.length, searches.length)}</Notice>
+            <Notice tone="warning">{datasetDeletionSummary(confirmation.videos, confirmation.searches)}</Notice>
             <div className="field">
               <label htmlFor="confirm-dataset-name">
                 Type <strong>{dataset.name}</strong> to confirm

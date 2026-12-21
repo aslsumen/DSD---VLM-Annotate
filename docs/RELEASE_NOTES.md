@@ -14,8 +14,9 @@ MVP**: no managed cloud deployment, mail transport or full Verifier workflow is 
   for removal in the same transaction. It answers `409 DATASET_BUSY` while a search, a video job or an export is
   queued or running. The dataset page asks for the name and sends the selected dataset’s `deletion_etag` in
   `If-Match`. API clients must supply this header. Missing and stale tags return 428 and 412 respectively.
-  The worker finishes file removal in batches, fewest failed attempts first, so an inaccessible file never blocks
-  later cleanups. A review save or a search cancellation racing the deletion answers `404` instead of failing.
+  The browser asks for a fresh confirmation if video or search counts change. The worker reserves cleanup
+  capacity for retries and recovers abandoned export archives. A search cancellation that loses its dataset
+  returns `404` even if deletion happens just after the final job settles.
 - **Database migration `b7f3e1a9c5d2` (SQLite only, run `alembic upgrade head`):** every table becomes
   `AUTOINCREMENT`, so a deleted dataset's video, job, search, candidate, decision and membership IDs are never
   handed to new rows. Stale requests then answer `404` instead of changing the replacement, and deferred file cleanup

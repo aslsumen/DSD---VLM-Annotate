@@ -356,3 +356,105 @@ def test_delete_refuses_queued_video_job_without_search(client):
     assert response.json()["details"] == {"searches": 0, "jobs": 1, "exports": 0}
     assert _count(PendingDeletion) == 0
     assert _count(Video) == 1
+
+
+@pytest.mark.parametrize("operation", ["upload", "search"])
+def test_delete_rechecks_confirmed_counts_under_lock(client, operation):
+    dataset = client.post("/api/v1/datasets", json={"name": "Changed"}).json()
+    path = f"/api/v1/datasets/{dataset['id']}"
+    if operation == "upload":
+        _upload(client, dataset["id"], "later.mp4")
+    else:
+        assert client.post(path + "/searches", json={"prompt": "wave"}).status_code == 202
+    headers = {"If-Match": dataset["deletion_etag"]}
+    stale = client.delete(path, headers=headers, params={"expected_videos": 0, "expected_searches": 0})
+    assert stale.status_code == 412 and stale.json()["code"] == "DATASET_CHANGED"
+    assert client.get(path).status_code == 200
+    assert _count(PendingDeletion) == 0
+    counts = {"expected_videos": int(operation == "upload"), "expected_searches": int(operation == "search")}
+    assert client.delete(path, headers=headers, params=counts).status_code == 204
+
+
+@pytest.mark.parametrize("interrupted_unlink", [False, True])
+def test_export_canceled_after_copy_leaves_no_archive(client, worker, monkeypatch, interrupted_unlink):
+    from app.services.storage_gc import purge_storage
+
+    dataset = client.post("/api/v1/datasets", json={"name": "Interrupted export"}).json()
+    path = f"/api/v1/datasets/{dataset['id']}"
+    _upload(client, dataset["id"], "source.mp4")
+    assert client.post(path + "/searches", json={"prompt": "wave"}).status_code == 202
+    assert worker.run_once()
+    job = client.post(path + "/exports", json={"include_unreviewed": True}).json()["job"]
+    storage = client.app.state.storage
+    save = storage.save_stream
+    copied = []
+
+    def cancel_after_copy(*args, **kwargs):
+        stored = save(*args, **kwargs)
+        archive = storage.path_for(stored.key)
+        with db.SessionLocal() as session:
+            purge_storage(session, storage, grace_seconds=0)
+        # Another worker must leave a live publication alone, even at zero grace.
+        if archive.exists():
+            copied.append(archive)
+        assert client.post(f"/api/v1/jobs/{job['id']}/cancel").status_code == 200
+        assert _delete(client, dataset).status_code == 204
+        return stored
+
+    def locked(key):
+        raise PermissionError(key)
+
+    monkeypatch.setattr(storage, "save_stream", cancel_after_copy)
+    if interrupted_unlink:
+        monkeypatch.setattr(storage, "delete", locked)
+    assert worker.run_once()
+    assert client.get(path).status_code == 404
+    assert len(copied) == 1
+    assert copied[0].exists() == interrupted_unlink
+    with db.SessionLocal() as session:
+        purge_storage(session, storage, grace_seconds=0)
+    assert not copied[0].exists()
+
+
+@pytest.mark.parametrize("endpoint", ["search", "job"])
+def test_delete_after_cancel_before_job_reload(client, monkeypatch, endpoint):
+    from app.services import pipeline
+
+    dataset = client.post("/api/v1/datasets", json={"name": "Cancel"}).json()
+    path = f"/api/v1/datasets/{dataset['id']}"
+    _upload(client, dataset["id"], "source.mp4")
+    search = client.post(path + "/searches", json={"prompt": "wave"}).json()
+    settle = pipeline._settle_search_status
+
+    def settle_then_delete(*args, **kwargs):
+        result = settle(*args, **kwargs)
+        assert _delete(client, dataset).status_code == 204
+        return result
+
+    monkeypatch.setattr(pipeline, "_settle_search_status", settle_then_delete)
+    if endpoint == "search":
+        response = client.post(f"{path}/searches/{search['id']}/cancel")
+    else:
+        response = client.post(f"/api/v1/jobs/{search['videos'][0]['job_id']}/cancel")
+    assert response.status_code == 404
+    assert response.json()["code"] == f"{endpoint.upper()}_NOT_FOUND"
+
+
+def test_empty_search_response_survives_delete_after_commit(client, monkeypatch):
+    from sqlalchemy.orm import Session
+
+    dataset = client.post("/api/v1/datasets", json={"name": "Empty"}).json()
+    path = f"/api/v1/datasets/{dataset['id']}"
+    commit = Session.commit
+
+    def commit_then_delete(session):
+        commit(session)
+        monkeypatch.setattr(Session, "commit", commit)
+        assert _delete(client, dataset).status_code == 204
+
+    monkeypatch.setattr(Session, "commit", commit_then_delete)
+    response = client.post(path + "/searches", json={"prompt": "wave"})
+    assert response.status_code == 202
+    assert response.json()["status"] == "done"
+    assert response.json()["videos"] == []
+    assert client.get(path).status_code == 404

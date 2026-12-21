@@ -365,8 +365,10 @@ export const api = {
   createDataset: (name: string) => request<Dataset>("/datasets", { method: "POST", body: { name } }),
 
   /** Deletes the dataset with its videos, searches, candidates, review decisions and exports. */
-  deleteDataset: (id: number, etag: string): Promise<void> =>
-    request<void>(`/datasets/${id}`, { method: "DELETE", headers: { "If-Match": etag } }),
+  deleteDataset: (id: number, etag: string, videos: number, searches: number): Promise<void> =>
+    request<void>(`/datasets/${id}?expected_videos=${videos}&expected_searches=${searches}`, {
+      method: "DELETE", headers: { "If-Match": etag },
+    }),
 
   async listSearches(datasetId: number, signal?: AbortSignal): Promise<Search[]> {
     const searches: Search[] = [];

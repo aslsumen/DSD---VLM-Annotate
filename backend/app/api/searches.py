@@ -436,9 +436,12 @@ def create_search(
                     status=SearchVideoStatus.queued,
                 )
             )
+    # An empty search is immediately deletable. Read the response while the
+    # dataset lock still covers both the parent and its last pending video.
+    session.flush()
+    detail = _detail(session, search, principal)
     session.commit()
-    session.refresh(search)
-    return _detail(session, search, principal)
+    return detail
 
 
 @router.get("/datasets/{dataset_id}/searches", response_model=list[SearchOut])
@@ -505,9 +508,9 @@ def cancel_search(
         raise ApiError(404, "SEARCH_NOT_FOUND", f"search {search_id} does not exist")
     _require_search_access(session, principal, search)
 
-    jobs = list(
+    job_ids = list(
         session.scalars(
-            select(ProcessingJob).where(
+            select(ProcessingJob.id).where(
                 ProcessingJob.id.in_(
                     select(SearchVideo.job_id).where(SearchVideo.search_id == search_id)
                 ),
@@ -515,7 +518,11 @@ def cancel_search(
             )
         )
     )
-    for job in jobs:
+    for job_id in job_ids:
+        # Each cancellation may expire all remaining jobs in the session.
+        job = session.get(ProcessingJob, job_id)
+        if job is None:
+            continue
         # cancel_job repaints the SearchVideo mirror and settles the aggregate.
         # A worker may finish this job between the query above and the conditional
         # update inside cancel_job; that surfaces as JOB_NOT_CANCELABLE, which is
@@ -523,7 +530,7 @@ def cancel_search(
         try:
             cancel_job(session, job)
         except ApiError as exc:
-            if exc.code != "JOB_NOT_CANCELABLE":
+            if exc.code not in ("JOB_NOT_CANCELABLE", "JOB_NOT_FOUND"):
                 raise
             session.rollback()
     # Each cancel_job committed, so the dataset may have been deleted since the

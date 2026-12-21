@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, File, Header, Request, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Header, Query, Request, Response, UploadFile, status
 from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
 from ..access import lock_dataset
 from ..config import Settings
-from ..db import reserve_sqlite_writer
 from ..deps import (
     Principal,
     get_current_principal,
@@ -108,7 +107,6 @@ def create_dataset(
     if principal.user is not None and principal.role == UserRole.dataset_admin:
         session.add(DatasetMembership(dataset_id=dataset.id, user_id=principal.user.id))
     session.commit()
-    session.refresh(dataset)
     return dataset
 
 
@@ -175,6 +173,8 @@ def get_dataset(
 def delete_dataset(
     dataset_id: int,
     if_match: str | None = Header(default=None, alias="If-Match"),
+    expected_videos: int | None = Query(default=None, ge=0),
+    expected_searches: int | None = Query(default=None, ge=0),
     principal: Principal = Depends(
         require_roles(UserRole.administrator, UserRole.dataset_admin)
     ),
@@ -196,6 +196,17 @@ def delete_dataset(
         raise ApiError(428, "DATASET_PRECONDITION_REQUIRED", "Send the dataset deletion_etag in If-Match.")
     if if_match != dataset.deletion_etag:
         raise ApiError(412, "DATASET_CHANGED", "This dataset has changed. Reopen it before deleting.")
+
+    # The browser confirms these counts. Check them under the same lock as
+    # deletion so another upload cannot land between confirmation and removal.
+    for model, expected in ((Video, expected_videos), (Search, expected_searches)):
+        if expected is not None and expected != session.scalar(
+            select(func.count(model.id)).where(model.dataset_id == dataset_id)
+        ):
+            raise ApiError(
+                412, "DATASET_CHANGED",
+                "The number of videos or searches changed. Check the updated counts and confirm again.",
+            )
 
     video_ids = select(Video.id).where(Video.dataset_id == dataset_id)
     busy_searches = session.scalar(
@@ -304,7 +315,6 @@ def add_member(
     dataset = lock_dataset(session, dataset_id)
     _require_access(session, principal, dataset)
 
-    reserve_sqlite_writer(session)
     user: User | None = None
     if payload.user_id is not None:
         user = session.get(User, payload.user_id, with_for_update=True, populate_existing=True)
@@ -334,7 +344,6 @@ def add_member(
     membership = DatasetMembership(dataset_id=dataset.id, user_id=user.id)
     session.add(membership)
     session.commit()
-    session.refresh(membership)
     return DatasetMemberOut(
         user_id=user.id,
         email=user.email,

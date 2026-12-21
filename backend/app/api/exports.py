@@ -61,8 +61,6 @@ def create_export(
         max_attempts=settings.worker_max_attempts,
     )
     session.commit()
-    session.refresh(export)
-    session.refresh(job)
     return ExportCreated(export=_export_out(export, storage), job=JobOut.model_validate(job))
 
 
@@ -121,8 +119,6 @@ def create_dataset_export(
         max_attempts=settings.worker_max_attempts,
     )
     session.commit()
-    session.refresh(export)
-    session.refresh(job)
     return ExportCreated(export=_export_out(export, storage), job=JobOut.model_validate(job))
 
 
