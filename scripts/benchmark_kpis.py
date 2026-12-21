@@ -24,13 +24,17 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import math
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+import warnings
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -630,10 +634,108 @@ def prediction_unit_dir(
 def _find_prediction_dir(root: Path, unit_id: str) -> Path | None:
     if (root / "events.json").is_file():
         return root
+    if (root / "prediction_inputs.json").exists():
+        # A missing managed result must not fall through to an older nested archive.
+        return None
     candidate = root / "run"
     if (candidate / "events.json").is_file():
         return candidate
     return None
+
+
+class CacheBusyError(RuntimeError):
+    """Stop the whole evaluation rather than replacing a report with a partial one."""
+
+
+@contextmanager
+def _cache_lock(directory: Path):
+    """Exclude competing scans and readers until scoring finishes. OS releases on exit."""
+    if os.name == "nt":
+        import msvcrt
+
+        key = hashlib.sha256(os.fsencode(os.path.normcase(directory.resolve()))).hexdigest()
+        with (Path(tempfile.gettempdir()) / f"benchmark-{key}.lock").open("a+b") as lock:
+            lock.seek(0)
+            try:
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            except PermissionError as exc:
+                raise CacheBusyError(f"prediction cache busy: {directory}") from exc
+            try:
+                yield
+            finally:
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fd = os.open(directory, os.O_RDONLY)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise CacheBusyError(f"prediction cache busy: {directory}") from exc
+            yield
+        finally:
+            os.close(fd)
+
+
+def _file_digest(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _write_provenance(path: Path, payload: dict[str, Any]) -> None:
+    encoded = json.dumps(payload, allow_nan=False)
+    with tempfile.TemporaryDirectory(dir=path.parent) as work:
+        pending = Path(work) / path.name
+        pending.write_text(encoded, encoding="utf-8")
+        pending.replace(path)
+
+
+def _cached_inputs(
+    provenance: Path, events: Path | None, unit: dict[str, Any], prompts: list[dict[str, Any]],
+    model: str, algorithm_mode: str,
+) -> dict[str, Any]:
+    """Reject cheap mismatches before reading a potentially large source video."""
+    saved = _load_json(provenance)
+    if not isinstance(saved, dict) or not isinstance(saved.get("inputs"), dict):
+        raise TypeError("invalid prediction provenance; use --run --force")
+    inputs = saved["inputs"]
+    if (inputs.get("prompts") != prompts or inputs.get("duration") != unit["duration_seconds"]
+            or inputs.get("model") != model or inputs.get("algorithm") != algorithm_mode
+            or (events is not None and saved.get("events") != _file_digest(events))):
+        raise ValueError("changed prediction inputs or output; use --run --force")
+    return inputs
+
+
+def _prediction_inputs(
+    unit: dict[str, Any], prompts: list[dict[str, Any]], model: str, algorithm_mode: str,
+    engine_config: Path, engine_bin: str | None,
+) -> dict[str, Any]:
+    inputs = {
+        "video": _file_digest(unit["video_path"]),
+        "duration": unit["duration_seconds"],
+        "prompts": prompts,
+        "model": model,
+        "algorithm": algorithm_mode,
+    }
+    if model == "videojev":
+        inputs["config"] = _file_digest(engine_config)
+        assert engine_bin is not None
+        inputs["engine"] = _file_digest(Path(shutil.which(engine_bin) or engine_bin))
+    else:
+        sys.path.insert(0, str(ROOT / "backend"))
+        try:
+            from app.config import get_settings
+        finally:
+            sys.path.pop(0)
+        settings = get_settings()
+        inputs["config"] = {key: getattr(settings, key) for key in (
+            "gemini_model", "gemini_fallback_models", "gemini_frame_fps", "gemini_max_frame_side",
+            "gemini_frames_per_request", "gemini_max_frames", "gemini_max_request_bytes",
+            "gemini_timeout_seconds", "max_candidates_per_job", "candidate_min_duration_seconds",
+            "candidate_max_duration_seconds", "clip_padding_seconds",
+        )}
+    return inputs
 
 
 def _write_unit_context(dest: Path, unit: dict[str, Any], prompts: list[dict[str, Any]]) -> None:
@@ -683,7 +785,7 @@ def _run_videojev(
         cmd = [engine_bin, "resume", "--job", str(dest)]
     else:
         if force:
-            for name in ("job.sqlite", "events.json", "manifest.json", "metrics.json"):
+            for name in ("events.json", "manifest.json", "metrics.json"):
                 (dest / name).unlink(missing_ok=True)
         cmd = [
             engine_bin,
@@ -774,7 +876,7 @@ def _run_gemini(unit: dict[str, Any], dest: Path, prompts: list[dict[str, Any]])
     timings = {"model_load_s": 0.0, "scan_s": elapsed, "refine_s": 0.0, "verify_s": 0.0, "export_s": 0.0, "total_s": elapsed}
     (dest / "manifest.json").write_text(json.dumps({"backend": "gemini", "timings": timings}, indent=2) + "\n", encoding="utf-8")
     (dest / "metrics.json").write_text(
-        json.dumps({"permanent_failed": 0, "failed_attempts": len(errors), "oom_downgrades": 0, "errors": errors}, indent=2) + "\n",
+        json.dumps({"errors": errors}, indent=2) + "\n",
         encoding="utf-8",
     )
     if errors:
@@ -811,44 +913,94 @@ def evaluate(
         out_dir = prediction_unit_dir(
             predictions_root, model, dataset, prompt_mode, algorithm_mode, unit["unit_id"]
         )
-        if run:
-            try:
-                _write_unit_context(out_dir, unit, prompts)
-                if model == "videojev":
-                    _run_videojev(
-                        unit,
-                        out_dir,
-                        engine_bin=resolved_engine or "",
-                        engine_config=engine_config,
-                        algorithm_mode=algorithm_mode,
-                        force=force,
-                    )
-                elif model == "gemini":
-                    if not (out_dir / "events.json").is_file() or force:
-                        _run_gemini(unit, out_dir, prompts)
-                else:
-                    raise ValueError(f"unknown model {model!r}")
-            except Exception as exc:  # noqa: BLE001 - keep scoring units; errors are reported
-                errors.append({"unit": unit["unit_id"], "error": f"run_failed: {type(exc).__name__}: {exc}"})
-                continue
-        found = _find_prediction_dir(out_dir, unit["unit_id"])
-        if found is None:
+        if not run and not out_dir.is_dir():
             errors.append({"unit": unit["unit_id"], "error": f"missing events.json under {out_dir}"})
             continue
-        pred = _load_json(found / "events.json", None)
-        if not isinstance(pred, dict):
-            errors.append({"unit": unit["unit_id"], "error": f"unreadable events.json under {found}"})
+        try:
+            if run:
+                out_dir.mkdir(parents=True, exist_ok=True)
+            with _cache_lock(out_dir):
+                if run:
+                    provenance = out_dir / "prediction_inputs.json"
+                    events = out_dir / "events.json"
+                    cached = events.is_file() and not force
+                    checkpoint = out_dir / "job.sqlite"
+                    previous = None
+                    if not force and (cached or checkpoint.exists()):
+                        previous = _cached_inputs(
+                            provenance, events if cached else None, unit, prompts, model, algorithm_mode,
+                        )
+                    inputs = _prediction_inputs(unit, prompts, model, algorithm_mode, engine_config, resolved_engine)
+                    if previous is not None and previous != inputs:
+                        raise ValueError("changed prediction inputs; use --run --force")
+                    if force and model == "videojev":
+                        # Never associate a previous checkpoint with the next run's inputs.
+                        checkpoint.unlink(missing_ok=True)
+                    if not cached:
+                        # Mark unfinished runs before inference so partial output cannot become a cache hit.
+                        _write_provenance(provenance, {"inputs": inputs})
+                        _write_unit_context(out_dir, unit, prompts)
+                        if model == "videojev":
+                            _run_videojev(
+                                unit,
+                                out_dir,
+                                engine_bin=resolved_engine or "",
+                                engine_config=engine_config,
+                                algorithm_mode=algorithm_mode,
+                                force=force,
+                            )
+                        elif model == "gemini":
+                            _run_gemini(unit, out_dir, prompts)
+                        else:
+                            raise ValueError(f"unknown model {model!r}")
+                found = _find_prediction_dir(out_dir, unit["unit_id"])
+                if found is None:
+                    errors.append({"unit": unit["unit_id"], "error": f"missing events.json under {out_dir}"})
+                    continue
+                if not run:
+                    # Offline scoring may intentionally use archived predictions without a model installation.
+                    provenance = found / "prediction_inputs.json"
+                    if not provenance.exists():
+                        legacy_path = found / "prompts.json"
+                        legacy_prompts = _load_json(legacy_path)
+                        if legacy_path.exists() and legacy_prompts is None:
+                            raise ValueError("unreadable legacy prompts")
+                        if isinstance(legacy_prompts, list) and all(
+                            isinstance(p, dict) and "query_id" in p and "text" in p for p in legacy_prompts
+                        ):
+                            legacy_prompts, _ = prepare_prompts(legacy_prompts, "raw", {})
+                        if legacy_prompts is not None and legacy_prompts != prompts:
+                            errors.append({"unit": unit["unit_id"], "error": "legacy prediction prompts changed"})
+                            continue
+                        warnings.warn(f"{found}: legacy predictions without verified provenance", stacklevel=2)
+                    else:
+                        inputs = _cached_inputs(
+                            provenance, found / "events.json", unit, prompts, model, algorithm_mode,
+                        )
+                        if model == "videojev" and engine_config.is_file() and inputs.get("config") != _file_digest(engine_config):
+                            raise ValueError("prediction configuration changed")
+                        video = unit["video_path"]
+                        if video.is_file() and inputs.get("video") != _file_digest(video):
+                            raise ValueError("prediction video changed")
+                pred = _load_json(found / "events.json", None)
+                if not isinstance(pred, dict) or not isinstance(pred.get("events"), list):
+                    raise TypeError(f"unreadable events.json under {found}")
+                if pred.get("scan_complete") is False:
+                    raise ValueError("scan_incomplete")
+                runtime = _runtime_from_dirs(found, pred)
+                row = score_unit(
+                    pred, unit["gt_events"], prompts, unit["duration_seconds"], runtime=runtime, unit_id=unit["unit_id"],
+                )
+                errors.extend(_unit_error(pred, found, unit["unit_id"]))
+                if run and not cached:
+                    if inputs != _prediction_inputs(unit, prompts, model, algorithm_mode, engine_config, resolved_engine):
+                        raise ValueError("prediction inputs changed during inference")
+                    _write_provenance(provenance, {"inputs": inputs, "events": _file_digest(events)})
+        except CacheBusyError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - record failures per unit and continue scoring
+            errors.append({"unit": unit["unit_id"], "error": f"{type(exc).__name__}: {exc}"})
             continue
-        runtime = _runtime_from_dirs(found, pred)
-        errors.extend(_unit_error(pred, found, unit["unit_id"]))
-        row = score_unit(
-            pred,
-            unit["gt_events"],
-            prompts,
-            unit["duration_seconds"],
-            runtime=runtime,
-            unit_id=unit["unit_id"],
-        )
         row["prediction_dir"] = str(found)
         unit_rows.append(row)
 
@@ -911,17 +1063,55 @@ def _write_outputs(
     *,
     tag: str | None = None,
 ) -> tuple[Path, Path, Path]:
+    """Stage all files before replacing a report. Publish the JSON consumed by the UI last."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    with _cache_lock(out_dir), tempfile.TemporaryDirectory(dir=out_dir) as work:
+        staging = Path(work)
+        staged = _stage_outputs(summary, per_video, staging, tag=tag)
+        targets = tuple(out_dir / path.name for path in staged)
+        config = summary["config"]
+        if config.get("units", 0) < config.get("requested_units", 0) and targets[0].exists():
+            raise ValueError("partial evaluation; keeping existing report (use a different --tag to save separately)")
+        replaced = []
+        try:
+            for source, target in reversed(list(zip(staged, targets, strict=True))):
+                backup = staging / (target.name + ".previous") if target.exists() else None
+                if backup is not None:
+                    shutil.copy2(target, backup)
+                # Record the operation before rename: an interrupt can arrive on return.
+                replaced.append((source, target, backup))
+                source.replace(target)
+        except BaseException:
+            for source, target, backup in reversed(replaced):
+                if source.exists():  # The failed rename left its destination untouched.
+                    continue
+                if backup is None:
+                    target.unlink(missing_ok=True)
+                else:
+                    backup.replace(target)
+            raise
+        return targets
+
+
+def _stage_outputs(
+    summary: dict[str, Any],
+    per_video: list[dict[str, Any]],
+    out_dir: Path,
+    *,
+    tag: str | None = None,
+) -> tuple[Path, Path, Path]:
     cfg = summary["config"]
     stem = f"kpi_{cfg['model']}_{cfg['dataset']}_{cfg['prompt_mode']}_{cfg['algorithm_mode']}"
     if cfg.get("max_videos"):
         stem += f"_n{cfg['max_videos']}"
     if tag:
         stem += f"_{tag}"
+    if Path(stem).name != stem:
+        raise ValueError("report name must not contain directory separators")
     json_path = out_dir / f"{stem}.json"
     csv_path = out_dir / f"{stem}.csv"
     per_path = out_dir / f"{stem}_per_video.csv"
-    json_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    json_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
     row: dict[str, Any] = {
         "generated_at": summary["generated_at"],
         "model": cfg["model"],
@@ -1009,10 +1199,10 @@ def main(argv: list[str] | None = None) -> int:
             engine_bin=args.engine_bin,
             engine_config=args.engine_config,
         )
-    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+        json_path, csv_path, per_path = _write_outputs(summary, per_video, args.out_dir, tag=args.tag)
+    except (OSError, ValueError, RuntimeError) as exc:
         print(f"benchmark_kpis: {exc}", file=sys.stderr)
         return 1
-    json_path, csv_path, per_path = _write_outputs(summary, per_video, args.out_dir, tag=args.tag)
     agg = summary["aggregate"]
     print(json.dumps({
         "json": str(json_path), "csv": str(csv_path), "per_video_csv": str(per_path),

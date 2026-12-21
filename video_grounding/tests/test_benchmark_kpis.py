@@ -271,9 +271,84 @@ def test_missing_runtime_and_zero_counters(tmp_path):
     assert complete["oom_downgrades"] == 0
 
 
+def test_prediction_cache_inputs_and_force(tmp_path, monkeypatch):
+    video, config, engine = [tmp_path / name for name in ("video", "config", "engine")]
+    for path in (video, config, engine):
+        path.write_bytes(b"first")
+    unit = {"unit_id": "clip", "video_path": video, "duration_seconds": 10,
+            "prompts": [{"query_id": "q", "text": "wave"}], "gt_events": []}
+    monkeypatch.setattr(bk, "load_units", lambda *a, **kw: [unit])
+    calls = []
+
+    def scan(cmd, **kwargs):
+        calls.append(cmd)
+        dest = Path(cmd[cmd.index("--out") + 1])
+        (dest / "events.json").write_text('{"events":[]}')
+        return bk.subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(bk.subprocess, "run", scan)
+    args = {
+        "model": "videojev", "dataset": "demo", "prompt_mode": "raw", "algorithm_mode": "improved",
+        "predictions_root": tmp_path, "engine_bin": str(engine), "engine_config": config,
+    }
+    bk.evaluate(**args, run=True)
+    bk.evaluate(**args, run=True)
+    assert len(calls) == 1
+    for path in (video, config, engine):
+        path.write_bytes(b"other")
+        with pytest.raises(RuntimeError, match="changed prediction inputs"):
+            bk.evaluate(**args, run=True)
+        path.write_bytes(b"first")
+    unit["prompts"][0]["text"] = "jump"
+    with monkeypatch.context() as patch:
+        def unexpected_digest(path):
+            pytest.fail(f"hashed {path} despite a changed prompt")
+
+        patch.setattr(bk, "_file_digest", unexpected_digest)
+        for run in (False, True):
+            with pytest.raises(RuntimeError, match="changed"):
+                bk.evaluate(**args, run=run)
+    assert len(calls) == 1
+    bk.evaluate(**args, run=True, force=True)
+    assert len(calls) == 2
+    bk.evaluate(**args)
+
+    dest = tmp_path / "videojev/demo/raw/improved/clip"
+    (dest / "events.json").write_text('{"events":[], "scan_complete":false}')
+    with pytest.raises(RuntimeError, match="changed"):
+        bk.evaluate(**args, run=True)
+    (dest / "prediction_inputs.json").write_text("broken")
+    with pytest.raises(RuntimeError, match="invalid prediction provenance"):
+        bk.evaluate(**args)
+
+
 def test_partial_stage_times_are_not_a_total(tmp_path):
     (tmp_path / "manifest.json").write_text('{"timings":{"scan_s":2}}')
     assert bk._runtime_from_dirs(tmp_path, {})["total_processing_seconds"] is None
+
+
+def test_gemini_model_change_invalidates_cache(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"fixture")
+    settings = SimpleNamespace(gemini_model="one")
+    # Use synthetic settings for every supported request parameter.
+    class FixtureSettings:
+        def __getattr__(self, name):
+            return getattr(settings, name, 1)
+
+    monkeypatch.setitem(sys.modules, "app.config", SimpleNamespace(get_settings=FixtureSettings))
+    unit = {"unit_id": "clip", "video_path": video, "duration_seconds": 10,
+            "prompts": [{"query_id": "q", "text": "wave"}], "gt_events": []}
+    monkeypatch.setattr(bk, "load_units", lambda *a, **kw: [unit])
+    monkeypatch.setattr(bk, "_run_gemini", lambda _, dest, prompts: (dest / "events.json").write_text('{"events":[]}'))
+    args = {"model": "gemini", "dataset": "demo", "prompt_mode": "raw", "algorithm_mode": "improved",
+            "predictions_root": tmp_path, "run": True}
+    bk.evaluate(**args)
+    settings.gemini_model = "two"
+    with pytest.raises(RuntimeError, match="changed prediction inputs"):
+        bk.evaluate(**args)
 
 
 def test_legacy_single_prompt_without_ids():
@@ -300,6 +375,48 @@ def test_partial_exposure(missing):
         assert runtime["speed_ratio"] is None and runtime["real_time_factor"] is None
     else:
         assert runtime["speed_ratio"] == 5
+
+
+def test_cache_hit_is_read_only_and_legacy_prompt_metadata(tmp_path, monkeypatch):
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"fixture")
+    unit = {"unit_id": "clip", "video_path": video, "duration_seconds": 10,
+            "prompts": [{"query_id": "1", "text": "wave"}], "gt_events": []}
+    monkeypatch.setattr(bk, "load_units", lambda *a, **kw: [unit])
+    args = {"model": "videojev", "dataset": "demo", "prompt_mode": "raw", "algorithm_mode": "improved",
+            "predictions_root": tmp_path, "engine_config": video, "engine_bin": str(video)}
+    dest = tmp_path / "videojev/demo/raw/improved/clip"
+    dest.mkdir(parents=True)
+    events = dest / "events.json"
+    events.write_text('{"events":[]}')
+    (dest / "prompts.json").write_text('[{"query_id":1,"text":"wave","label":"legacy"}]')
+    with pytest.warns(UserWarning, match="legacy predictions"):
+        bk.evaluate(**args)
+    inputs = bk._prediction_inputs(unit, unit["prompts"], "videojev", "improved", video, str(video))
+    (dest / "prediction_inputs.json").write_text(json.dumps({"inputs": inputs, "events": bk._file_digest(events)}))
+    monkeypatch.setattr(Path, "write_text", lambda *a, **kw: pytest.fail("cache hit wrote files"))
+    bk.evaluate(**args, run=True)
+
+
+def test_interrupted_scan_does_not_authorize_partial_events(tmp_path, monkeypatch):
+    video = tmp_path / "input"
+    video.write_bytes(b"fixture")
+    unit = {"unit_id": "clip", "video_path": video, "duration_seconds": 10,
+            "prompts": [{"query_id": "1", "text": "wave"}], "gt_events": []}
+    monkeypatch.setattr(bk, "load_units", lambda *a, **kw: [unit])
+
+    def interrupt(_, dest, **kwargs):
+        (dest / "events.json").write_text('{"events":[]}')
+        raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(bk, "_run_videojev", interrupt)
+    args = {"model": "videojev", "dataset": "demo", "prompt_mode": "raw", "algorithm_mode": "improved",
+            "predictions_root": tmp_path, "engine_config": video, "engine_bin": str(video)}
+    with pytest.raises(RuntimeError, match="interrupted"):
+        bk.evaluate(**args, run=True)
+    for run in (False, True):
+        with pytest.raises(RuntimeError, match="changed"):
+            bk.evaluate(**args, run=run)
 
 
 @pytest.mark.parametrize(("end", "hits03", "hits05"), [(2.999, 0, 0), (3, 1, 0), (4.999, 1, 0), (5, 1, 1)])
@@ -367,6 +484,34 @@ def test_zero_processing_and_mixed_gpu_telemetry():
     assert totals["oom_downgrades"] is None and totals["peak_vram_mb"] == 1500
 
 
+@pytest.mark.parametrize("payload", [{}, {"events": [], "scan_complete": False}, {"events": [None]}])
+def test_invalid_output_and_overlapping_scans(tmp_path, monkeypatch, payload):
+    video = tmp_path / "video"
+    video.write_bytes(b"fixture")
+    unit = {"unit_id": "clip", "video_path": video, "duration_seconds": 10,
+            "prompts": [{"query_id": "q", "text": "wave"}], "gt_events": []}
+    monkeypatch.setattr(bk, "load_units", lambda *a, **kw: [unit])
+    args = {"model": "videojev", "dataset": "demo", "prompt_mode": "raw", "algorithm_mode": "improved",
+            "predictions_root": tmp_path, "engine_config": video, "engine_bin": str(video)}
+    calls = []
+
+    def scan(_, dest, **kwargs):
+        calls.append(dest)
+        if len(calls) == 1:
+            with pytest.raises(bk.CacheBusyError, match="cache busy"):
+                bk.evaluate(**args, run=True, force=True)
+        (dest / "events.json").write_text(json.dumps(payload))
+
+    monkeypatch.setattr(bk, "_run_videojev", scan)
+    with pytest.raises(RuntimeError, match="scan_incomplete|invalid prediction|unreadable"):
+        bk.evaluate(**args, run=True)
+    assert len(calls) == 1
+    assert "events" not in json.loads((calls[0] / "prediction_inputs.json").read_text())
+    payload.update(events=[], scan_complete=True)
+    bk.evaluate(**args, run=True, force=True)
+    assert len(calls) == 2
+
+
 def test_gemini_gpu_placeholders_are_inapplicable(tmp_path):
     (tmp_path / "manifest.json").write_text('{"backend":"gemini","timings":{"total_s":2,"model_load_s":0}}')
     (tmp_path / "metrics.json").write_text('{"oom_downgrades":0,"failed_attempts":0,"permanent_failed":0}')
@@ -374,6 +519,90 @@ def test_gemini_gpu_placeholders_are_inapplicable(tmp_path):
     assert runtime["total_processing_seconds"] == 2
     for field in ("cold_load_seconds", "oom_downgrades", "failed_window_attempts", "permanent_failed_windows"):
         assert runtime[field] is None
+
+
+def test_missing_managed_result_does_not_use_stale_archive(tmp_path):
+    (tmp_path / "run").mkdir()
+    (tmp_path / "run/events.json").write_text('{"events":[]}')
+    assert bk._find_prediction_dir(tmp_path, "clip") == tmp_path / "run"
+    (tmp_path / "prediction_inputs.json").write_text("{}")
+    assert bk._find_prediction_dir(tmp_path, "clip") is None
+
+
+def test_mutated_video_during_inference_cannot_be_cached(tmp_path, monkeypatch):
+    video = tmp_path / "video"
+    video.write_bytes(b"before")
+    unit = {"unit_id": "clip", "video_path": video, "duration_seconds": 10,
+            "prompts": [{"query_id": "q", "text": "wave"}], "gt_events": []}
+    monkeypatch.setattr(bk, "load_units", lambda *a, **kw: [unit])
+
+    def scan(_, dest, **kwargs):
+        video.write_bytes(b"after")
+        (dest / "events.json").write_text('{"events":[]}')
+
+    monkeypatch.setattr(bk, "_run_videojev", scan)
+    with pytest.raises(RuntimeError, match="changed during inference"):
+        bk.evaluate(model="videojev", dataset="demo", prompt_mode="raw", algorithm_mode="improved",
+                    predictions_root=tmp_path, engine_config=video, engine_bin=str(video), run=True)
+
+
+def test_force_interrupted_before_scan_never_resumes_old_job(tmp_path, monkeypatch):
+    video = tmp_path / "input"
+    video.write_bytes(b"new")
+    unit = {"unit_id": "clip", "video_path": video, "duration_seconds": 2,
+            "prompts": [{"query_id": "q", "text": "wave"}], "gt_events": []}
+    monkeypatch.setattr(bk, "load_units", lambda *a, **kw: [unit])
+    args = {"model": "videojev", "dataset": "demo", "prompt_mode": "raw", "algorithm_mode": "improved",
+            "predictions_root": tmp_path, "engine_config": video, "engine_bin": str(video), "run": True}
+    dest = tmp_path / "videojev/demo/raw/improved/clip"
+    dest.mkdir(parents=True)
+    (dest / "job.sqlite").write_bytes(b"unrelated old checkpoint")
+
+    def interrupt(*args):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(bk, "_write_unit_context", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            bk.evaluate(**args, force=True)
+
+    commands = []
+
+    def scan(cmd, **kwargs):
+        commands.append(cmd[1])
+        (dest / "events.json").write_text('{"events":[]}')
+        return bk.subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(bk.subprocess, "run", scan)
+    bk.evaluate(**args)
+    assert commands == ["scan"]
+
+
+def test_busy_unit_cannot_produce_partial_summary(tmp_path, monkeypatch):
+    units = [{"unit_id": name, "video_path": tmp_path / name, "duration_seconds": 2,
+              "prompts": [{"query_id": "q", "text": "wave"}], "gt_events": []}
+             for name in ("busy", "available")]
+    monkeypatch.setattr(bk, "load_units", lambda *a, **kw: units)
+    root = tmp_path / "videojev/demo/raw/improved"
+    for unit in units:
+        dest = root / unit["unit_id"]
+        dest.mkdir(parents=True)
+        (dest / "events.json").write_text('{"events":[]}')
+    with bk._cache_lock(root / "busy"), pytest.raises(RuntimeError, match="cache busy"):
+        bk.evaluate(model="videojev", dataset="demo", prompt_mode="raw", algorithm_mode="improved",
+                    predictions_root=tmp_path)
+
+
+def test_cli_strict_output_failure_preserves_previous_report(tmp_path, monkeypatch, capsys):
+    config = {"model": "videojev", "dataset": "demo", "prompt_mode": "raw", "algorithm_mode": "improved"}
+    summary = {"config": config, "runtime": {"speed_ratio": float("inf")}}
+    monkeypatch.setattr(bk, "evaluate", lambda **kw: (summary, []))
+    saved = tmp_path / "kpi_videojev_demo_raw_improved.json"
+    saved.write_text("{}")
+    result = bk.main(["--model", "videojev", "--dataset", "demo", "--out-dir", str(tmp_path)])
+    assert result == 1
+    assert "JSON" in capsys.readouterr().err
+    assert saved.read_text() == "{}"
 
 
 def test_short_disjoint_events_and_invalid_ground_truth():
@@ -403,3 +632,36 @@ def test_extreme_duration_normalized_metrics(duration):
         assert result["review_load"] == result["temporal_miou"] == 1
         assert result["candidate_minutes_per_prompt_hour"] == 60
     json.dumps([row, agg, runtime], allow_nan=False)
+
+
+@pytest.mark.parametrize("fault", [
+    "csv", "replace", "partial", "after_rename",
+])
+def test_failed_report_preserves_complete_files(tmp_path, monkeypatch, fault):
+    cfg = {"model": "videojev", "dataset": "demo", "prompt_mode": "raw", "algorithm_mode": "improved",
+           "prompt_refinement": {"mode": "raw"}, "units": 2, "requested_units": 2}
+    summary = {"config": cfg, "generated_at": "original", "runtime": {}, "aggregate": {}}
+    paths = bk._write_outputs(summary, [{"unit": 1}, {"unit": 2}], tmp_path)
+    before = {p: p.read_bytes() for p in paths}
+    summary["generated_at"] = "new"
+    if fault == "csv":
+        def fail(*args):
+            raise OSError("injected CSV failure")
+        monkeypatch.setattr(csv.DictWriter, "writerows", fail)
+    elif fault in ("replace", "after_rename"):
+        replace = Path.replace
+
+        def fail_json(source, target):
+            if fault == "replace" and target == paths[0]:
+                raise PermissionError("injected replacement failure")
+            result = replace(source, target)
+            if fault == "after_rename" and source.name == paths[2].name:
+                raise KeyboardInterrupt
+            return result
+
+        monkeypatch.setattr(Path, "replace", fail_json)
+    else:
+        cfg["units"] = 1
+    with pytest.raises(KeyboardInterrupt if fault == "after_rename" else (OSError, ValueError)):
+        bk._write_outputs(summary, [{"unit": 3}], tmp_path)
+    assert {p: p.read_bytes() for p in tmp_path.iterdir()} == before
