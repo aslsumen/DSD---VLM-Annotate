@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, File, Request, Response, UploadFile, sta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..access import DATASET_ADMIN_ASSIGNABLE_ROLES
 from ..config import Settings
 from ..deps import (
     Principal,
@@ -169,7 +170,10 @@ def add_member(
 
     # A Dataset Administrator can add the Dataset Administrators they invite, so they
     # can share a dataset; an Administrator opens every dataset and needs no row.
-    if principal.role == UserRole.dataset_admin and user.role == UserRole.administrator:
+    if (
+        principal.role == UserRole.dataset_admin
+        and user.role not in DATASET_ADMIN_ASSIGNABLE_ROLES
+    ):
         raise ApiError(
             403,
             "FORBIDDEN",

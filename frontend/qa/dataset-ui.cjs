@@ -192,7 +192,6 @@ exports.runDatasetUi = async function runDatasetUi({
   const peer = 'ui-peer@example.test';
   const helper = 'ui-helper@example.test';
   await invite(manager, 'dataset_admin');
-  await invite(peer, 'dataset_admin');
   await invite(helper, 'annotator');
   await s.call('post', base + '/members', 201, {...admin, data: {email: manager}});
   await context(async (_, p) => {
@@ -200,13 +199,28 @@ exports.runDatasetUi = async function runDatasetUi({
     p.on('request', q => { if (q.url().endsWith('/auth/users')) listings.push(q.url()); });
     await open(s, p, fixture.hash, await login(s, manager));
     await memberRow(p, manager).waitFor();
-    await p.getByText('You can add Annotators and Dataset Administrators, and remove Annotators.', {exact: false}).waitFor();
+    await p.getByText('Only an Administrator can remove a Dataset Administrator from this dataset.', {exact: false}).waitFor();
     await field(p).fill('ui-global-admin@example.test');
     await addButton(p).click();
     await p.getByRole('alert').getByText('Dataset Administrators cannot add Administrators', {exact: false}).waitFor();
+    await p.getByRole('button', {name: 'Invite new user'}).click();
+    await dialog(p).locator('#invite-email').fill(peer);
+    await dialog(p).getByRole('radio', {name: 'Dataset Administrator', exact: true}).click();
+    await dialog(p).getByRole('button', {name: 'Create invitation'}).click();
+    const link = (await dialog(p).locator('.copy-box__text').innerText()).trim();
+    await dialog(p).getByRole('button', {name: 'Done'}).click();
+
+    // Accepting the global role and receiving access to this dataset are separate steps.
+    const accepted = await s.json('post', '/auth/accept-invitation', 201, {
+      data: {token: link.split('/').pop(), full_name: 'QA Peer', password},
+    });
+    assert.equal(accepted.user.role, 'dataset_admin');
+    const peerAuth = {headers: auth(accepted.access_token)};
+    await s.call('get', base, 404, peerAuth);
     await field(p).fill(peer);
     await addButton(p).click();
     await memberRow(p, peer).waitFor();
+    await s.call('get', base, 200, peerAuth);
     await field(p).fill(helper);
     await field(p).press('Enter');
     await memberRow(p, helper).waitFor();

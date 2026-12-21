@@ -55,15 +55,16 @@ who must annotate a dataset they do not manage uses a separate account with the 
 | Role | Goal | MVP |
 |---|---|---|
 | Administrator | Manage users, roles and all datasets | Yes |
-| Dataset Administrator | Manage only datasets they uploaded or were assigned; assign annotators to them | Should (after the MVP works) |
+| Dataset Administrator | Manage datasets they created or were assigned and share them with Annotators and Dataset Administrators | Should (after the MVP works) |
 | Annotator | Review candidates and validate annotations in assigned datasets | Yes |
 
 | Functionality | Administrator | Dataset Administrator | Annotator |
 |---|---|---|---|
-| Invite users / manage accounts and roles | Yes | **Yes — within their own datasets (CE-2)** | No |
+| Invite users (CE-2) | Any role | Annotators and Dataset Administrators | No |
+| Manage existing accounts and roles | Yes | No | No |
 | See the list of annotators | Yes | Yes | No |
-| Assign datasets to users (incl. Dataset Admins) | Yes | No | No |
-| Assign annotators to datasets | Yes | Yes (only datasets they can access) | No |
+| Assign datasets to users | Any dataset, any role | Yes, to Annotators and Dataset Administrators on datasets they can access | No |
+| Remove dataset members | Any member | Annotators only on datasets they can access | No |
 | Create and manage datasets | Yes | Yes (own scope) | No |
 | Upload videos | Yes | Yes (own scope) | No |
 | Define prompts / initiate VLM processing | Yes | Yes (own scope) | No |

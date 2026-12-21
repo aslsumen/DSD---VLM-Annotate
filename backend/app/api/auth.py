@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Header, Request, Response, status
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from ..access import DATASET_ADMIN_ASSIGNABLE_ROLES
 from ..config import Settings
 from ..deps import (
     MEDIA_COOKIE,
@@ -388,7 +389,10 @@ def create_invitation(
     """Dataset Administrators may invite Annotators and Dataset Administrators (USR-4,
     CE-2); only Administrators may invite another Administrator."""
     settings = request.app.state.settings
-    if principal.role == UserRole.dataset_admin and payload.role == UserRole.administrator:
+    if (
+        principal.role == UserRole.dataset_admin
+        and payload.role not in DATASET_ADMIN_ASSIGNABLE_ROLES
+    ):
         raise ApiError(
             403,
             "FORBIDDEN",
