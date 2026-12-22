@@ -284,6 +284,14 @@ database that predates it remains an explicit `alembic upgrade head`.
 - `user_sessions.last_activity_at`: backfilled from `last_seen_at`; authenticated requests update it on a throttled interval. A session idle beyond `VLM_SESSION_INACTIVITY_TIMEOUT_SECONDS` (default 7200) is revoked on the next request with 401 `SESSION_INACTIVITY_EXPIRED`.
 - Search `reviewed_total` and candidate `review_state`/filters are caller-scoped. Exports consolidate the latest annotation per candidate by `reviewed_at` and include `annotation_count` with no reviewer PII.
 
+## 2026-12-22 update — IDs are never reused
+
+- Every table declares `sqlite_autoincrement`, so SQLite never hands a deleted row's ID to a new row (PostgreSQL
+  sequences never do). Migration `b7f3e1a9c5d2_sqlite_never_reuse_ids` (after `a3d5c7e9b1f2`) rebuilds existing
+  SQLite tables from their stored definitions in one transaction, keeping rows, indexes and constraints, and reserves
+  job, video and candidate IDs still named by `pending_deletions`. It requires SQLite foreign keys off (Alembic's
+  default); its downgrade keeps AUTOINCREMENT.
+
 ## 2026-12-18 Phase 4 update — staged progress, batch timing and export formats
 
 - Migration `a3d5c7e9b1f2_job_stages` adds nullable `processing_jobs.stages_json`; it is chained after

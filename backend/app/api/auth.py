@@ -11,6 +11,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from ..config import Settings
+from ..db import reserve_sqlite_writer
 from ..deps import (
     MEDIA_COOKIE,
     Principal,
@@ -34,6 +35,7 @@ from ..schemas import (
     PasswordResetLinkOut,
     PasswordResetRequest,
     UserOut,
+    UserUpdate,
 )
 from ..security import (
     DUMMY_PASSWORD_HASH,
@@ -107,6 +109,12 @@ def create_user(
     session.add(user)
     session.flush()
     return user
+
+
+def _lock_account(session: Session, user_id: int) -> User | None:
+    """Read current account state after waiting for any concurrent account change."""
+    reserve_sqlite_writer(session)
+    return session.get(User, user_id, populate_existing=True, with_for_update=True)
 
 
 def _issue_session(session: Session, user: User, hours: int) -> tuple[str, datetime]:
@@ -198,7 +206,15 @@ def login(
             "too many failed sign-in attempts; try again later",
         )
 
-    if not verify_password(payload.password, user.password_hash):
+    # Keep the expensive password check outside the SQLite write lock.
+    checked_hash = user.password_hash
+    valid = verify_password(payload.password, checked_hash)
+    user = _lock_account(session, user.id)
+    if user is None or user.password_hash != checked_hash:
+        raise ApiError(401, "INVALID_CREDENTIALS", "invalid email or password")
+    if user.locked_until is not None and user.locked_until > utcnow():
+        raise ApiError(429, "ACCOUNT_LOCKED", "too many failed sign-in attempts; try again later")
+    if not valid:
         user.failed_login_count += 1
         if user.failed_login_count >= settings.auth_max_failed_logins:
             user.locked_until = now + timedelta(minutes=settings.auth_lockout_minutes)
@@ -211,7 +227,6 @@ def login(
 
     user.failed_login_count = 0
     user.locked_until = None
-    session.commit()
     token, expires_at = _issue_session(session, user, settings.auth_session_hours)
     session.refresh(user)
     return _login_response(user, token, expires_at)
@@ -250,7 +265,7 @@ def refresh_session(
     settings = request.app.state.settings
     ensure_session_not_inactive(session, record, settings, now=now)
 
-    user = session.get(User, record.user_id, with_for_update=True)
+    user = _lock_account(session, record.user_id)
     if user is None or not user.is_active:
         raise ApiError(401, "INVALID_SESSION", "the session token is invalid or revoked")
 
@@ -419,10 +434,96 @@ def create_invitation(
 
 @router.get("/users", response_model=list[UserOut])
 def list_users(
-    principal: Principal = Depends(require_roles(UserRole.administrator)),
+    principal: Principal = Depends(
+        require_roles(UserRole.administrator, UserRole.dataset_admin)
+    ),
     session: Session = Depends(get_db),
 ) -> list[User]:
-    return list(session.scalars(select(User).order_by(User.id)))
+    """Administrators see every account. Dataset Administrators see the accounts of
+    their level and below (Dataset Administrators and Annotators), read-only: only
+    Administrators change or deactivate accounts. Annotators are refused (403)."""
+    stmt = select(User).order_by(User.id)
+    if principal.role == UserRole.dataset_admin:
+        stmt = stmt.where(User.role.in_((UserRole.dataset_admin, UserRole.annotator)))
+    return list(session.scalars(stmt))
+
+
+@router.patch("/users/{user_id}", response_model=UserOut)
+def update_user(
+    user_id: int,
+    payload: UserUpdate,
+    principal: Principal = Depends(require_roles(UserRole.administrator)),
+    session: Session = Depends(get_db),
+) -> User:
+    """Change an account's global role or deactivate/reactivate it (USR-7, Administrators only).
+
+    The role is read from the user row on every request, so a change applies to
+    the person's next request. Deactivation revokes every open session and reset
+    link at once; ``login`` then answers ``403 ACCOUNT_DISABLED``. Dataset
+    memberships and review decisions are kept, so a reactivated account finds its
+    datasets again.
+    """
+    # All account changes lock active administrators in the same order before
+    # counting them. SQLite serializes writers instead of taking row locks.
+    reserve_sqlite_writer(session)
+    active_admins = set(session.scalars(
+        select(User.id)
+        .where(User.role == UserRole.administrator, User.is_active.is_(True))
+        .order_by(User.id)
+        .with_for_update()
+    ))
+    if principal.user is not None and principal.user.id not in active_admins:
+        raise ApiError(403, "FORBIDDEN", "only active administrators can manage accounts")
+    user = _lock_account(session, user_id)
+    if user is None:
+        raise ApiError(404, "USER_NOT_FOUND", "the user does not exist")
+    if principal.user is not None and principal.user.id == user.id:
+        # An administrator who demotes or deactivates themselves could leave nobody
+        # able to manage accounts; another administrator has to do it.
+        raise ApiError(
+            409, "CANNOT_CHANGE_OWN_ACCOUNT", "you cannot change your own role or deactivate yourself"
+        )
+
+    role = payload.role if payload.role is not None else user.role
+    is_active = payload.is_active if payload.is_active is not None else user.is_active
+    if (
+        user.role == UserRole.administrator
+        and user.is_active
+        and (role != UserRole.administrator or not is_active)
+        and not active_admins.difference({user.id})
+    ):
+        raise ApiError(
+            409, "LAST_ADMINISTRATOR", "at least one active administrator must remain"
+        )
+
+    now = utcnow()
+    if user.is_active and not is_active:
+        session.execute(
+            update(UserSession)
+            .where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None))
+            .values(revoked_at=now)
+        )
+        session.execute(
+            update(PasswordResetToken)
+            .where(PasswordResetToken.user_id == user.id, PasswordResetToken.used_at.is_(None))
+            .values(used_at=now)
+        )
+    if not user.is_active and is_active:
+        # A fresh start: earlier failed attempts do not lock the reactivated account.
+        user.failed_login_count = 0
+        user.locked_until = None
+    user.role = role
+    user.is_active = is_active
+    session.commit()
+    session.refresh(user)
+    logger.info(
+        "user %s updated by %s: role=%s active=%s",
+        user.id,
+        principal.user.id if principal.user is not None else "api-token",
+        user.role.value,
+        user.is_active,
+    )
+    return user
 
 
 PASSWORD_RESET_TOKEN_LIFETIME = timedelta(minutes=30)
@@ -433,6 +534,9 @@ def _mint_password_reset_link(
     session: Session, request: Request, user: User
 ) -> PasswordResetLinkOut:
     """Create a fresh single-use reset token and invalidate older open links."""
+    user = _lock_account(session, user.id)
+    if user is None:
+        raise ApiError(404, "USER_NOT_FOUND", "the user does not exist")
     if not user.is_active:
         raise ApiError(409, "ACCOUNT_DISABLED", "this account is disabled")
     settings = request.app.state.settings
@@ -530,6 +634,8 @@ def request_password_reset(
         )
     email = normalise_email(payload.email)
     user = session.scalar(select(User).where(User.email == email))
+    if user is not None:
+        user = _lock_account(session, user.id)
     if user is not None and user.is_active:
         token = secrets.token_urlsafe(32)
         session.add(

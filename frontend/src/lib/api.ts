@@ -8,6 +8,7 @@
 import type {
   AdminBenchmarks,
   Dataset,
+  DatasetStats,
   Search,
   SearchDetail,
   SearchInput,
@@ -357,9 +358,17 @@ export const api = {
 
   listDatasets: (signal?: AbortSignal) => request<Dataset[]>("/datasets", { signal }),
 
+  datasetStats: (signal: AbortSignal) => request<DatasetStats[]>("/datasets/stats", { signal }),
+
   getDataset: (id: number, signal?: AbortSignal) => request<Dataset>(`/datasets/${id}`, { signal }),
 
   createDataset: (name: string) => request<Dataset>("/datasets", { method: "POST", body: { name } }),
+
+  /** Deletes the dataset with its videos, searches, candidates, review decisions and exports. */
+  deleteDataset: (id: number, etag: string, videos: number, searches: number): Promise<void> =>
+    request<void>(`/datasets/${id}?expected_videos=${videos}&expected_searches=${searches}`, {
+      method: "DELETE", headers: { "If-Match": etag },
+    }),
 
   async listSearches(datasetId: number, signal?: AbortSignal): Promise<Search[]> {
     const searches: Search[] = [];
@@ -382,7 +391,8 @@ export const api = {
       method: "POST", body: input, headers: { "Idempotency-Key": key },
     }),
 
-  changeSearch: (datasetId: number, id: number, operation: "cancel" | "retry") =>
+  /** `extend` runs the search on the dataset's videos it has not covered yet (DS-7). */
+  changeSearch: (datasetId: number, id: number, operation: "cancel" | "retry" | "extend") =>
     request<SearchDetail>(`/datasets/${datasetId}/searches/${id}/${operation}`, { method: "POST" }),
 
   /**
@@ -545,6 +555,10 @@ export const api = {
   },
 
   listUsers: (signal?: AbortSignal): Promise<User[]> => request<User[]>("/auth/users", { signal }),
+
+  /** Administrator only (USR-7): change an account's global role or (de)activate it. */
+  updateUser: (userId: number, changes: { role?: UserRole; is_active?: boolean }): Promise<User> =>
+    request<User>(`/auth/users/${userId}`, { method: "PATCH", body: changes }),
 
   /** Admin-only verified benchmarks + plug-and-play adapter evaluation contract. */
   getAdminBenchmarks: (signal?: AbortSignal): Promise<AdminBenchmarks> =>

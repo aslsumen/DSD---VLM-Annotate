@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, File, Request, Response, UploadFile, status
-from sqlalchemy import select
+import logging
+
+from fastapi import APIRouter, Depends, File, Header, Query, Request, Response, UploadFile, status
+from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
+from ..access import lock_dataset
 from ..config import Settings
 from ..deps import (
     Principal,
@@ -17,18 +20,38 @@ from ..deps import (
     storage_dep,
 )
 from ..errors import ApiError
-from ..models import Dataset, DatasetMembership, User, UserRole, Video
+from ..models import (
+    Annotation,
+    Candidate,
+    Dataset,
+    DatasetExport,
+    DatasetMembership,
+    ExportStatus,
+    JobStatus,
+    ProcessingJob,
+    Search,
+    SearchStatus,
+    User,
+    UserRole,
+    Video,
+)
 from ..schemas import (
     DatasetCreate,
     DatasetMemberAdd,
     DatasetMemberOut,
     DatasetOut,
+    DatasetStats,
     VideoOut,
 )
 from ..services.media import MediaProbe
+from ..services.pipeline import engine_job_key, feature_cache_key
+from ..services.review import viewer_join_condition
 from ..services.storage import LocalStorage
+from ..services.storage_gc import flush_pending_deletions, record_deletions
 from .auth import normalise_email
 from .videos import ingest_video
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/datasets", tags=["datasets"])
 
@@ -84,8 +107,15 @@ def create_dataset(
     if principal.user is not None and principal.role == UserRole.dataset_admin:
         session.add(DatasetMembership(dataset_id=dataset.id, user_id=principal.user.id))
     session.commit()
-    session.refresh(dataset)
     return dataset
+
+
+def _visible_datasets(principal: Principal) -> Select[tuple[Dataset]]:
+    stmt = select(Dataset)
+    if principal.role != UserRole.administrator:
+        user_id = principal.user.id if principal.user is not None else None
+        stmt = stmt.join(DatasetMembership).where(DatasetMembership.user_id == user_id)
+    return stmt
 
 
 @router.get("", response_model=list[DatasetOut])
@@ -93,11 +123,39 @@ def list_datasets(
     principal: Principal = Depends(get_current_principal),
     session: Session = Depends(get_db),
 ) -> list[Dataset]:
-    stmt = select(Dataset).order_by(Dataset.id.desc())
-    if principal.role != UserRole.administrator:
-        user_id = principal.user.id if principal.user is not None else None
-        stmt = stmt.join(DatasetMembership).where(DatasetMembership.user_id == user_id)
-    return list(session.scalars(stmt))
+    return list(session.scalars(_visible_datasets(principal).order_by(Dataset.id.desc())))
+
+
+@router.get("/stats", response_model=list[DatasetStats])
+def dataset_stats(
+    principal: Principal = Depends(get_current_principal),
+    session: Session = Depends(get_db),
+) -> list[DatasetStats]:
+    """Load card counts separately from names, with only the caller's own reviews."""
+    videos = (
+        select(func.count(Video.id))
+        .where(Video.dataset_id == Dataset.id)
+        .correlate(Dataset)
+        .scalar_subquery()
+    )
+    stmt = (
+        _visible_datasets(principal)
+        .add_columns(
+            videos,
+            func.count(func.distinct(Search.id)),
+            func.count(func.distinct(Candidate.id)),
+            func.count(func.distinct(Annotation.candidate_id)),
+        )
+        .outerjoin(Search, Search.dataset_id == Dataset.id)
+        .outerjoin(Candidate, Candidate.search_id == Search.id)
+        .outerjoin(Annotation, viewer_join_condition(principal))
+        .group_by(Dataset.id)
+    )
+    return [
+        DatasetStats(deletion_etag=dataset.deletion_etag, videos=count, searches=searches,
+                     total=total, reviewed=reviewed)
+        for dataset, count, searches, total, reviewed in session.execute(stmt)
+    ]
 
 
 @router.get("/{dataset_id}", response_model=DatasetOut)
@@ -109,6 +167,106 @@ def get_dataset(
     dataset = _get_dataset_or_404(session, dataset_id)
     _require_access(session, principal, dataset)
     return dataset
+
+
+@router.delete("/{dataset_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_dataset(
+    dataset_id: int,
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    expected_videos: int | None = Query(default=None, ge=0),
+    expected_searches: int | None = Query(default=None, ge=0),
+    principal: Principal = Depends(
+        require_roles(UserRole.administrator, UserRole.dataset_admin)
+    ),
+    session: Session = Depends(get_db),
+    storage: LocalStorage = Depends(storage_dep),
+) -> Response:
+    """Delete a dataset with everything derived from it.
+
+    Its videos, searches, candidates, review decisions, exports and memberships go
+    with it (database cascades), and the stored files are queued for removal in
+    the same transaction, as ``DELETE /videos/{id}`` does.  A dataset with a
+    queued or running search or export answers ``409 DATASET_BUSY``: cancel the
+    search or wait for it, then delete.  Members other than Administrators must
+    have access to the dataset; Annotators never delete one.
+    """
+    dataset = lock_dataset(session, dataset_id, deleting=True)
+    _require_access(session, principal, dataset)
+    if if_match is None:
+        raise ApiError(428, "DATASET_PRECONDITION_REQUIRED", "Send the dataset deletion_etag in If-Match.")
+    if if_match != dataset.deletion_etag:
+        raise ApiError(412, "DATASET_CHANGED", "This dataset has changed. Reopen it before deleting.")
+
+    # The browser confirms these counts. Check them under the same lock as
+    # deletion so another upload cannot land between confirmation and removal.
+    for model, expected in ((Video, expected_videos), (Search, expected_searches)):
+        if expected is not None and expected != session.scalar(
+            select(func.count(model.id)).where(model.dataset_id == dataset_id)
+        ):
+            raise ApiError(
+                412, "DATASET_CHANGED",
+                "The number of videos or searches changed. Check the updated counts and confirm again.",
+            )
+
+    video_ids = select(Video.id).where(Video.dataset_id == dataset_id)
+    busy_searches = session.scalar(
+        select(func.count()).select_from(Search).where(
+            Search.dataset_id == dataset_id,
+            Search.status.in_((SearchStatus.queued, SearchStatus.running)),
+        )
+    ) or 0
+    busy_jobs = session.scalar(
+        select(func.count()).select_from(ProcessingJob).where(
+            ProcessingJob.video_id.in_(video_ids),
+            ProcessingJob.status.in_((JobStatus.queued, JobStatus.running)),
+        )
+    ) or 0
+    busy_exports = session.scalar(
+        select(func.count()).select_from(DatasetExport).where(
+            DatasetExport.dataset_id == dataset_id,
+            DatasetExport.status.in_((ExportStatus.queued, ExportStatus.running)),
+        )
+    ) or 0
+    if busy_searches or busy_jobs or busy_exports:
+        session.rollback()
+        raise ApiError(
+            409,
+            "DATASET_BUSY",
+            "a search, video job or export is still queued or running",
+            {"searches": busy_searches, "jobs": busy_jobs, "exports": busy_exports},
+        )
+
+    # Bound ORM memory and SQL parameters even for datasets with thousands of clips.
+    # No commit between batches: a failed delete must roll back every cleanup intent.
+    def queue(statement, tree_key=None) -> None:
+        for batch in session.scalars(statement.execution_options(yield_per=500)).partitions(500):
+            keys = batch if tree_key is None else (tree_key(item) for item in batch)
+            record_deletions(session, keys=keys, reason="dataset", is_tree=tree_key is not None)
+            session.flush()
+
+    queue(select(Video.storage_key).where(Video.dataset_id == dataset_id))
+    queue(select(Candidate.clip_storage_key).where(
+        Candidate.video_id.in_(video_ids), Candidate.clip_storage_key.is_not(None)
+    ))
+    queue(select(DatasetExport.storage_key).where(
+        DatasetExport.dataset_id == dataset_id, DatasetExport.storage_key.is_not(None)
+    ))
+    queue(select(ProcessingJob.id).where(ProcessingJob.video_id.in_(video_ids)), engine_job_key)
+    queue(video_ids, feature_cache_key)
+
+    # Export jobs also cascade through processing_jobs.export_id.
+    session.delete(dataset)
+    session.commit()
+    logger.info("dataset %s deleted by %s", dataset_id,
+                principal.user.id if principal.user is not None else "api-token")
+    # The worker drains the durable queue. Never report a committed delete as failed
+    # because the optional first sweep could not finish.
+    try:
+        flush_pending_deletions(session, storage, limit=32)
+    except Exception:
+        session.rollback()
+        logger.warning("dataset %s cleanup deferred to the worker", dataset_id, exc_info=True)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/{dataset_id}/members", response_model=list[DatasetMemberOut])
@@ -154,14 +312,19 @@ def add_member(
     ),
     session: Session = Depends(get_db),
 ) -> DatasetMemberOut:
-    dataset = _get_dataset_or_404(session, dataset_id)
+    dataset = lock_dataset(session, dataset_id)
     _require_access(session, principal, dataset)
 
     user: User | None = None
     if payload.user_id is not None:
-        user = session.get(User, payload.user_id)
+        user = session.get(User, payload.user_id, with_for_update=True, populate_existing=True)
     elif payload.email:
-        user = session.scalar(select(User).where(User.email == normalise_email(payload.email)))
+        user = session.scalar(
+            select(User)
+            .where(User.email == normalise_email(payload.email))
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
     else:
         raise ApiError(422, "MEMBER_TARGET_REQUIRED", "provide user_id or email")
     if user is None:
@@ -173,13 +336,14 @@ def add_member(
             "FORBIDDEN",
             "dataset administrators can only add annotators",
         )
+    if not user.is_active:
+        raise ApiError(409, "ACCOUNT_DISABLED", "reactivate this account before adding it")
     if _is_member(session, dataset.id, user.id):
         raise ApiError(409, "MEMBER_EXISTS", "the user is already a member of this dataset")
 
     membership = DatasetMembership(dataset_id=dataset.id, user_id=user.id)
     session.add(membership)
     session.commit()
-    session.refresh(membership)
     return DatasetMemberOut(
         user_id=user.id,
         email=user.email,
@@ -202,7 +366,7 @@ def remove_member(
     session: Session = Depends(get_db),
 ) -> Response:
     """Revoke a membership. The user's annotations are kept for the audit trail."""
-    dataset = _get_dataset_or_404(session, dataset_id)
+    dataset = lock_dataset(session, dataset_id)
     _require_access(session, principal, dataset)
 
     membership = session.scalar(
@@ -254,6 +418,7 @@ async def upload_dataset_video(
         subdir=f"videos/dataset-{dataset.id}",
         project_id=None,
         dataset_id=dataset.id,
+        dataset_etag=dataset.deletion_etag,
         session=session,
         storage=storage,
         probe=probe,

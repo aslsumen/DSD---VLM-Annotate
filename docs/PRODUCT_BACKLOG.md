@@ -33,7 +33,7 @@
 | PB-A05 | M | Final Report ≤20 pages + final installation package by Jan 17 | **NOT STARTED** | All owners; `docs/FINAL_REPORT.md` to create; use existing evidence/limitations |
 | PB-A06 | M | Confirm capacity, names, supervisor access, official guidelines | **OPEN / PENDING TEAM CONFIRMATION** | Product Owner/Scrum Master |
 | PB-A07 | S | Email transport for invitations/password reset (replace manual out-of-band links) | **DEFERRED** | Future work; self-service reset request returns 501 by default until then |
-| PB-A08 | S | Existing-user deactivation/reactivation and role changes (`USR-7`) | **DEFERRED** | Future work; no endpoint/UI; roles selected at invitation only |
+| PB-A08 | S | Existing-user deactivation/reactivation and role changes (`USR-7`) | **DONE (2026-12-21)** | `PATCH /auth/users/{id}` + Users page; `test_user_management.py`, `users.test.ts`, browser QA `--dataset-ui` |
 | PB-A09 | S | Shared/distributed rate limiting and production deployment (TLS, managed infra) | **DEFERRED** | Local MVP uses per-process limiter and local SQLite; NFR-8 production review open |
 | PB-A10 | M | Decide baseline vs improved default with evidence; decide 53-video/20–30-min rerun window | **OPEN — Jan 8 Gordan check-in** | ML lead + Gordan; keep 2026-12-04 historical label until a real rerun occurs |
 | PB-A11 | S | Product-footage validation, physical mobile/multi-browser certification, ≥20-video UI scale | **DEFERRED / PARTIAL** | Evidence boundaries in `ACCEPTANCE_TEST_REPORT_2026-12.md` |

@@ -74,6 +74,7 @@ describe("memberErrorMessage", () => {
   });
 
   it("covers duplicates, invalid addresses and role limits", () => {
+    expect(message("ACCOUNT_DISABLED")).toContain("An Administrator must reactivate the account");
     expect(message("MEMBER_EXISTS")).toBe("x@example.test is already a member of this dataset.");
     expect(message("INVALID_EMAIL")).toBe("Enter a valid email address.");
     expect(message("VALIDATION_ERROR")).toBe("Enter a valid email address.");

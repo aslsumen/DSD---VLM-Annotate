@@ -43,7 +43,16 @@ export interface Project {
   updated_at: string;
 }
 
+export interface DatasetStats {
+  deletion_etag: string;
+  videos: number;
+  searches: number;
+  total: number;
+  reviewed: number;
+}
+
 export interface Dataset {
+  deletion_etag: string;
   id: number;
   name: string;
   description: string;
@@ -97,6 +106,8 @@ export interface SearchDetail extends Search {
     status: "queued" | "running" | "done" | "failed";
     error_message: string | null;
   }[];
+  /** Ready videos of the dataset this search has not run on yet (DS-7). */
+  new_videos?: number;
 }
 
 export interface SearchInput {
@@ -396,19 +407,19 @@ export interface AdminBenchmarks {
     video_seconds: number;
     prompt: string;
     gt_interval_s: [number, number];
-    final_status: string;
-    queue_wait_s: number;
-    job_elapsed_s: number;
+    final_status: string | null;
+    queue_wait_s: number | null;
+    job_elapsed_s: number | null;
     stages: Record<string, { seconds: number | null; processed: number | null; total: number | null }>;
     engine: {
-      window_counts?: Record<string, number>;
-      inference_ms_total?: number;
-      peak_vram_mb?: number;
-      oom_downgrades?: number;
-      failed_attempts?: number;
-      permanent_failed_windows?: number;
+      window_counts?: Record<string, number> | null;
+      inference_ms_total?: number | null;
+      peak_vram_mb?: number | null;
+      oom_downgrades?: number | null;
+      failed_attempts?: number | null;
+      permanent_failed_windows?: number | null;
     };
-    candidates?: Record<string, number | null>;
+    candidates?: Record<string, number | null> | null;
     cooperative_cancel_restart?: {
       search: string;
       cancel_http: number;

@@ -2,7 +2,7 @@
  * Search status (DET-3, NFR-9; Design Description v1.2, 4.4 and 5.3):
  * queued → running → done, or failed / partial, with one row per video job.
  */
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 
 import { JobStages } from "../components/JobStages";
 import { ErrorNotice, Frame, Loading, Notice, PageHeader, ProgressBar, SearchChip } from "../components/ui";
@@ -12,7 +12,10 @@ import { useApiData, useStatusPolling } from "../lib/hooks";
 import { adapterDisplayName } from "../lib/mockLabel";
 import { loadSearch } from "../lib/operations";
 import { stageHeadline } from "../lib/stages";
-import { countReview, hiddenCandidates, candidateCount, isActive, partialLoadMessage, retryActionLabel, summarizeSearch } from "../lib/search";
+import {
+  countReview, hiddenCandidates, candidateCount, extendActionLabel, isActive, newVideosMessage, partialLoadMessage,
+  retryActionLabel, summarizeSearch,
+} from "../lib/search";
 import { useSession } from "../lib/session";
 import type { Job } from "../types";
 
@@ -26,9 +29,22 @@ const JOB_LABEL: Record<Job["status"], string> = {
 
 export function SearchPage({ datasetId, searchId }: { datasetId: number; searchId: number }) {
   const session = useSession();
-  const data = useApiData((signal) => loadSearch(datasetId, searchId, signal), [datasetId, searchId]);
+  // Each load is numbered when it starts, so an action can wait for data read after it.
+  const loadsStarted = useRef(0);
+  const data = useApiData(async (signal) => {
+    const generation = ++loadsStarted.current;
+    return { ...(await loadSearch(datasetId, searchId, signal)), generation };
+  }, [datasetId, searchId]);
   const [actionError, setActionError] = useState<ApiError | null>(null);
-  const [changing, setChanging] = useState<"cancel" | "retry" | null>(null);
+  const [changing, setChanging] = useState(false);
+  const [lastAction, setLastAction] = useState<"cancel" | "retry" | "extend" | null>(null);
+  // After an action, its buttons stay disabled until a load started after the response
+  // arrives (or fails): the page still shows the counts read before it, such as new videos.
+  const [awaitedLoad, setAwaitedLoad] = useState<number | null>(null);
+  const refreshPending = awaitedLoad !== null && !data.error && (data.data?.generation ?? 0) < awaitedLoad;
+  const busy = changing || refreshPending;
+  // Names the action in progress on its button until the refreshed data arrives.
+  const pendingAction = busy ? lastAction : null;
   // Which video rows show their stage list; kept by search-video id so polling does not collapse them.
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
   const toggleStages = (id: number) =>
@@ -40,16 +56,34 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
   const active = data.data ? isActive(data.data.search.status) : false;
   const reload = data.reload;
   useStatusPolling(data, active, 2500);
+  // Finished searches stop polling. Check for uploads when returning to the tab.
+  useEffect(() => {
+    if (active || busy || data.loading || !data.data) return;
+    const onVisible = () => {
+      if (document.visibilityState === "visible") reload();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
+  }, [active, busy, data.loading, data.data, reload]);
 
-  async function changeSearch(kind: "retry" | "cancel") {
-    setChanging(kind);
+  async function changeSearch(kind: "retry" | "cancel" | "extend") {
+    if (busy) return;
+    setChanging(true);
+    setLastAction(kind);
     setActionError(null);
     try {
       await api.changeSearch(datasetId, searchId, kind);
     } catch (failure) {
-      setActionError(toApiError(failure));
+      const error = toApiError(failure);
+      // Another tab or a double click already queued the new videos: the reload shows them.
+      if (!(kind === "extend" && error.code === "SEARCH_UP_TO_DATE")) setActionError(error);
     } finally {
-      setChanging(null);
+      setAwaitedLoad(loadsStarted.current + 1);
+      setChanging(false);
       reload();
     }
   }
@@ -104,6 +138,8 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
   const retryable = search.videos.some(row => row.status === "failed" &&
     (row.job_id === null || ["failed", "canceled"].includes(jobsById.get(row.job_id)?.status ?? "")));
   const retryLabel = retryActionLabel(canceled, failed);
+  const newVideos = search.new_videos ?? 0;
+  const extendable = session.canManage && newVideos > 0;
 
   const steps = [
     { label: "Queued", sub: `${search.total_videos} ${search.total_videos === 1 ? "video" : "videos"}`, state: "done" },
@@ -128,16 +164,21 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
         title={search.title || search.prompt}
         subtitle={<span className="prompt-quote">“{search.prompt}”</span>}
         actions={
-          session.canManage && (active || retryable) ? (
+          session.canManage && (active || retryable || extendable) ? (
             <div className="row">
               {active && (
-                <button className="btn btn-secondary" disabled={changing !== null} onClick={() => void changeSearch("cancel")}>
-                  {changing === "cancel" ? "Canceling…" : "Cancel search"}
+                <button className="btn btn-secondary" disabled={busy} onClick={() => void changeSearch("cancel")}>
+                  {pendingAction === "cancel" ? "Canceling…" : "Cancel search"}
                 </button>
               )}
               {retryable && (
-                <button className="btn btn-secondary" disabled={changing !== null} onClick={() => void changeSearch("retry")}>
-                  {changing === "retry" ? "Retrying…" : retryLabel}
+                <button className="btn btn-secondary" disabled={busy} onClick={() => void changeSearch("retry")}>
+                  {pendingAction === "retry" ? "Retrying…" : retryLabel}
+                </button>
+              )}
+              {extendable && (
+                <button className="btn btn-primary" disabled={busy} onClick={() => void changeSearch("extend")}>
+                  {extendActionLabel(newVideos)}
                 </button>
               )}
             </div>
@@ -159,6 +200,11 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
 
       {data.error ? <ErrorNotice error={data.error} onRetry={reload} title="Refresh failed" /> : null}
       {actionError ? <ErrorNotice error={actionError} title="The action failed" /> : null}
+      {newVideos > 0 ? (
+        <Notice tone="info" title={newVideos === 1 ? "New video in the dataset" : "New videos in the dataset"}>
+          {newVideosMessage(newVideos, session.canManage)}
+        </Notice>
+      ) : null}
 
       {(hidden > 0 || partialError) && (
         <Notice tone={partialError ? "warning" : undefined}>
@@ -178,9 +224,9 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
               Model: {summary.adapters.map(adapterDisplayName).join(", ")}
             </span>
           ) : null}
-          {status !== "running" && (search.elapsed_seconds ?? 0) > 0 ? (
+          {terminal && (search.elapsed_seconds ?? 0) > 0 ? (
             <span className="muted small tabular">
-              · {formatDuration(search.elapsed_seconds)} elapsed
+              · {formatDuration(search.elapsed_seconds)} from first start to last finish
             </span>
           ) : null}
         </div>
@@ -201,7 +247,7 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
             </div>
             <ProgressBar value={summary.progress} label="Search progress" thick />
             <div className="muted small tabular">
-              {search.done_videos} of {search.total_videos} videos processed · {formatDuration(search.elapsed_seconds ?? 0)} elapsed
+              {search.done_videos} of {search.total_videos} videos processed · {formatDuration(search.elapsed_seconds ?? 0)} since the first job started (including idle time)
             </div>
             <p className="muted small">
               You can leave this page. Processing continues in the background.
@@ -236,7 +282,10 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
           </>
         ) : null}
         {finished && search.total_videos === 0 && (
-          <Notice title="No videos were queued">This search found no ready videos at launch. Check the dataset and start a new search.</Notice>
+          <Notice title="No videos were queued">
+            This search found no ready videos at launch.{" "}
+            {newVideos > 0 ? "The dataset has ready videos now: run the search on them." : "Upload videos to the dataset, then run the search on them."}
+          </Notice>
         )}
         {finished && search.total_videos > 0 && counts.all === 0 ? (
           <>

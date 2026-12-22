@@ -10,6 +10,8 @@ import {
   partialLoadMessage,
   canReview,
   retryActionLabel,
+  extendActionLabel,
+  newVideosMessage,
   historySearchStatus,
 } from "./search";
 
@@ -196,6 +198,19 @@ describe("retryActionLabel", () => {
     expect(retryActionLabel(0, 1)).toBe("Retry failed videos");
     expect(retryActionLabel(2, 0)).toBe("Retry canceled");
     expect(retryActionLabel(1, 1)).toBe("Retry failed & canceled");
+  });
+});
+
+describe("extendActionLabel and newVideosMessage", () => {
+  it("counts the new videos", () => {
+    expect(extendActionLabel(1)).toBe("Run on 1 new video");
+    expect(extendActionLabel(3)).toBe("Run on 3 new videos");
+  });
+
+  it("tells managers what the run does and others who can start it", () => {
+    expect(newVideosMessage(1, true)).toMatch(/^1 ready video of this dataset is not part of this search yet\. Run the search/);
+    expect(newVideosMessage(2, true)).toContain("videos already processed are not run again");
+    expect(newVideosMessage(2, false)).toMatch(/^2 ready videos .* A Dataset Administrator or Administrator can run/);
   });
 });
 

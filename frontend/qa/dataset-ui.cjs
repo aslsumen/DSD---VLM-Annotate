@@ -228,7 +228,7 @@ exports.runDatasetUi = async function runDatasetUi({
   // The server enforces the same rule as the hidden button.
   const self = (await s.json('get', base + '/members', 200, admin)).find(m => m.email === manager);
   await s.call('delete', base + '/members/' + self.user_id, 403, {headers: auth(await login(s, manager))});
-  console.log('PASS dataset administrator adds and removes Annotators only, and never lists accounts');
+  console.log('PASS dataset administrator adds and removes Annotators only; the members panel never lists accounts');
 
   // Annotator: no membership management.
   await context(async (_, p) => {
@@ -241,6 +241,137 @@ exports.runDatasetUi = async function runDatasetUi({
     assert.deepEqual(reads, []);
   });
   console.log('PASS annotator sees no member controls');
+
+  // Users page (USR-7): an Administrator changes a role, deactivates and reactivates an account.
+  const staff = 'ui-staff@example.test';
+  await invite(staff, 'annotator');
+  const staffToken = await login(s, staff);
+  const account = async () => (await s.json('get', '/auth/users', 200, admin)).find(u => u.email === staff);
+  await context(async (_, p) => {
+    await open(s, p, '#/users', await login(s));
+    const staffName = 'QA ui-staff';
+    await p.getByRole('button', {name: 'Change role of ' + staffName}).waitFor();
+    // Their own row: another Administrator has to change it.
+    assert.ok(await p.getByRole('button', {name: 'Change role of Synthetic Administrator'}).isDisabled());
+    assert.ok(await p.getByRole('button', {name: 'Deactivate Synthetic Administrator'}).isDisabled());
+
+    const staffRow = p.locator('tr').filter({hasText: staff});
+    let releaseReset;
+    const pendingReset = new Promise(resolve => { releaseReset = resolve; });
+    await p.route('**/auth/password-reset/links', async route => {
+      await pendingReset;
+      await route.continue();
+    }, {times: 1});
+    await staffRow.getByRole('button', {name: 'Reset password'}).click();
+    try {
+      await staffRow.getByText('Generating…').waitFor();
+      assert.ok(await staffRow.getByRole('button', {name: /^Change role/}).isDisabled());
+      assert.ok(await staffRow.getByRole('button', {name: /^Deactivate/}).isDisabled());
+      assert.ok(await p.getByRole('button', {name: 'Invite user'}).isDisabled());
+    } finally {
+      releaseReset();
+    }
+    await dialog(p).getByRole('button', {name: 'Done'}).click();
+    await p.getByRole('button', {name: 'Change role of ' + staffName}).click();
+    await dialog(p).getByText(staff, {exact: true}).waitFor();
+    assert.ok(await dialog(p).getByRole('button', {name: 'Save role'}).isDisabled());
+    await dialog(p).getByRole('radio', {name: 'Dataset Administrator', exact: true}).click();
+    await dialog(p).getByText('keep the datasets they are a member of', {exact: false}).waitFor();
+    await dialog(p).getByRole('button', {name: 'Save role'}).click();
+    await p.getByRole('status').getByText(staffName + ' is now a Dataset Administrator.').waitFor();
+    assert.equal((await account()).role, 'dataset_admin');
+    // The open session gets the new role on its next request.
+    assert.equal((await s.json('get', '/auth/me', 200, {headers: auth(staffToken)})).role, 'dataset_admin');
+
+    await p.getByRole('button', {name: 'Deactivate ' + staffName}).click();
+    await dialog(p).getByText('signed out everywhere', {exact: false}).waitFor();
+    await dialog(p).getByText(staff, {exact: true}).waitFor();
+    await p.route('**/auth/users', route => route.fulfill({
+      status: 503, json: {code: 'SERVICE_UNAVAILABLE', message: 'List temporarily unavailable'},
+    }), {times: 1});
+    await dialog(p).getByRole('button', {name: 'Deactivate account'}).click();
+    await p.getByText('List temporarily unavailable').waitFor();
+    await staffRow.getByText('Deactivated', {exact: true}).waitFor();
+    assert.ok(await staffRow.getByRole('button', {name: 'Reset password'}).isDisabled());
+    await p.getByRole('status').getByText(staffName + ' is deactivated and was signed out everywhere.').waitFor();
+    await p.getByRole('button', {name: 'Reactivate ' + staffName}).waitFor();
+    assert.equal((await account()).is_active, false);
+    await s.call('get', '/auth/me', 401, {headers: auth(staffToken)});
+    const refused = await s.json('post', '/auth/login', 403, {data: {email: staff, password}});
+    assert.equal(refused.code, 'ACCOUNT_DISABLED');
+
+    await p.getByRole('button', {name: 'Reactivate ' + staffName}).click();
+    await dialog(p).getByText(staff, {exact: true}).waitFor();
+    await dialog(p).getByRole('button', {name: 'Reactivate account'}).click();
+    await p.getByRole('status').getByText(staffName + ' can sign in again.').waitFor();
+    assert.equal((await account()).is_active, true);
+  });
+  await login(s, staff);
+  console.log('PASS administrator changes a role, deactivates and reactivates an account from the Users page');
+
+  // A Dataset Administrator sees their level and below, read-only; an Annotator sees no account list.
+  await context(async (_, p) => {
+    await open(s, p, '#/users', await login(s, manager));
+    const rows = p.locator('.table tbody tr');
+    await rows.filter({hasText: manager}).waitFor();
+    const listed = await rows.allInnerTexts();
+    for (const email of [manager, staff, emailB]) assert.ok(listed.some(row => row.includes(email)), email);
+    for (const email of [emailA, 'ui-global-admin@example.test']) assert.ok(!listed.some(row => row.includes(email)), email);
+    await p.getByText('Dataset Administrators and Annotators', {exact: false}).first().waitFor();
+    assert.equal(await p.getByRole('columnheader', {name: 'Actions'}).count(), 0);
+    assert.equal(await p.getByRole('button', {name: /^(Change role|Deactivate|Reactivate|Reset password)/}).count(), 0);
+    await p.getByRole('button', {name: 'Invite user'}).waitFor();
+  });
+  await context(async (_, p) => {
+    const listings = [];
+    p.on('request', q => { if (q.url().endsWith('/auth/users')) listings.push(q.url()); });
+    await open(s, p, '#/', await login(s, emailB));
+    const nav = p.getByRole('navigation', {name: 'Primary'});
+    await nav.getByText('Datasets', {exact: true}).waitFor();
+    assert.equal(await nav.getByText('Users', {exact: true}).count(), 0);
+    await p.goto(s.base + '/#/users');
+    await p.getByText('Only Administrators and Dataset Administrators can', {exact: false}).waitFor();
+    assert.deepEqual(listings, []);
+  });
+  console.log('PASS dataset administrator lists their level and below read-only; annotator sees no user list');
+
+  // Long account names wrap in the Users table and its dialogs on a phone-sized screen.
+  const longEmail = 'maximiliana.wolfeschlegelsteinhausenbergerdorff@example-organisation.test';
+  const longName = 'Maximiliana Wolfeschlegelsteinhausenbergerdorff-Featherstonehaugh';
+  const longInvite = await s.json('post', '/auth/invitations', 201, {...admin, data: {email: longEmail, role: 'annotator'}});
+  await s.call('post', '/auth/accept-invitation', 201, {data: {token: longInvite.token, full_name: longName, password}});
+  await context(async (_, p) => {
+    await p.setViewportSize({width: 390, height: 844});
+    await open(s, p, '#/users', await login(s));
+    const row = p.locator('tr').filter({hasText: longEmail});
+    await row.waitFor();
+    const spill = locator => locator.evaluateAll(nodes => nodes.filter(n => n.scrollWidth > n.clientWidth + 1).map(n => n.textContent));
+    assert.deepEqual(await spill(row.locator('td').first().locator('span')), []);
+    const cell = await row.locator('td').first().boundingBox();
+    // Bounded by the long email, but wide enough that ordinary names stay on one line.
+    assert.ok(cell.width >= 160 && cell.width <= 330, 'user cell width ' + cell.width);
+    const staffName = p.locator('tr').filter({hasText: 'ui-staff@example.test'}).locator('td').first().locator('span.strong');
+    const lines = node => { const range = document.createRange(); range.selectNodeContents(node); return range.getClientRects().length; };
+    assert.equal(await staffName.evaluate(lines), 1, 'a short name stays on one line');
+    assert.ok(await row.locator('td').first().locator('span.strong').evaluate(lines) > 1, 'the long name wraps');
+    if (process.env.QA_SHOTS) await p.screenshot({path: process.env.QA_SHOTS + '/users-390.png', fullPage: true});
+    const dialogFits = async label => {
+      const box = await dialog(p).boundingBox();
+      assert.ok(box.x >= 0 && box.x + box.width <= 390 + 0.5, label + ' dialog spans ' + JSON.stringify(box));
+      assert.deepEqual(await spill(dialog(p).locator('.dialog-title, .dialog-body p, .dialog-body strong')), [], label);
+      if (process.env.QA_SHOTS) await p.screenshot({path: process.env.QA_SHOTS + '/' + label + '-390.png'});
+      await p.keyboard.press('Escape');
+      await dialog(p).waitFor({state: 'detached'});
+    };
+    await row.getByRole('button', {name: /^Change role/}).click();
+    await dialogFits('change-role');
+    await row.getByRole('button', {name: /^Deactivate/}).click();
+    await dialogFits('deactivate');
+    await row.getByRole('button', {name: 'Reset password'}).click();
+    await dialog(p).getByText(longEmail).waitFor();
+    await dialogFits('reset-link');
+  });
+  console.log('PASS long account names wrap in the Users table and its dialogs at 390 px');
 
   // Thumbnails come from the protected thumbnail route and carry a real picture.
   const candidates = await s.json('get', '/searches/' + fixture.searchId + '/candidates', 200, admin);
@@ -347,6 +478,78 @@ exports.runDatasetUi = async function runDatasetUi({
     await p.waitForFunction(n => [...document.querySelectorAll('.cand__thumb[data-thumb="ready"]')].length === n, candidates.length, {timeout: 20_000});
   });
   console.log('PASS thumbnail fallback for a missing, corrupt or non-image reply; failed clips still get a picture');
+
+  // DS-7: a search runs again on the videos uploaded after it, leaving the processed ones alone.
+  const grown = await freshFixture();
+  const grownBase = '/datasets/' + grown.id;
+  const detail = () => s.json('get', '/searches/' + grown.searchId, 200, admin);
+  const before = await detail();
+  assert.equal(before.new_videos, 0);
+  await context(async (_, p) => {
+    await open(s, p, grown.search, await login(s));
+    await p.getByRole('link', {name: 'Review candidates'}).waitFor();
+    assert.equal(await p.getByRole('button', {name: /^Run on/}).count(), 0);
+    await s.call('post', grownBase + '/videos', 201, {...admin, multipart: {file: {
+      name: 'synthetic-later.mp4', mimeType: 'video/mp4', buffer: await require('node:fs/promises').readFile(grown.mp4),
+    }}});
+    assert.equal((await detail()).new_videos, 1);
+    // Headless Chromium keeps every tab visible even after bringToFront().
+    await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await p.getByRole('button', {name: 'Run on 1 new video'}).waitFor({timeout: 10000});
+  });
+  await context(async (_, p) => {
+    await open(s, p, grown.search, await login(s, emailB));
+    await p.getByText('1 ready video of this dataset is not part of this search yet.', {exact: false}).waitFor();
+    await p.getByText('A Dataset Administrator or Administrator can run the search on them.', {exact: false}).waitFor();
+    assert.equal(await p.getByRole('button', {name: /^Run on/}).count(), 0);
+  });
+  await context(async (_, p) => {
+    await open(s, p, grown.search, await login(s));
+    await p.getByText('videos already processed are not run again', {exact: false}).waitFor();
+    // The 202 arrives but the refresh after it is held: the page still shows "1 new video",
+    // and the button must stay disabled so that a second click sends no second POST.
+    let posts = 0, holding = false, releaseDetail, heldDetail;
+    const detailHeld = new Promise(resolve => { heldDetail = resolve; });
+    const detailReleased = new Promise(resolve => { releaseDetail = resolve; });
+    await p.route(url => url.pathname.endsWith('/searches/' + grown.searchId + '/extend'), async route => {
+      posts += 1;
+      const response = await route.fetch();
+      holding = true;
+      await route.fulfill({response});
+    });
+    await p.route(url => url.pathname.endsWith('/searches/' + grown.searchId), async route => {
+      if (holding && route.request().method() === 'GET') { heldDetail(); await detailReleased; }
+      await route.continue();
+    });
+    const run = p.getByRole('button', {name: 'Run on 1 new video'});
+    await run.click();
+    await detailHeld;
+    assert.equal(await run.isDisabled(), true, 'the action is enabled again before the refreshed data');
+    await run.dispatchEvent('click');
+    await p.waitForTimeout(300);
+    assert.equal(posts, 1);
+    releaseDetail();
+    await p.getByRole('button', {name: /^Run on/}).waitFor({state: 'detached'});
+    assert.equal(posts, 1);
+    await p.unrouteAll({behavior: 'ignoreErrors'});
+    await p.locator('.table tbody tr').filter({hasText: 'synthetic-later.mp4'}).waitFor();
+    assert.equal(await p.getByText('not part of this search yet', {exact: false}).count(), 0);
+    const extended = await detail();
+    assert.equal(extended.total_videos, 2);
+    assert.equal(extended.new_videos, 0);
+    assert.ok(['queued', 'running'].includes(extended.status), extended.status);
+    const kept = before.videos[0];
+    assert.equal(extended.videos.find(row => row.video_id === kept.video_id).job_id, kept.job_id);
+    const again = await s.json('post', grownBase + '/searches/' + grown.searchId + '/extend', 409, admin);
+    assert.equal(again.code, 'SEARCH_UP_TO_DATE');
+    await s.worker();
+    await p.getByRole('link', {name: 'Review candidates'}).waitFor({timeout: 20_000});
+    const settled = await detail();
+    assert.equal(settled.status, 'done');
+    assert.equal(settled.done_videos, 2);
+    assert.ok(settled.candidates_total > before.candidates_total);
+  });
+  console.log('PASS a search runs on a video uploaded after it; the processed video is not run again');
 
   // A queue larger than one API page stays reachable.
   const large = await freshFixture();
@@ -498,4 +701,195 @@ c.commit()
     await p.waitForFunction(n => document.querySelectorAll('.cand-list li').length === n, await searchTotal(), {timeout: 20_000});
   });
   console.log('PASS a list that keeps changing gives the known count and offers Retry');
+
+  // Datasets list: search by name, ignoring case and accents.
+  for (const name of ['Kitchen Vidéos QA', 'Warehouse QA']) await s.json('post', '/datasets', 201, {...admin, data: {name}});
+  await context(async (_, p) => {
+    await open(s, p, '#/', await login(s, emailB));
+    const box = p.getByRole('searchbox', {name: 'Search datasets by name'});
+    await box.fill(fixture.name);
+    await p.locator('.dataset-card__name').filter({hasText: fixture.name}).first().waitFor();
+    await box.fill('Warehouse QA');
+    await p.getByText('No dataset matches this search').waitFor();
+  });
+  await context(async (_, p) => {
+    const transient = await s.json('post', '/datasets', 201, {...admin, data: {name: 'Temporary card'}});
+    // The filter must work before statistics arrive.
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    await p.route('**/api/v1/datasets/stats', async route => {
+      await pending;
+      await route.continue();
+    });
+    await open(s, p, '#/', await login(s));
+    const cards = p.locator('.dataset-card__name');
+    await cards.filter({hasText: 'Warehouse QA'}).waitFor();
+    const all = await cards.count();
+    const box = p.getByRole('searchbox', {name: 'Search datasets by name'});
+    await box.fill('videos kitchen');
+    await p.getByRole('status').getByText('1 of ' + all + ' datasets').waitFor();
+    assert.deepEqual(await cards.allInnerTexts(), ['Kitchen Vidéos QA']);
+    await box.fill('zzz-no-such-dataset');
+    await p.getByText('No dataset matches this search').waitFor();
+    await p.getByRole('button', {name: 'Clear search'}).click();
+    await p.waitForFunction(n => document.querySelectorAll('.dataset-card__name').length === n, all);
+    assert.equal(await box.inputValue(), '');
+    await s.call('delete', '/datasets/' + transient.id, 204, {
+      headers: {...admin.headers, 'If-Match': transient.deletion_etag},
+    });
+    release();
+    await p.locator('.dataset-card__stats .figure').filter({hasText: /^0$/}).first().waitFor();
+    assert.equal(await cards.count(), all - 1);
+    assert.equal(await cards.filter({hasText: transient.name}).count(), 0);
+  });
+  console.log('PASS datasets are searched by name, ignoring case and accents');
+
+  // A stale confirmation must not delete a replacement with the same name: IDs are never reused.
+  await context(async (_, p) => {
+    const data = {name: 'Reused number'};
+    const original = await s.json('post', '/datasets', 201, {...admin, data});
+    const path = '/datasets/' + original.id;
+    await open(s, p, '#/workspace' + path, await login(s));
+    await p.getByRole('button', {name: 'Delete dataset'}).click();
+    await dialog(p).getByLabel('Type ' + data.name + ' to confirm').fill(data.name);
+    await s.call('delete', path, 204, {headers: {...admin.headers, 'If-Match': original.deletion_etag}});
+    const replacement = await s.json('post', '/datasets', 201, {...admin, data});
+    assert.notEqual(replacement.id, original.id);
+    await dialog(p).getByRole('button', {name: 'Delete dataset'}).click();
+    await p.getByText('DATASET_NOT_FOUND', {exact: true}).first().waitFor();
+    await dialog(p).waitFor({state: 'detached'});
+    const kept = await s.json('get', '/datasets/' + replacement.id, 200, admin);
+    assert.equal(kept.deletion_etag, replacement.deletion_etag);
+  });
+  console.log('PASS stale confirmation preserves the replacement dataset');
+
+  await context(async (_, p) => {
+    const ds = await s.json('post', '/datasets', 201, {...admin, data: {name: 'Changing inventory'}});
+    const path = '/datasets/' + ds.id;
+    await open(s, p, '#/workspace' + path, await login(s));
+    const remove = p.locator('.page-header').getByRole('button', {name: 'Delete dataset'});
+    await remove.click();
+    await dialog(p).getByRole('textbox').fill(ds.name);
+    await s.call('post', path + '/searches', 202, {...admin, data: {prompt: 'wave', adapter_name: 'mock'}});
+    await dialog(p).getByRole('button', {name: 'Delete dataset'}).click();
+    await p.getByText('DATASET_CHANGED', {exact: true}).first().waitFor();
+    await dialog(p).waitFor({state: 'detached'});
+    await p.locator('.page-header').getByText(/0 videos · 1 search/).waitFor();
+    await remove.click();
+    await dialog(p).getByText(/0 videos and 1 search/).waitFor();
+    assert.equal(await dialog(p).getByRole('textbox').inputValue(), '');
+    await dialog(p).getByRole('textbox').fill(ds.name);
+    await dialog(p).getByRole('button', {name: 'Delete dataset'}).click();
+    await p.getByRole('searchbox', {name: 'Search datasets by name'}).waitFor();
+    await s.call('get', path, 404, admin);
+  });
+  console.log('PASS a changed deletion summary requires a new confirmation');
+
+  // A multiline name confirms when typed on one line; a long unbroken name wraps at 390 px.
+  await context(async (_, p) => {
+    await p.setViewportSize({width: 390, height: 844});
+    const token = await login(s);
+    const multi = await s.json('post', '/datasets', 201, {...admin, data: {name: 'Line one\nLine two'}});
+    await open(s, p, '#/workspace/datasets/' + multi.id, token);
+    await p.getByRole('button', {name: 'Delete dataset'}).click();
+    const typed = dialog(p).getByRole('textbox');
+    await typed.fill('Line one Line two');
+    assert.equal(await dialog(p).getByRole('button', {name: 'Delete dataset'}).isEnabled(), true);
+    await dialog(p).getByRole('button', {name: 'Cancel'}).click();
+    await s.call('delete', '/datasets/' + multi.id, 204, {headers: {...admin.headers, 'If-Match': multi.deletion_etag}});
+
+    const long = await s.json('post', '/datasets', 201, {...admin, data: {name: 'W'.repeat(200)}});
+    await open(s, p, '#/workspace/datasets/' + long.id, token);
+    await p.getByRole('button', {name: 'Delete dataset'}).click();
+    await dialog(p).waitFor();
+    const widths = await p.evaluate(() => {
+      const box = el => el.getBoundingClientRect();
+      const dialogBox = document.querySelector('[role="dialog"]');
+      return {
+        page: document.documentElement.scrollWidth,
+        heading: box(document.querySelector('.page-header h1')).right,
+        dialog: box(dialogBox).right,
+        overflow: [...dialogBox.querySelectorAll('*')].filter(el => el.scrollWidth > el.clientWidth + 1 &&
+          getComputedStyle(el).overflowX === 'visible' && el.clientWidth > 0).length,
+      };
+    });
+    assert.ok(widths.page <= 390, JSON.stringify(widths));
+    assert.ok(widths.heading <= 390 && widths.dialog <= 390, JSON.stringify(widths));
+    assert.equal(widths.overflow, 0, JSON.stringify(widths));
+    if (process.env.QA_SHOTS) await p.screenshot({path: process.env.QA_SHOTS + '/dataset-delete-long-390.png'});
+    await dialog(p).getByRole('button', {name: 'Cancel'}).click();
+    await s.call('delete', '/datasets/' + long.id, 204, {headers: {...admin.headers, 'If-Match': long.deletion_etag}});
+  });
+  console.log('PASS multiline and long dataset names confirm and wrap at 390 px');
+
+  // A deletion answered after the person opened another dataset must not move them.
+  await context(async (_, p) => {
+    const token = await login(s);
+    const slow = await s.json('post', '/datasets', 201, {...admin, data: {name: 'Slow answer'}});
+    const other = await s.json('post', '/datasets', 201, {...admin, data: {name: 'Opened meanwhile'}});
+    let release, sent;
+    const held = new Promise(resolve => { release = resolve; });
+    const requested = new Promise(resolve => { sent = resolve; });
+    await p.route(url => url.pathname.endsWith('/datasets/' + slow.id), async route => {
+      if (route.request().method() !== 'DELETE') return route.continue();
+      sent();
+      const response = await route.fetch();
+      await held;
+      await route.fulfill({response});
+    });
+    await open(s, p, '#/workspace/datasets/' + slow.id, token);
+    await p.getByRole('button', {name: 'Delete dataset'}).click();
+    await dialog(p).getByRole('textbox').fill(slow.name);
+    await dialog(p).getByRole('button', {name: 'Delete dataset'}).click();
+    await requested;
+    await p.evaluate(id => { location.hash = '#/workspace/datasets/' + id; }, other.id);
+    await head(p, other.name).waitFor();
+    release();
+    await p.waitForTimeout(500);
+    assert.equal(await p.evaluate(() => location.hash), '#/workspace/datasets/' + other.id);
+    await head(p, other.name).waitFor();
+    await s.call('get', '/datasets/' + slow.id, 404, admin);
+  });
+  console.log('PASS a late deletion answer does not leave the dataset opened meanwhile');
+
+  // Deleting a dataset: refused while a search runs, then removes videos, searches, decisions and exports.
+  const doomed = await freshFixture();
+  const doomedBase = '/datasets/' + doomed.id;
+  const [candidate] = await s.json('get', '/searches/' + doomed.searchId + '/candidates', 200, admin);
+  await s.call('put', '/candidates/' + candidate.id + '/annotation', 200, {...admin, data: {verdict: 'true_positive'}});
+  const exported = await s.json('post', doomedBase + '/exports', 202, {...admin, data: {}});
+  await s.worker();
+  const running = await s.json('post', doomedBase + '/searches', 202, {...admin, data: {prompt: 'A person waves.', adapter_name: 'mock'}});
+  await context(async (_, p) => {
+    await open(s, p, doomed.hash, await login(s, emailB));
+    await head(p, doomed.name).waitFor();
+    assert.equal(await p.getByRole('button', {name: 'Delete dataset'}).count(), 0);
+  });
+  await context(async (_, p) => {
+    await open(s, p, doomed.hash, await login(s));
+    const remove = p.getByRole('button', {name: 'Delete dataset'});
+    await remove.waitFor();
+    assert.ok(await remove.isDisabled());
+    const current = await s.json('get', doomedBase, 200, admin);
+    const busy = await s.json('delete', doomedBase, 409, {headers: {...admin.headers, 'If-Match': current.deletion_etag}});
+    assert.equal(busy.code, 'DATASET_BUSY');
+    await s.call('post', doomedBase + '/searches/' + running.id + '/cancel', 200, admin);
+    await p.waitForFunction(() => !document.querySelector('.page-header button.btn-danger')?.disabled, null, {timeout: 20_000});
+    await remove.click();
+    await dialog(p).getByText('every review decision and every export of this dataset', {exact: false}).waitFor();
+    const confirm = dialog(p).getByRole('button', {name: 'Delete dataset'});
+    assert.ok(await confirm.isDisabled());
+    await dialog(p).getByLabel('Type ' + doomed.name + ' to confirm').fill('QA');
+    assert.ok(await confirm.isDisabled());
+    await dialog(p).getByLabel('Type ' + doomed.name + ' to confirm').fill(doomed.name);
+    await confirm.click();
+    await p.waitForFunction(() => location.hash === '#/' || location.hash === '');
+    await p.getByRole('heading', {name: 'Datasets'}).waitFor();
+  });
+  await s.call('get', doomedBase, 404, admin);
+  await s.call('get', '/searches/' + doomed.searchId, 404, admin);
+  await s.call('get', '/exports/' + exported.export.id, 404, admin);
+  await s.call('get', '/candidates/' + candidate.id, 404, admin);
+  await s.call('get', base, 200, admin);
+  console.log('PASS dataset deletion waits for running searches, then removes videos, searches, decisions and exports');
 };

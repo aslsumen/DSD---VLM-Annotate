@@ -60,7 +60,7 @@ addition to** the legacy project/action one, so §9 is a superset rather than "a
 | GET | `/api/datasets` | `?page=` | 200 paginated (assigned only) |
 | GET | `/api/datasets/{id}` | — | 200 `{dataset, videos[], searches[]}` |
 | PATCH | `/api/datasets/{id}` | `{name?, assigned_user_ids?}` | 200 (today membership is `POST /datasets/{id}/members`; there is no `PATCH` and no way to revoke a membership yet) |
-| DELETE | `/api/datasets/{id}` | — | 204 (cascade videos/searches/candidates/memberships) |
+| DELETE | `/api/datasets/{id}` | `If-Match: <deletion_etag>` | 204 (cascade videos/searches/candidates/memberships) — implemented as `DELETE /api/v1/datasets/{id}` (2026-12-21), also removing review decisions and exports; `409 DATASET_BUSY` while work is queued or running |
 | POST | `/api/datasets/{id}/videos` | multipart `file` (MP4, 720p/1080p, ≤5 min MVP / ≤30 min Should) | 201 `Video(status=ready)` after probe |
 | GET | `/api/datasets/{id}/videos` | `?page=` | 200 paginated |
 | GET | `/api/videos/{id}/playback-url` | — | Not implemented (design option: signed, short-lived URL) |
@@ -137,17 +137,17 @@ Not called by the browser. Worker → engine:
 | Jobs | `POST /api/v1/videos/{id}/jobs`, `POST /api/v1/projects/{id}/actions/{action_id}/jobs` (batch), `GET /api/v1/jobs` (filters `project_id`, `video_id`, `action_id`, `status`, `limit`), `GET /api/v1/jobs/{id}`, retry (failed or canceled jobs; queued/running jobs answer `409 JOB_NOT_RETRYABLE`), cancel (queued or running jobs; `409 JOB_NOT_CANCELABLE` otherwise), `GET /api/v1/jobs/{id}/candidates` |
 | Review | `GET /api/v1/projects/{id}/candidates`, `GET /api/v1/candidates/{id}`, `PUT/DELETE /api/v1/candidates/{id}/annotation`, `GET /api/v1/candidates/{id}/clip`, `GET /api/v1/candidates/{id}/thumbnail`; candidate responses project only the caller's own independent annotation (`review_state`, `review_version`, ETag) |
 | Export | `POST/GET /api/v1/projects/{id}/exports`, `POST/GET /api/v1/datasets/{id}/exports`, `GET/DELETE /api/v1/exports/{id}`, `GET /api/v1/exports/{id}/download` |
-| Auth (Sprint 3) | `POST /api/v1/auth/bootstrap` (`X-Bootstrap-Token`, first admin only), `POST /api/v1/auth/login`, `POST /api/v1/auth/accept-invitation`, `GET /api/v1/auth/me`, `POST /api/v1/auth/logout`, `POST /api/v1/auth/refresh`, `POST /api/v1/auth/invitations`, `GET /api/v1/auth/users`, `POST /api/v1/auth/password-reset/request`, `POST /api/v1/auth/password-reset/confirm`, `POST /api/v1/auth/password-reset/links` (Administrator), `POST /api/v1/auth/users/{id}/password-reset-link` (Administrator) |
-| Datasets (Sprint 3) | `POST/GET /api/v1/datasets`, `GET /api/v1/datasets/{id}`, `GET/POST /api/v1/datasets/{id}/members`, `DELETE /api/v1/datasets/{id}/members/{user_id}`, `POST/GET /api/v1/datasets/{id}/videos`, `POST/GET /api/v1/datasets/{id}/exports` |
+| Auth (Sprint 3) | `POST /api/v1/auth/bootstrap` (`X-Bootstrap-Token`, first admin only), `POST /api/v1/auth/login`, `POST /api/v1/auth/accept-invitation`, `GET /api/v1/auth/me`, `POST /api/v1/auth/logout`, `POST /api/v1/auth/refresh`, `POST /api/v1/auth/invitations`, `GET /api/v1/auth/users` (Administrator: every account; Dataset Administrator: Dataset Administrators and Annotators only; Annotator `403`), `PATCH /api/v1/auth/users/{id}` (Administrator; `{role?, is_active?}` → `UserOut`; `409 CANNOT_CHANGE_OWN_ACCOUNT`, `409 LAST_ADMINISTRATOR`; deactivation revokes every session and open reset link; reactivation clears `failed_login_count` and `locked_until`, USR-7), `POST /api/v1/auth/password-reset/request`, `POST /api/v1/auth/password-reset/confirm`, `POST /api/v1/auth/password-reset/links` (Administrator), `POST /api/v1/auth/users/{id}/password-reset-link` (Administrator) |
+| Datasets (Sprint 3) | `POST/GET /api/v1/datasets`, `GET /api/v1/datasets/{id}`, `GET /api/v1/datasets/stats`, `DELETE /api/v1/datasets/{id}` (requires `If-Match`, 204, Administrator or Dataset Administrator with access; removes videos, searches, candidates, review decisions, exports and memberships, and queues their files for removal; `409 DATASET_BUSY` with `{searches, jobs, exports}` counts while a search, video job or export is queued or running), `GET/POST /api/v1/datasets/{id}/members`, `DELETE /api/v1/datasets/{id}/members/{user_id}`, `POST/GET /api/v1/datasets/{id}/videos`, `POST/GET /api/v1/datasets/{id}/exports` |
 | Prompt refinement (optional) | `POST /api/v1/prompts/refine` with `{prompt, instructions?}` → `{refined_prompt, improvements[], suggestions[], model}`; `instructions` is optional extra guidance — when absent/blank the backend applies its built-in VLM rewrite instruction. Uses `GEMINI_API_KEY`; primary `VLM_GEMINI_MODEL` (`gemini-3.5-flash-lite`), with `VLM_GEMINI_FALLBACK_MODELS` tried only on transient provider/model-load errors. Returns `503 GEMINI_NOT_CONFIGURED` when absent; `504 GEMINI_TIMEOUT` and `502 GEMINI_REQUEST_FAILED` carry structured codes |
-| Searches (Sprint 3) | `POST /api/v1/datasets/{id}/searches` (202, fan-out, optional `Idempotency-Key`), `GET /api/v1/datasets/{id}/searches` (list, filters `status`, `limit`, `offset`), `GET /api/v1/searches/{id}` (aggregated status + per-video results), `POST /api/v1/datasets/{id}/searches/{search_id}/cancel` (200, idempotent once settled), `POST /api/v1/datasets/{id}/searches/{search_id}/retry` (202, re-queues only failed or canceled videos; `409 SEARCH_NOT_RETRYABLE` when none), `GET /api/v1/searches/{id}/candidates` (filters `review_state`, `verdict`; `limit` 1…1000, `offset`) |
+| Searches (Sprint 3) | `POST /api/v1/datasets/{id}/searches` (202, fan-out, optional `Idempotency-Key`), `GET /api/v1/datasets/{id}/searches` (list, filters `status`, `limit`, `offset`), `GET /api/v1/searches/{id}` (aggregated status + per-video results), `POST /api/v1/datasets/{id}/searches/{search_id}/cancel` (200, idempotent once settled), `POST /api/v1/datasets/{id}/searches/{search_id}/retry` (202, re-queues only failed or canceled videos; `409 SEARCH_NOT_RETRYABLE` when none), `POST /api/v1/datasets/{id}/searches/{search_id}/extend` (202, DS-7: queues the dataset's ready videos the search has not covered; `409 SEARCH_UP_TO_DATE` when none; `SearchDetailOut.new_videos` counts them), `GET /api/v1/searches/{id}/candidates` (filters `review_state`, `verdict`; `limit` 1…1000, `offset`) |
 | System | `GET /api/v1/health` (public, dialect only; no path), `/api/v1/adapters` + `/api/v1/system/media` (auth required, paths redacted), `/api/docs` + `/api/openapi.json` (404 under auth-required unless `VLM_EXPOSE_API_DOCS=true`) |
 
 **Session authentication (implemented).** The target contract in §2 uses `/api/auth`; the implementation is
 mounted at `/api/v1/auth`. Passwords are PBKDF2-HMAC-SHA256 with a per-user salt; only SHA-256 hashes of session
 and invitation tokens are stored. Sessions expire after `VLM_AUTH_SESSION_HOURS`; an authenticated request slides `user_sessions.last_activity_at` (throttled), and a session idle beyond `VLM_SESSION_INACTIVITY_TIMEOUT_SECONDS` (default 7200 s = 2 h) is revoked and answers 401 `SESSION_INACTIVITY_EXPIRED`; invitations are single-use and
 expire after `VLM_AUTH_INVITATION_HOURS`; `VLM_AUTH_MAX_FAILED_LOGINS` failures lock the account for
-`VLM_AUTH_LOCKOUT_MINUTES`. Enforcement is behind `VLM_AUTH_REQUIRED` (default **`true`** since 2026-12-19; open local mode is explicit opt-out, so a fresh dev demo
+`VLM_AUTH_LOCKOUT_MINUTES`. `POST /auth/login` answers in this order: unknown email → `401 INVALID_CREDENTIALS`; account inside its lockout window → `429 ACCOUNT_LOCKED` (checked before the password and before `is_active`); wrong password → `401 INVALID_CREDENTIALS`, counted toward the lockout even on a deactivated account so the disabled state is never revealed to a wrong password; correct password on a deactivated account → `403 ACCOUNT_DISABLED`. A role is read from the database on every request, so a role change applies server-side at once; the SPA re-reads `GET /auth/me` every 30 s (`SESSION_CHECK_INTERVAL`), so an open workspace shows the new role's navigation within about 30 s. Enforcement is behind `VLM_AUTH_REQUIRED` (default **`true`** since 2026-12-19; open local mode is explicit opt-out, so a fresh dev demo
 remains open): when enabled, the **auth, dataset and search** routes reject anonymous calls with
 `401 UNAUTHENTICATED`.
 The legacy project/action routes are manager-gated under auth-required since 2026-12-19 (anonymous 401, annotator 403); the static `VLM_API_TOKEN` remains an API-only administrator escape hatch, but since 2026-11-25
@@ -155,7 +155,8 @@ they also resolve a session principal and enforce the dataset boundary (see "Dat
 routes" below); media playback uses the session cookie described under "Media" above; the legacy `VLM_API_TOKEN` mode still cannot play media (R-18). Session refresh (rotation, 24 h Beta grace) and password reset
 (single-use tokens; dev-only: logged when VLM_AUTH_DEV_LOG_RESET_TOKENS is enabled until a delivery channel exists, tracked in #99) are implemented under `/api/v1` since 2026-12-11. Paging is `limit`/`offset` on the search list and
 both candidate listings; no other collection is paged. Dataset
-assignment uses `dataset_memberships`. Dataset videos are uploaded through `POST /api/v1/datasets/{id}/videos`;
+assignment uses `dataset_memberships`. Adding a deactivated account by email or user ID returns
+`409 ACCOUNT_DISABLED`. Existing memberships survive deactivation. Dataset videos are uploaded through `POST /api/v1/datasets/{id}/videos`;
 the legacy `/projects/{id}/videos` route remains for existing projects. **Decided (2026-11-20):** the new dataset,
 auth and search routes are added **additively under `/api/v1`** rather than behind `/api/v2`, because they are new
 paths that change no frozen endpoint — §8's "decide in Sprint 3" is resolved in favour of extending `/api/v1`.
@@ -163,6 +164,32 @@ paths that change no frozen endpoint — §8's "decide in Sprint 3" is resolved 
 Behavioural guarantees of that API (timestamps, unreviewed semantics, error envelope, range streaming) are
 tested by the pytest suite (see [TEST_PLAN.md](TEST_PLAN.md) for the current inventory; the four live-Gemini
 tests skip when the provider is unavailable). They are the part to carry into the new contract.
+
+**Dataset list and deletion.** Dataset responses include an opaque `deletion_etag` that identifies the dataset
+by its ID and UTC creation time. The list can be filtered immediately. `GET /api/v1/datasets/stats` returns
+one row per accessible dataset with `deletion_etag`, `videos`, `searches`, `total` candidates and `reviewed`
+candidates for the current reviewer. Match rows by tag so a reused ID never inherits an older card.
+
+For `DELETE /api/v1/datasets/{id}`, send the exact `deletion_etag` from the confirmed dataset in the
+`If-Match` header, including the double quotes. Missing headers return `428 DATASET_PRECONDITION_REQUIRED`.
+A stale tag or wildcard returns `412 DATASET_CHANGED`. Refresh and ask for confirmation again before retrying.
+The tag identifies a particular creation of the dataset and remains stable as its contents change.
+The browser also sends the displayed counts as optional query parameters `expected_videos` and
+`expected_searches`. A mismatch under the deletion lock returns `412 DATASET_CHANGED` and requires
+a new confirmation. These counts do not detect replacements or changes to individual annotations.
+
+The server checks access, identity and active work under a dataset lock. A `204` means the database deletion
+and the file cleanup queue have committed together. The request attempts a bounded first batch. The worker
+removes remaining files in batches. Each sweep reserves at least one slot for the oldest entries and prioritizes
+the fewest failures for the rest. A failed key returns to the tail with its original creation time and error history.
+
+**IDs are never reused (2026-12-22).** Every SQLite table is `AUTOINCREMENT` (migration `b7f3e1a9c5d2` rebuilds
+existing databases; PostgreSQL sequences never reuse a value). A request that still names a row of a deleted dataset
+(a candidate decision with `If-Match`, a video, a membership, a search) therefore answers `404` instead of acting
+on a newer row, and an `engine/job-<id>` or `engine/features/video-<id>` cleanup never meets a new owner. Review
+writes (`PUT`/`DELETE /candidates/{id}/annotation`) take the dataset lock like the other dataset writers, so a
+deletion either completes before them (`404 CANDIDATE_NOT_FOUND`) or waits for their commit; cancelling a search
+whose dataset is deleted after the last cancellation answers `404 SEARCH_NOT_FOUND`.
 
 **Client use (2026-12-07, updated 2026-12-09).** The dataset page uses `GET/POST /api/v1/datasets/{id}/members`
 (`{email}`) and `DELETE /api/v1/datasets/{id}/members/{user_id}` (204; `404 MEMBER_NOT_FOUND`; a Dataset
@@ -213,17 +240,41 @@ different request.
 Reusing a key for a different request is rejected with `409 IDEMPOTENCY_KEY_REUSED` and
 `details.mismatched_fields` naming every field that differs. When `video_ids` was omitted the original request
 meant "every ready video", so a video uploaded later does not turn a legitimate replay into a conflict. Rows
-written before the column existed store `{}`; those fall back to the older dataset + prompt comparison (and the
-live video rows) with a logged warning.
+written before the column existed store `{}`. For these rows the API logs a warning and compares the dataset and
+prompt. For explicit selections it also compares the surviving search videos uploaded by the creation time of
+the search. This excludes later extensions. Deleted original selections cannot be reconstructed.
+
+**Search extension (DS-7).** `POST /api/v1/datasets/{id}/searches/{search_id}/extend` (Administrator or Dataset
+Administrator with access) adds one `SearchVideo` and one queued job per ready video of the dataset that the search
+has no row for, with the adapter and `params` stored in the search's request scope; finished, running and failed videos
+are left alone, and the search re-derives `queued`/`running` until the new videos finish. A search created with explicit
+`video_ids` only takes videos uploaded after it, so the videos left out of the selection stay out. It returns `202` with
+the search, or `409 SEARCH_UP_TO_DATE` when nothing is new (also the answer to a concurrent second call). `GET
+/searches/{id}` and the other `SearchDetailOut` responses carry `new_videos`, the number of videos this call would queue.
+The API reads the search status, video rows, counts and eligibility in a single query so an extension cannot split
+a detail response across two states. Extensions take the dataset lock before locking the search. Removing a video
+takes the exclusive dataset lock before collecting affected searches, preventing new links during removal.
+An extension commits the queued jobs and reopened search status together. The worker and extension serialize
+status updates using a PostgreSQL row lock or a SQLite writer reservation. A worker finishing the last old video
+therefore cannot overwrite the extension with a stale `done` status. Extension leaves the stored creation scope
+unchanged so that a replay with the original `Idempotency-Key` still matches.
+
+Older searches without a recorded scope only accept uploads made after search creation. This protects videos that
+may have been deliberately excluded. The API recovers the adapter and parameters from the remaining jobs when
+they agree. If the configuration is missing, invalid or ambiguous, the API returns
+`409 SEARCH_CONFIGURATION_UNAVAILABLE` without queuing any jobs. Start a new search to choose a configuration.
+The `new_videos` count measures video eligibility independently of model availability.
 
 **Search cancel and restart.** `POST /api/v1/datasets/{id}/searches/{search_id}/cancel` cancels every `queued` or
 `running` video of the search and returns `200` with the settled search; it is idempotent, so a retry after a flaky
 connection returns the already-settled search unchanged instead of failing. `POST .../searches/{search_id}/retry`
 re-queues **only** the videos whose job failed **or was canceled**, leaving finished videos alone, and returns
 `202`; it answers `409 SEARCH_NOT_RETRYABLE` when no video is eligible. An all-canceled search (status
-`failed` from "Job canceled") is therefore restartable through the same endpoint. Both go through `cancel_job` /
-`enqueue_candidate_job` so there is still exactly one writer per state, and both require the `dataset_admin` role on
-a dataset the caller can access.
+`failed` from "Job canceled") is therefore restartable through the same endpoint. Both actions require an
+Administrator or a Dataset Administrator with access. Search retries and direct job retries publish the queued
+video and the reopened parent together, clearing `finished_at` and the previous search error in that commit.
+If a video disappears before the search retry locks the dataset, it returns `404 VIDEO_NOT_FOUND` and rolls
+back the replacement jobs. Reload the search before retrying.
 
 Restart is idempotent under concurrency. Two retries released together both queue a replacement job, but each one
 installs it on the `SearchVideo` with a conditional update on the current link
@@ -239,20 +290,21 @@ the transaction, while the conditional update already guarantees a single surviv
 running, or a mix of queued with done/failed), `done` (all done — or no rows left, i.e. every video was deleted),
 `failed` (all failed), `partial` (no queued/running left, at least one done and one failed). `finished_at` is
 stamped once on entering a terminal state and is not bumped by later re-derivations; `error_message` carries the
-first failed video's reason when the search is `failed`. The aggregate is always derived **after** the
-`SearchVideo` row is committed, and re-derived until stable, so two workers finishing the last two videos of one
-search concurrently cannot both write `running` and strand it.
+first failed video's reason when the search is `failed`. Workers recompute the aggregate after committing their
+video changes so a worker finishing the last video can see a peer's completion. Each recalculation releases
+its own lock even if the search no longer exists. When the caller supplies the transaction, it retains the lock
+until commit or rollback.
 
-**Job / SearchVideo / Search write atomicity.** Every write path commits the job row and its `SearchVideo` mirror in
-**one transaction** and only then derives the aggregate — success (`_finish` + `done`), failure (`_record_failure` +
-`failed`/`queued`), pre-execution failure (`fail_job_now`), retry (`retry_job`), the stale-worker reaper
-(`reap_stale_jobs`) and cancel (`cancel_job`). The first child write, which paints the `SearchVideo` `running` in
+**Job / SearchVideo / Search write atomicity.** Job state changes and their `SearchVideo` updates commit together.
+Extensions, retries and video deletions also derive the parent inside that transaction, then reconcile it after
+commit. Worker completions and cancellations derive the parent after the job and video commit.
+The first child write, which paints the `SearchVideo` `running` in
 `execute_job`, is fenced against the job's ownership first: a cancel or reclaim landing between the claim and the
 start of execution aborts with `JobInterrupted` and leaves the canceled row alone instead of resurrecting it.
 The worker additionally runs `reconcile_search_state` on every tick: it repaints any `SearchVideo` row that disagrees
 with its job (job is the source of truth), and re-derives any `Search` still `queued`/`running`/`partial` whose videos
-have all settled — plus any terminal `done`, `failed`, or `partial` Search that still has a `queued`/`running` video, which is what an
-interruption between the retry commit and the aggregate leaves behind. It is idempotent and a no-op on a consistent
+have all settled — plus any terminal `done`, `failed`, or `partial` Search that still has a `queued`/`running` video.
+It is idempotent and a no-op on a consistent
 database, so it repairs rows written by older builds or torn by a hard kill without masking a live write path. Its
 return value counts both kinds of repair — repainted `SearchVideo` rows and `Search` aggregates that actually moved — so
 `0` means the database was consistent.
@@ -280,12 +332,11 @@ the row delete it inserts `pending_deletions` intent rows (`storage_key`, `is_tr
 afterwards. The `pending_deletions` queue is therefore the record of what still has to go, and a process that dies
 between the commit and the unlink leaves the work queued rather than lost. The worker drains it on every tick
 (`purge_storage`, before claiming a job, inside a `try/except` so a locked file can never stop job processing) and each
-delete call also flushes the keys it just queued. The same sweep additionally collects the two places a late writer can
-create an unreferenced key: a preview clip extracted for a video that was deleted meanwhile, and an `engine/` scratch
-directory whose job or video no longer exists. Both are keyed by ownership, not by age alone — a file younger than
-`VLM_STORAGE_GC_GRACE_SECONDS` (default 300 s) is assumed to belong to a running writer and an `engine/` directory is
-kept while its job is queued, running or retryable after failure, or its video still exists (the next search reuses the feature cache) — so the
-sweep never races a live extraction. A key that `path_for` rejects is dropped from the queue instead of retried forever.
+delete attempts an immediate cleanup batch. The sweep checks for abandoned preview clips, engine directories
+and export archives after `VLM_STORAGE_GC_GRACE_SECONDS` (default 300 s). It preserves referenced files,
+active writers, retryable engine work and live video feature caches. New export names include the export ID and
+a unique attempt identifier. A canceled worker discards its unpublished ZIP, and the sweep recovers abandoned
+ZIP and partial files after a crash. A key that `path_for` rejects is dropped from the queue instead of retried forever.
 A queued deletion checks the current owner before unlinking, including after SQLite reuses an ID.
 A temporary directory-removal error retains the intent. Each preview extraction writes to a unique
 key. A pending candidate with a running job protects its output through publication, even past the grace period.
