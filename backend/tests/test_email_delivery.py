@@ -384,7 +384,9 @@ def test_smtp_sender_authenticates_over_the_configured_security(settings, smtp, 
     [received] = smtp.messages
     assert received.login == ("relay-user", "relay-secret")
     assert received.message["Subject"] == "VLM Annotate test email"
-    assert "https://annotate.example.com" in received.message.get_body(("plain",)).get_content()
+    # Compare whole lines, not a URL substring (CodeQL py/incomplete-url-substring-sanitization).
+    lines = received.message.get_body(("plain",)).get_content().splitlines()
+    assert "Links in them will start with https://annotate.example.com." in lines
 
     calls: list[str] = []
 
