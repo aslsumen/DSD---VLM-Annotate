@@ -28,10 +28,15 @@ MVP**: no managed cloud deployment, bundled mail server or full Verifier workflo
 - Custom invitation and password-reset templates must include `$link` in each text and HTML body.
   Reset emails now show the UTC expiry time (`$expires`). Existing templates can still use `$lifetime`.
 - A failed SMTP `QUIT` after the relay accepts a message no longer triggers another delivery.
+- Custom senders must complete delivery synchronously. An awaitable result now counts as a failed
+  attempt. SMTP configuration rejects blank hosts and incomplete login credentials.
+- The invitation dialog displays the server's expiry date. Test emails explain that queued
+  invitations and password resets require a running worker.
 - A worker renews its reservation while the mail server answers, so a slow send is never delivered a second
   time by another worker. A send interrupted by a crash counts as an attempt and never goes past
   `VLM_EMAIL_MAX_ATTEMPTS`. `VLM_PUBLIC_URL` is fully checked at startup (host, port 1–65535, path), with IPv6
-  addresses and path prefixes supported.
+  addresses and path prefixes supported. A prefixed deployment must also route `/assets/*` and
+  `/api/v1/*` at the origin root (INSTALLATION_MANUAL §5.3).
 
 ### Datasets: search by name and deletion (2026-12-21)
 

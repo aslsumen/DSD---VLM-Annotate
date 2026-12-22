@@ -119,6 +119,27 @@ def test_incomplete_email_settings_refuse_to_start(settings: Settings) -> None:
         _mail_settings(settings, mail_from="not an address")
 
 
+@pytest.mark.parametrize(("values", "missing"), [
+    ({"smtp_host": "  \t "}, "VLM_SMTP_HOST"),
+    ({"smtp_username": "relay-user", "smtp_password": ""}, "VLM_SMTP_PASSWORD"),
+    ({"smtp_username": "  ", "smtp_password": "secret"}, "VLM_SMTP_USERNAME"),
+    ({"smtp_username": "", "smtp_password": "secret"}, "VLM_SMTP_USERNAME"),
+])
+def test_incomplete_smtp_settings_are_rejected(settings, values, missing):
+    with pytest.raises(ValidationError, match=missing):
+        _mail_settings(settings, **values)
+
+
+def test_smtp_trims_only_the_host_and_allows_relays_without_login(settings):
+    config = _mail_settings(
+        settings, smtp_host="  relay.example.org ", smtp_username="user", smtp_password=" secret "
+    )
+    sender = SmtpSender(config)
+    assert sender.host == "relay.example.org"
+    assert sender.password == " secret "
+    assert not SmtpSender(_mail_settings(settings, smtp_username="", smtp_password="")).username
+
+
 def test_invalid_settings_do_not_print_credentials(settings, monkeypatch) -> None:
     monkeypatch.setenv("VLM_SMTP_PASSWORD", "private-smtp-value")
     invalid_url = "https://login:private-url-value@example.test"
@@ -464,6 +485,10 @@ def test_smtp_sender_authenticates_over_the_configured_security(settings, smtp, 
     # Compare whole lines, not a URL substring (CodeQL py/incomplete-url-substring-sanitization).
     lines = received.message.get_body(("plain",)).get_content().splitlines()
     assert "Links in them will start with https://annotate.example.com." in lines
+    for part in ("plain", "html"):
+        body = received.message.get_body((part,)).get_content()
+        assert "bypasses the email queue" in body
+        assert "require a running worker" in body
 
     calls: list[str] = []
 
@@ -532,6 +557,57 @@ def test_custom_backend_and_template_overrides(app, settings, tmp_path, probe, e
     assert message["Subject"] == "Bienvenue sur VLM Annotate"  # one header line
     assert "Ada <b>Lovelace</b> invited you" in message.get_body(("plain",)).get_content()
     assert "Ada &lt;b&gt;Lovelace&lt;/b&gt;" in message.get_body(("html",)).get_content()
+
+
+def test_async_sender_is_rejected_at_api_and_worker_startup(settings, monkeypatch):
+    async def send(self, message):
+        raise AssertionError("an incompatible sender must never run")
+
+    monkeypatch.setattr(RecordingSender, "send", send)
+    config = _mail_settings(settings, email_backend="tests.mail_helpers:RecordingSender")
+    with pytest.raises(ValueError, match="synchronous send"):
+        create_app(config)
+    with pytest.raises(ValueError, match="synchronous send"):
+        MailWorker(config)
+
+
+@pytest.mark.parametrize("wrapped", ["coroutine", "awaitable"])
+def test_deferred_send_is_not_acknowledged(mail_client, mail_settings, monkeypatch, wrapped):
+    import inspect
+
+    class Deferred:
+        def __await__(self):
+            yield
+
+    async def deferred():
+        raise AssertionError("send must be synchronous")
+
+    results = []
+
+    def send(self, message):
+        result = deferred() if wrapped == "coroutine" else Deferred()
+        results.append(result)
+        return result
+
+    monkeypatch.setattr(RecordingSender, "send", send)
+    config = _mail_settings(mail_settings, email_backend="tests.mail_helpers:RecordingSender")
+    monkeypatch.setattr(mail_client.app.state, "settings", config)
+    headers = _admin_headers(mail_client)
+    response = mail_client.post(
+        "/api/v1/admin/email/test", headers=headers, json={"to": "ops@example.com"}
+    )
+    assert response.status_code == 502
+    assert "must send synchronously" in response.json()["message"]
+
+    email_id = _queue(config)
+    assert MailWorker(config).run_once() == 0
+    [row] = _outbox()
+    assert (row.id, row.status, row.attempts) == (email_id, OutboxEmailStatus.pending, 1)
+    assert row.body_text and row.token_hash
+    assert row.last_error == response.json()["message"]
+    assert len(results) == 2
+    if wrapped == "coroutine":
+        assert all(inspect.getcoroutinestate(result) == inspect.CORO_CLOSED for result in results)
 
 
 def test_broken_template_or_backend_stops_the_app_at_startup(settings, tmp_path, probe, extractor) -> None:

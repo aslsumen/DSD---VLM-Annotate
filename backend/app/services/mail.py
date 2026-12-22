@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import html
 import importlib
+import inspect
 import logging
 import re
 import smtplib
@@ -79,9 +80,26 @@ BACKOFF_MAX = timedelta(hours=1)
 
 
 class EmailSender(Protocol):
-    """What a custom ``VLM_EMAIL_BACKEND`` class provides. Raise to report a failure."""
+    """Send synchronously and raise on failure. Returning acknowledges delivery."""
 
     def send(self, message: EmailMessage) -> None: ...
+
+
+class _AsyncSenderError(ValueError):
+    """A custom backend deferred work that the synchronous mail worker cannot run."""
+
+
+def _require_sync_result(result: object) -> None:
+    # A wrapper can look synchronous while returning a coroutine or other awaitable.
+    if inspect.isawaitable(result) or inspect.isasyncgen(result):
+        if inspect.iscoroutine(result):
+            result.close()
+        raise _AsyncSenderError("VLM_EMAIL_BACKEND must complete its work synchronously")
+
+
+def _send(sender: EmailSender, message: EmailMessage) -> None:
+    """Use the same acknowledgement rule for immediate tests and queued deliveries."""
+    _require_sync_result(sender.send(message))
 
 
 class SmtpSender:
@@ -157,8 +175,15 @@ def get_sender(settings: Settings) -> EmailSender | None:
     except (ImportError, AttributeError) as exc:
         raise ValueError(f"VLM_EMAIL_BACKEND={settings.email_backend} cannot be imported: {exc}") from exc
     sender = factory(settings)
-    if not callable(getattr(sender, "send", None)):
+    _require_sync_result(sender)
+    send = getattr(sender, "send", None)
+    if not callable(send):
         raise ValueError(f"VLM_EMAIL_BACKEND={settings.email_backend} has no send(message) method")
+    if any(
+        inspect.iscoroutinefunction(fn) or inspect.isasyncgenfunction(fn)
+        for fn in (send, send.__call__)
+    ):
+        raise _AsyncSenderError("VLM_EMAIL_BACKEND requires a synchronous send(message) method")
     return sender
 
 
@@ -172,6 +197,7 @@ def describe_sender(sender: EmailSender) -> str:
 # Never persist or display provider text. Exceptions may include a complete
 # payload, an SMTP transcript or the provider's authenticated request URL.
 _DELIVERY_ERRORS = {
+    _AsyncSenderError: "Custom email backend must send synchronously",
     smtplib.SMTPRecipientsRefused: "SMTPRecipientsRefused: recipient refused",
     smtplib.SMTPAuthenticationError: "SMTPAuthenticationError: authentication failed",
     smtplib.SMTPSenderRefused: "SMTPSenderRefused: sender refused",
@@ -349,15 +375,14 @@ def send_test_email(settings: Settings, recipient: str) -> str:
     if sender is None:
         raise ValueError("email is disabled: set VLM_EMAIL_BACKEND (see INSTALLATION_MANUAL)")
     rendered = render(settings, "test", {"recipient": recipient})
-    sender.send(
-        build_message(
-            settings,
-            recipient=recipient,
-            subject=rendered.subject,
-            text=rendered.text,
-            body_html=rendered.html,
-        )
+    message = build_message(
+        settings,
+        recipient=recipient,
+        subject=rendered.subject,
+        text=rendered.text,
+        body_html=rendered.html,
     )
+    _send(sender, message)
     return describe_sender(sender)
 
 
@@ -597,7 +622,7 @@ def deliver_pending_emails(
                 body_html=row.body_html,
             )
             with _Reservation(session, email_id, attempt, clock):
-                sender.send(message)
+                _send(sender, message)
         except Exception as exc:
             failed_at = clock()
             reason = delivery_error(exc)

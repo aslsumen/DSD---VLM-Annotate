@@ -322,10 +322,21 @@ same values: the API writes the emails, the worker sends them.
 | `VLM_SMTP_HOST` | *(empty)* | **Required** for `smtp`. Server name |
 | `VLM_SMTP_SECURITY` | `starttls` | `starttls` (port 587), `ssl` (implicit TLS, port 465) or `none` (only for a relay on a trusted network, port 25). Certificates are verified |
 | `VLM_SMTP_PORT` | by security | Override the port (1–65535) |
-| `VLM_SMTP_USERNAME` / `VLM_SMTP_PASSWORD` | *(empty)* | Credentials, if your server requires them. Keep them in `.env`, never in git. They are never logged |
+| `VLM_SMTP_USERNAME` / `VLM_SMTP_PASSWORD` | *(empty)* | Set both for an authenticated relay or leave both empty for a relay without login. The password is used exactly as provided. Keep credentials in `.env`, never in git. |
 | `VLM_SMTP_TIMEOUT_SECONDS` | `15` | Positive, finite connection and command timeout in seconds |
 | `VLM_EMAIL_TEMPLATE_DIR` | *(empty)* | Folder of templates that replace the built-in ones (see below) |
 | `VLM_EMAIL_MAX_ATTEMPTS` | `6` | Attempts before an email is given up (1–24). A send interrupted by a worker crash counts as an attempt: if it was the last one, the email is given up rather than sent again. Lowering the value also gives up waiting emails that already used the new limit |
+
+**Reverse proxies and path prefixes.** `VLM_PUBLIC_URL` controls links in outgoing messages. With
+`https://tools.example.com/vlm`, the browser opens `/vlm/#/invite/…` or `/vlm/#/reset-password/…`.
+The proxy receives `/vlm/` because the fragment stays in the browser. Serve the app's index there
+or strip `/vlm` when forwarding that request to the app. At the root of the same origin, route
+`/assets/*` to the built frontend assets and forward `/api/v1/*` to the backend without changing
+the path.
+
+Routing only `/vlm/*` will leave the page unable to load its scripts or call the API. If another
+application owns these root paths, use a dedicated hostname for VLM Annotate. Verify that an
+invitation opens the form and that the browser can load `/api/v1/health` on that hostname.
 
 Typical values (check your provider's documentation; most require an app password or dedicated SMTP
 credentials rather than a personal password):
@@ -359,7 +370,9 @@ failing at the first invitation.
 ../.venv/bin/python -m app.cli send-test-email --to you@example.com      # Windows: ..\.venv\Scripts\python.exe
 ```
 
-The test runs immediately, bypassing the queue. Failures report a predefined diagnostic and an SMTP
+The test runs immediately, bypassing the queue. A successful test checks the sender in the process
+that ran it. To verify the worker too, send an invitation to a test account and check its arrival.
+Failures report a predefined diagnostic and an SMTP
 error code when available. With the development `console` backend, the CLI prints the test locally, the
 web test writes to the API log, and queued messages go to the worker log. No email leaves the application.
 
@@ -386,9 +399,11 @@ each invitation and password reset. The API checks both versions at startup and 
 a link in a subject or an unknown placeholder. Test emails need no link. HTML values are escaped.
 
 **Custom sender.** If your organisation sends mail through an HTTP API instead of SMTP, set
-`VLM_EMAIL_BACKEND=your_package.module:YourSender`. The class is built with the app settings and needs one method,
-`send(message)`, which receives a standard `email.message.EmailMessage` and raises an exception on failure. The
-queue, retries and templates stay the same.
+`VLM_EMAIL_BACKEND=your_package.module:YourSender`. The class is built with the app settings. Implement
+**synchronous** `def send(self, message)` accepting a standard `email.message.EmailMessage`. Wait for
+the provider to accept the message before returning and raise an exception on failure. The API and
+worker reject `async def send` at startup. If a wrapper returns an awaitable at runtime, the test
+reports a failure and queued deliveries follow the normal retry policy.
 
 ## 6. Verify the installation
 

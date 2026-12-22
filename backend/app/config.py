@@ -294,10 +294,15 @@ class Settings(BaseSettings):
             self.mail_from = self.mail_from or f"{self.app_name} <noreply@localhost>"
         if not self.mail_from or "@" not in parseaddr(self.mail_from)[1]:
             problems.append('VLM_MAIL_FROM (e.g. "VLM Annotate <noreply@example.com>")')
-        if self.email_backend == "smtp" and not self.smtp_host:
-            problems.append("VLM_SMTP_HOST")
-        if self.smtp_username and self.smtp_password is None:
-            problems.append("VLM_SMTP_PASSWORD (VLM_SMTP_USERNAME is set)")
+        if self.email_backend == "smtp":
+            self.smtp_host = (self.smtp_host or "").strip()
+            if not self.smtp_host:
+                problems.append("VLM_SMTP_HOST")
+            has_password = self.smtp_password is not None and bool(self.smtp_password.get_secret_value())
+            if self.smtp_username and not has_password:
+                problems.append("VLM_SMTP_PASSWORD (VLM_SMTP_USERNAME is set)")
+            if (self.smtp_username or has_password) and not (self.smtp_username or "").strip():
+                problems.append("VLM_SMTP_USERNAME")
         if problems:
             raise ValueError(
                 f"VLM_EMAIL_BACKEND={self.email_backend} also needs: " + "; ".join(problems)

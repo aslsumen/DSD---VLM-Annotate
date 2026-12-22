@@ -75,18 +75,12 @@ export function InviteDialog({
         }
       >
         <div className="stack">
-          {queued ? (
-            <p>
-              An invitation email has been queued for <strong>{created.email}</strong> ({ROLE_LABEL[created.role]}).
-              If it does not arrive, send them this link instead. It works once and expires on{" "}
-              {formatDateTime(created.expires_at)} (48 hours).
-            </p>
-          ) : (
-            <p>
-              Send this link to <strong>{created.email}</strong> ({ROLE_LABEL[created.role]}). It works once and
-              expires on {formatDateTime(created.expires_at)} (48 hours).
-            </p>
-          )}
+          <p>
+            {queued ? "An invitation email has been queued for " : "Send this link to "}
+            <strong>{created.email}</strong> ({ROLE_LABEL[created.role]}).{" "}
+            {queued && "If it does not arrive, send them this link instead. "}
+            It works once and expires on {formatDateTime(created.expires_at)}.
+          </p>
           <div className="copy-box">
             <code className="copy-box__text">{link}</code>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => void copy()}>

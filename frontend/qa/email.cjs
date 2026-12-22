@@ -30,9 +30,16 @@ exports.runEmail = async function runEmail({server: s, context, open, login, hea
     await open(s, p, '#/users', admin);
     await p.getByRole('button', {name: 'Invite user', exact: true}).click();
     await dialog(p).locator('#invite-email').fill(newcomer);
+    const creation = p.waitForResponse(r => r.request().method() === 'POST' && r.url().endsWith('/auth/invitations'));
     await dialog(p).getByRole('button', {name: 'Create invitation'}).click();
+    const {expires_at} = await (await creation).json();
     await dialog(p).locator('.dialog-title').getByText('Invitation created', {exact: true}).waitFor();
     await dialog(p).getByText('An invitation email has been queued for', {exact: false}).waitFor();
+    const expiry = await p.evaluate(value => new Date(value).toLocaleString(undefined, {
+      dateStyle: 'medium', timeStyle: 'short',
+    }), expires_at);
+    await dialog(p).getByText('expires on ' + expiry, {exact: false}).waitFor();
+    assert.doesNotMatch(await dialog(p).innerText(), /48 hours/);
     assert.equal(await dialog(p).getByText('does not send emails', {exact: false}).count(), 0);
     await shot(p, 'email-invitation-queued');
     const fallback = (await dialog(p).locator('.copy-box__text').innerText()).trim();

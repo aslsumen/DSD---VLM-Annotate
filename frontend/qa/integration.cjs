@@ -1452,7 +1452,7 @@ async function annotatorAccess(s,p,fixture) {
       await withServer('email', async s => {
         await accounts(s);
         await email.runEmail({server: s, context: use => context(s, use), open, login, head, password: secret, dbEdit});
-      }, {VLM_EMAIL_BACKEND: 'console', VLM_PUBLIC_URL: email.publicUrl});
+      }, {VLM_EMAIL_BACKEND: 'console', VLM_PUBLIC_URL: email.publicUrl, VLM_AUTH_INVITATION_HOURS: '24'});
       return;
     }
     await withServer('auth', async s => {

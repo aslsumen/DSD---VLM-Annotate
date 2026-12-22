@@ -479,8 +479,7 @@ export function AcceptInvitePage({ token }: { token: string }) {
           <Icon name="clock" size={28} className="accent" />
           <h2>{title}</h2>
           <p className="muted">
-            Invitation links can be used once and are valid for 48 hours. Ask your administrator to
-            send you a new one.
+            Invitation links can only be used once. Ask your administrator to send you a new one.
           </p>
           <a className="btn btn-secondary align-start" href="#/signin">
             Go to sign in
