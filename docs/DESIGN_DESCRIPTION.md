@@ -1,7 +1,7 @@
 # Design Description — working repository copy
 
 **Project:** VLM Annotate · **Customer:** Visage Technologies
-**Version:** 1.5 (repository working copy) · **Date:** 2026-12-09 · **Status:** review design (§6.1) aligned with PR #88; D1–D5 and revised REV-5 confirmed by the Product Owner on 10 Dec 2026 ([Judith’s formal confirmation](https://github.com/aslsumen/DSD---VLM-Annotate/pull/91#issuecomment-7571246477))
+**Version:** 1.6 (repository working copy) · **Date:** 2026-12-22 · **Aligned with:** team's Design Description v1.4 (§0) · **Status:** review design (§6.1) aligned with PR #88; D1–D5 and revised REV-5 confirmed by the Product Owner on 10 Dec 2026 ([Judith’s formal confirmation](https://github.com/aslsumen/DSD---VLM-Annotate/pull/91#issuecomment-7571246477))
 **Aligned with:** team's Design Description v1.1 (`docs/inputs/2026-11-12/VLM_Annotate_Design_Description_v1.1.pdf`)
 and the latest customer reply (CE-2).
 
@@ -10,6 +10,25 @@ and the latest customer reply (CE-2).
 > is separate and honest: the current repository implements a narrower slice.
 
 > **As-built detail for the implemented prototype:** [docs/as-built/IMPLEMENTED_BASELINE_2026-11-05.md](as-built/IMPLEMENTED_BASELINE_2026-11-05.md).
+
+## 0. Alignment with Design Description v1.4 (2026-12-22)
+
+Where the target design below differs from this section, this section applies.
+
+- **Stack (also final):** React/TypeScript, FastAPI, SQLite with Alembic, a separate worker process and local
+  file storage. PostgreSQL, Celery/Redis and object storage are not part of the MVP.
+- **Models:** `mock`, `gemini` and self-hosted VideoJev-4B behind one adapter interface, on the team's computers.
+- **Review:** independent annotation per candidate and reviewer, no override (§6.1); export uses the latest saved one.
+- **Searches:** progress per video, partial results, cancel and retry. No pause button.
+- **Accounts:** invitation and reset emails go through the customer's SMTP server; 2 h inactivity limit; 15 min
+  block after 5 consecutive failed sign-ins.
+- **Pending on `main`:** email delivery, optional rejected candidates in the export and Dataset Administrators
+  inviting Dataset Administrators are on unmerged branches; the sign-in lock response still reveals that an
+  account exists (NFR-14).
+
+**Future improvements (not in the MVP):** Verifier role and conflict resolution; other aggregation rules; video
+assignment; pause/resume button; running benchmarks from the interface; import of exported annotations; cloud GPU
+deployment; video summary, tags and scene search.
 
 ## 1. Goals and constraints
 

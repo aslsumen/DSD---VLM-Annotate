@@ -1,132 +1,329 @@
-﻿# Acceptance Test Plan — VLM Annotate (December 2026)
+# Acceptance Test Plan — VLM Annotate (December 2026)
 
-**Status:** planned / ready for execution · **Audience:** DSD team, Antonio, Gordan, Judith · **Meeting:** Monday 21 December 2026, 10:30–11:30 (upload by 25 December)
-**Distinct from:** `docs/ACCEPTANCE_TEST_REPORT_2026-12.md` — the executed acceptance report for the 4 January review, with real measured evidence and PASS/PARTIAL/BLOCKED statuses.
+**Status:** planned / ready for execution · **Date:** 2026-12-22 · **Basis:** Requirements Definition v1.4 ([REQUIREMENTS.md](REQUIREMENTS.md))
+**Distinct from:** [ACCEPTANCE_TEST_REPORT_2026-12.md](ACCEPTANCE_TEST_REPORT_2026-12.md), the executed developer run.
 
-## 1. Purpose and scope
+## 1. Background and references
 
-This plan defines how the team and the client will verify the final VLM Annotate MVP on `main` after `feat/post-beta-rc1` is merged. It covers:
+VLM Annotate finds events described in plain language in video datasets. Acceptance testing shows, with the customer, that the delivered product meets the agreed requirements.
 
-- role-based access (Administrator, Dataset Administrator, Annotator), invitations and single-use password reset;
-- dataset membership, video upload, asynchronous searches with staged/granular progress, cooperative cancel and restart;
-- the VLM candidate pipeline exposed through the adapter interface (`mock` explicitly synthetic; local `VideoJev-4B`; cloud Gemini 3.5-flash-lite with audited 3.1-flash-lite fallback), default Auto-Refine Prompt, raw vs refined A/B;
-- human clip review on desktop and mobile: server thumbnails, synced timeline and playback, frame stepping, bounds controls, notes, persistence;
-- independent multi-reviewer annotations, stale-write protection, 2-hour inactivity logout, single-use reset link;
-- exports: OpenLABEL 1.0.0 (primary), ActivityNet-style JSON, THUMOS-style CSV, negative polarity for rejected candidates, PII-free manifests and clips;
-- the Admin **Benchmarks** tab and plug-and-play adapter evaluation contract;
-- security, PII/secret hygiene, repository cleanliness and release reproducibility.
-
-Out of scope for this acceptance: AWS cloud hosting, a live Verifier/conflict-resolution workflow, a 50-video overlap assignment scheduler, and a full 53-video/30-minute GPU benchmark rerun (see `docs/FINAL_MVP_SCOPE_AND_FUTURE_WORK.md`).
-
-## 2. Roles, responsibilities and entry/exit criteria
-
-| Role | Owner | Responsibility in this plan |
-|---|---|---|
-| Release manager / principal engineer | Antonio (lead) | approve scope, push/merge `main`, confirm CI and release notes |
-| QA / zero-trust auditor | Session 3 auditor (DeepSeek Harness) | execute automated + browser QA, record evidence, report defects honestly |
-| Product/requirements owner | Judith | confirm MVP vs future-work scope against requirements and design docs |
-| Client/benchmark reviewer | Gordan | review real-model KPI evidence, tuning decision and benchmark contract |
-| Model/algorithm owner | DSD team (rotating) | reproduce adapter benchmark, own model configuration and limits |
-
-**Entry criteria:** `main` contains the approved release commit; CI/local fast checks are green; `.env.example` and README explain setup without secrets; local DB migration head `a3d5c7e9b1f2`; demo bundle and documentation links are reachable.
-
-**Exit criteria (sign-off):** all must-pass cases below pass on the release build; any deviation is recorded with severity and owner; zero open critical/high defects; no secrets, weights, datasets, DBs or video binaries in git history; evidence archived in `docs/evidence/`; the client confirms the KPI/boundary interpretation and future-work list.
-
-## 3. Test environments and data
-
-| Environment | Python / runtime | Use |
-|---|---|---|
-| Windows root `.venv` | Python 3.14.4, no torch | backend API/worker, tests, scoring, browser QA/preflight |
-| WSL2 Ubuntu `video_grounding/.venv` | Python 3.12.3, torch 2.8.0+cu128, RTX 4060 Laptop 8 GB | real VideoJev-4B local GPU engine |
-| Browser | installed Chromium 160.0.8195.19 via `frontend/qa/browser.cjs` auto-detection | desktop 1280×720 / 1440×900, mobile 390×844 |
-| Demo data | `eval_results/demo_bundle/` (ignored, local) + `eval_datasets/` | real 40 s cooking demo, 20 s cooking clip, 30 s driving clip, 10 min composite |
-| Cloud models | live Gemini API key in non-committed `.env` | live API audit and prompt refinement |
-
-No browser, package or dataset downloads are required to execute the fast plan: use existing local environments and the committed snapshot. Real GPU/live-API reruns are optional and require local credentials/weights; they are **not** part of the repeatable fast pass except where listed as real-evidence review.
-
-## 4. Requirement-to-test traceability
-
-| Req ID | Requirement (MVP) | Test IDs | Must pass | KPI / pass target |
-|---|---|---|---|---|
-| AUTH-1 | Sign in required when `VLM_AUTH_REQUIRED=true`; public health only | T-AUTH-01, T-AUTH-02 | yes | 401 unauthenticated; 200 valid; no data leak |
-| AUTH-2 | 3 global roles; admin-only user/reset/benchmark actions | T-AUTH-03, T-RBAC-01 | yes | 403 for annotator/dataset_admin as applicable |
-| AUTH-3 | Single-use invitation links for Anna/Bruno; dataset membership | T-AUTH-04, T-DATA-01 | yes | link reusable? no; member sees only assigned datasets |
-| AUTH-4 | Single-use password reset link; revokes old sessions | T-AUTH-05 | yes | reset 200 once; replay rejected; old token 401 |
-| AUTH-6 | 2-hour sliding inactivity logout with readable notice | T-AUTH-06 | yes | inactive session 401; banner names timeout |
-| DAT-1/2 | Dataset + video upload; ready validation; delete protections | T-DATA-01, T-DATA-02 | yes | ready status; blocked delete when referenced |
-| SRCH-1 | Async search `202`, queued/running/done/partial/failed/canceled | T-SRCH-01 | yes | no blocking request; statuses accurate |
-| SRCH-2 | Mock explicit disclaimer; Qwen stub removed; adapter selector | T-SRCH-02 | yes | mock label visible; no Qwen option |
-| SRCH-3 | Default plus custom Auto-Refine Prompt preview + Apply/Discard | T-PROMPT-01 | yes | user text preserved; no silent overwrite |
-| SRCH-4 | Granular per-video/batch progress; cooperative Cancel → Canceled → Restart | T-SRCH-03 | yes | cancel 200 → failed/canceled ≥1; retry 202 → done; no stuck queue |
-| SRCH-5 | Progressive review while a batch runs; reload-safe polling | T-SRCH-04 | yes | candidates visible without full batch completion |
-| REV-1 | Server thumbnails; synced zoomable timeline; Play interval vs full context | T-REV-01 | yes | playback bounded; no out-of-scope content |
-| REV-2 | Frame stepping `-1f`/`+1f`; Set Start/End; frame-accurate final bounds | T-REV-02 | yes | step by 1/fps; exact frame edges; clamp at ends |
-| REV-3 | Verdicts TP/FP, notes, save, reload persistence | T-REV-03 | yes | 200; reload matches; notes persisted |
-| REV-4 | Independent annotations per (candidate, reviewer); no cross-reviewer leak | T-MULTI-01 | yes | Ana/Bruno separate; Bruno starts `unreviewed`; Anna self-correct `Clear` works |
-| REV-5 | Stale save protection (`412 Precondition Failed`) | T-MULTI-02 | yes | Tab B 412, draft preserved, no overwrite |
-| REV-6 | Mobile 390×844 usable, no horizontal overflow, ≥44 px touch targets | T-MOBILE-01 | yes | no clipped controls; all actions reachable |
-| EXP-1 | Export formats: OpenLABEL 1.0.0 primary, ActivityNet JSON, THUMOS CSV | T-EXP-01 | yes | ZIP ready; verifier/schema checks pass |
-| EXP-2 | Rejected candidates exported as negatives with clips; polarity correct | T-EXP-02 | yes | `negative` label + clip; accepted `positive`; unreviewed as chosen |
-| EXP-3 | PII-free exports; no account identities; honest note handling | T-EXP-03 | yes | no emails/@/account fields; generic note documented |
-| EXP-4 | Latest-decision consolidation; count only; Verifier extension note | T-EXP-04 | yes | one consolidated item per candidate; note visible read-only |
-| ADM-1 | Admin-only `GET /api/v1/admin/benchmarks`; fresh-clone snapshot; safe local overlay | T-BENCH-01 | yes | admin 200; non-admin 403; no secret/path leak |
-| ADM-2 | Admin Benchmarks tab: real KPIs, baseline/improved tradeoff, raw/refined A/B, 10-min stress, historical label, adapter contract | T-BENCH-02 | yes | renders all sections; no console/network error; mobile readable |
-| ADM-3 | Plug-and-play adapter evaluation contract documented + discoverable | T-BENCH-03 | yes | protocol/CLI/schema/steps shown; historical boundary honest |
-| ALG-1 | Real VideoJev-4B and Gemini 3.5-flash-lite matched sample; audited fallback | T-ALG-01 | review only | real evidence present; no mock in KPIs; fallback audited |
-| ALG-2 | Real 10-min API+worker stress & cooperative cancel/restart | T-ALG-02 | review only | completion; 0 OOM; observed timings; explicit limitations |
-| SEC-1 | No secrets/weights/datasets/DBs/videos tracked; clean tree | T-SEC-01 | yes | scan 0 leaks; tree clean; `.gitignore` covers artifacts |
-| DOC-1 | Release documentation: acceptance plan/report, slides, final MVP scope, video script | T-DOC-01 | yes | docs exist, linked, consistent, English |
-
-## 5. Test cases (preconditions → steps → pass criteria)
-
-> Fast automated cases run on every release with commands in Section 7. Browser cases use an isolated temp DB/storage and the installed Chromium; no user's personal DB is mutated.
-
-| ID | Preconditions | Steps | Pass criteria / evidence |
-|---|---|---|---|
-| T-AUTH-01 | Auth enabled, isolated DB | Request datasets with no token; sign in as admin | 401 `UNAUTHENTICATED`; valid login returns access token; `/auth/me` 200 |
-| T-AUTH-02 | Auth enabled | Hit `/api/v1/health` anonymously; hit protected route with malformed token | health 200; protected 401; no data disclosed |
-| T-AUTH-03 | Auth enabled; admin + annotator + dataset_admin | Admin invites both roles; each calls `/admin/benchmarks` and admin-only user list | admin 200; both other roles 403; frontend route shows "Administrators only" |
-| T-AUTH-04 | Admin signed in | Create invite for Anna, open link, set password; reuse same link | first acceptance 201; replay rejected (single-use); Anna sees assigned dataset only |
-| T-AUTH-05 | Admin + Anna user with active session | Generate reset link; open UI route; set new password; reuse link; call old session | reset success once; replay invalid; old session 401; new login works |
-| T-AUTH-06 | Short inactivity timeout configured in isolated instance | Sign in as Anna, wait past timeout then act; observe UI banner | next API call 401; banner reads "signed out after … inactivity"; no silent data change |
-| T-DATA-01 | Admin, dataset exists | Upload real video; open dataset; add member Anna | video reaches `ready`; member list contains Anna; dataset visible to Anna |
-| T-DATA-02 | Video referenced by a search/job | Try delete referenced video/dataset | 409 with clear message; records remain intact |
-| T-SRCH-01 | Dataset has ready video, mock adapter | Create search; poll search/jobs | 202/201 create; queued→running→done; terminal counts consistent |
-| T-SRCH-02 | Dataset ready | Open New Search; inspect adapter choices and mock copy | `mock` option labelled synthetic/random; no Qwen; VideoJev/Gemini described accurately |
-| T-PROMPT-01 | New Search page | Type prompt; click Improve Prompt with an e.g. "taste the stir fry"; apply, edit custom instruction, discard | preview returned; fidelity checked (no added subject/place); Apply updates field; Discard leaves field unchanged |
-| T-SRCH-03 | Ready video(s), mock | Start multi-video search; cancel while running; inspect history; retry | Cancel HTTP 200; canceled_videos ≥1; status "Canceled" not generic incomplete; Retry → 202 → done |
-| T-SRCH-04 | Multi-video batch | While one job is still running, open review/search as candidates arrive; refresh a fresh client | Candidates appear as jobs finish without waiting for the whole batch; refresh reconstructs state |
-| T-REV-01 | Search with candidates, review page | Play interval vs full context; scrub timeline; play/pause; click candidate | Playback bounded to selected interval when chosen; timeline synced; no out-of-bounds playback |
-| T-REV-02 | Candidate with known fps | Press `-1f`/`+1f`; click Set Start/Set End at frames; save | Position changes by 1/fps; bounds land on exact frame edges; clamping at 0/duration; persisted |
-| T-REV-03 | Candidate unreviewed | Choose TP with note, save; reload page | Save 200; chip updates; after reload same verdict/note/bounds |
-| T-MULTI-01 | Two annotators in dataset | Anna reviews and saves; Bruno opens same candidate; Anna reopens | Bruno sees `unreviewed`, no Anna verdict/bounds/notes; Bruno saves independently; Anna clears own verdict then re-saves |
-| T-MULTI-02 | Same reviewer two tabs | Save from Tab A; attempt different save from stale Tab B; reload Tab B | Tab B receives 412 `PRECONDITION_FAILED`; draft remains; no overwrite; reload shows latest |
-| T-MOBILE-01 | 390×844 viewport | Open review, search, export, benchmarks; inspect overflow/touch | No horizontal scroll; controls ≥44 px; all key actions usable; no clipped text |
-| T-EXP-01 | Reviewed search, mock | Create OpenLABEL, ActivityNet, THUMOS exports; download all | Ready ZIPs; OpenLABEL parses; manifest/labels/video counts match; all formats contain final intervals and clips |
-| T-EXP-02 | One accepted TP + one rejected FP | Export with and without unreviewed; inspect labels | TP exported `positive`; FP exported `negative` with clip; unreviewed handled per checkbox |
-| T-EXP-03 | Export archive | Scan ZIP/JSON/CSV/README for PII/secrets | No emails/@, reviewer account names/ids, keys; generic note presence documented; no account PII |
-| T-EXP-04 | Same candidate independently reviewed by two | Export; inspect item count/annotation_count and UI note | One consolidated item per candidate; latest decision by `reviewed_at`; `annotation_count` only; read-only Verifier placeholder note visible in Export/admin Dataset view |
-| T-BENCH-01 | Auth enabled, isolated or committed snapshot | Admin `GET /admin/benchmarks`; dataset_admin/annotator requests; inspect snapshot | Admin 200 with 13 real runs, model audit, contract, historical label; others 403; snapshot <50 KB, no personal paths/secrets; local overlay optional/allow-listed |
-| T-BENCH-02 | Built frontend, admin login | Open Admin → Benchmarks; inspect full page desktop and mobile; refresh; check console/network | All cards/tables/charts render from snapshot; benchmark tab missing for non-admin; no console error/4xx/5xx; no overflow |
-| T-BENCH-03 | Admin Benchmarks tab + `docs/BENCHMARK_ADAPTER_CONTRACT.md` | Verify adapter protocol, CLI flags/commands, schema sections, extension steps, historical boundary | All shown/readable; no implication that a new model is auto-integrated without adapter work |
-| T-ALG-01 | Local weights/API key available (optional real rerun) or committed evidence | Review audit + matched real KPIs; spot-check raw/refined pairs | Real runs traceable; model selection primary/fallback justified; baseline/improved honest boundary |
-| T-ALG-02 | WSL GPU + local weights + real API (optional rerun) | Run smoke/long stress/cancel→retry; inspect metrics and limitations | 40 s smoke passes; 10 min job completes with 0 OOM; cancel/restart works; 20/30-min limitation explicit |
-| T-SEC-01 | Clean release candidate | Scan tree/diff/history for secrets/binaries/personal paths; inspect `.gitignore`/`git status` | 0 secrets/keys; no >2 MB binaries tracked; only labeled local evidence docs have any local path; tree clean |
-| T-DOC-01 | Release docs built | Verify acceptance plan/report, slides, final scope, video script, runbook links | Files present, consistent numbers/statuses, English, linked from README/final response |
-
-## 6. KPI acceptance targets and reporting rules
-
-| KPI | Target / reporting rule |
+| Reference | Version |
 |---|---|
-| Event Recall@IoU0.3 | Primary recall KPI; one-to-one match per query; report with IoU0.5, coverage and CCR alongside |
-| Complete Clip Rate (2 s) | Target ≥0.80 for clear single-event clips; strict variant reported separately (boundary ±2 s both ends) |
-| Temporal mIoU / coverage | Report exact matched-sample values; never infer from mocks |
-| False positives / review load | Report FP@0.3 and candidate seconds per video hour; recall-first tradeoff is visible |
-| Runtime / VRAM | Report cold vs warm load, first-clip, total, RTF, peak VRAM, OOM downgrades and failed windows; no like-for-like comparison across local/cloud without caveats |
-| Real-model evidence | Real GPU or live API only in KPI tables; historical runs clearly labelled with date and "not regenerated"; no full-set number without a full-set run |
-| Acceptance | Must-pass cases green; zero open critical/high defects; PARTIAL/BLOCKED rows explicitly signed off as scope limits |
+| Requirements Definition (IDs used in this plan) | v1.4, Dec 22 |
+| Design Description | v1.4, Dec 22 |
+| Customer meetings and emails (CM – CM4, CE – CE3, SM) | Oct 30 – Dec 18 |
+| Developer test plan (automated levels) | v2.0, Dec 19 |
+| Executed developer acceptance run | Dec 18–19 |
+| Installation and user manuals, export format | Dec 19 |
+| Final MVP scope and future work | Dec 19 |
 
-## 7. Repeatable execution commands
+## 2. Test levels
+
+**1 · Automated regression**
+
+- Backend, frontend, engine, end-to-end and browser tests, run in CI
+- Run by the team before every session
+- Entry criterion: all green on the build under test
+
+**2 · Customer acceptance tests**
+
+- AT-01 to AT-36, run in the interface
+- By the customer, or with the customer and a team guide
+- Main evidence that each requirement is met
+
+**3 · Review and inspection**
+
+- What the interface cannot show: KPIs, engine, password storage, data location
+- Scope deferrals signed by the customer
+- Customer signs the interpretation
+
+## 3. Roles, environment and data
+
+| Role | Person | Task |
+|---|---|---|
+| Test owner | Judith Perez (PO) | Prepares, records, collects signatures |
+| Tester | Gordan Kreković (customer) | Runs or watches each test, decides pass/fail |
+| Release lead | Antonio Calvache Vidal | Build under test, CI, release notes |
+| Guides | One team member per area | Explain the steps, prepare data |
+| Recorder | Aslı Sümen (SM) | Result sheet: date, build, result, evidence |
+
+**Environment and data**
+
+- Fresh instance, isolated data folder, sign-in required, worker running
+- Models: mock (workflow), VideoJev-4B on GPU, Gemini with key
+- Accounts: Ada (Admin), Dora and Dan (Dataset Admins), Anna and Bruno (Annotators)
+- Public videos only: 3 HD 5-min MP4, 1 extra, 1 of 30 min, 1 .mov, 1 fake file, 20+ short clips, 1 with a repeated action
+- Chrome, Firefox, Edge on desktop; Android and iPhone
+
+## 4. Entry and exit criteria, results and severity
+
+**Entry**
+
+- Release commit on main, CI green
+- Database at the single migration head
+- Instance, accounts and data ready
+- Dry run of every procedure done by the team
+
+**Exit**
+
+- Every Must test PASS, or PASS WITH LIMITATION accepted in writing
+- No open Blocker or Critical defect
+- Deferrals and KPI interpretation signed
+- Evidence stored in docs/evidence
+
+**Results and severity**
+
+- PASS · PASS WITH LIMITATION · FAIL · BLOCKED · DEFERRED
+- Blocker: data loss, leak, unusable flow
+- Critical: security, access, wrong export
+- Major: workaround exists · Minor: cosmetic
+- Each result: date, tester, build, evidence, defect ID
+
+## 5. Schedule
+
+| Date | Activity | Who |
+|---|---|---|
+| Dec 21 | Team review of the plan | Whole team |
+| Dec 21 – 24 | Dry run of every procedure; fixes of known deviations | Team, test guides |
+| Dec 25 | Acceptance Test Plan uploaded | Product Owner |
+| Session to agree | Execution of AT-01 to AT-36 with the customer | Customer, PO, guides |
+| Jan 4, 2027 | Acceptance Test Report | Product Owner, Scrum Master |
+| Jan 8, 2027 | MVP hand-over, KPI review and sign-off with the customer | Customer, team |
+| Jan 12, 2027 | Final presentation | Whole team |
+
+## 6. List of tests
+
+"Expected on current build" reflects `main` on 2026-12-22 (code review, tests not re-run).
+
+| ID | Test name | Tested requirements | Priority | Expected on current build |
+|---|---|---|---|---|
+| AT-01 | Sign in and sign out | USR-1, NFR-12 | Must | Ready |
+| AT-02 | Invitation by the Administrator | USR-5, USR-2, NFR-11 | Must | Ready (link shared by hand) |
+| AT-03 | Invitation by a Dataset Administrator | USR-4, USR-5 | Should | Deviation: Annotators only |
+| AT-04 | Role permissions | USR-2, DS-1, PR-1, PR-4, EXP-1 | Must | Ready |
+| AT-05 | Dataset assignment and visibility | USR-3, USR-4, DS-2 | Must | Ready |
+| AT-06 | Password reset | USR-6, NFR-11, NFR-12 | Should | Limitation: admin link, no email |
+| AT-07 | Deactivation and role change | USR-7 | Should | Ready (Administrator only) |
+| AT-08 | Sign-out after inactivity | NFR-13 | Should | Ready (2 h) |
+| AT-09 | Failed sign-in limit | NFR-14 | Should | Defect: lock reveals account |
+| AT-10 | Dataset and HD video upload | DS-1, DS-2, DS-4, NFR-4 | Must | Deviation: non-MP4 accepted |
+| AT-11 | One dataset per video | DS-6 | Must | To verify in dry run |
+| AT-12 | Videos added to a dataset with searches | DS-7 | Should | Deviation: manual per search |
+| AT-13 | Long video (30 min) | DS-5, ENG-13, NFR-3 | Could | Ready; VideoJev-4B to run |
+| AT-14 | Search in the background | DS-3, PR-1, DET-2, DET-3, DET-5 | Must | Ready |
+| AT-15 | Several prompts, prompt reuse | PR-1, PR-2 | Must | Limitation: reuse, no edit |
+| AT-16 | Prompt title | PR-3 | Could | To verify in dry run |
+| AT-17 | Improve prompt | PR-4, NFR-8 | Could | Ready (Gemini key) |
+| AT-18 | Cancel, failure, restart | NFR-9, DET-3, DET-6, ENG-9 | Should | Ready |
+| AT-19 | Candidate preview and playback | REV-1 | Must | Ready |
+| AT-20 | Adjust timestamps | REV-2, REV-6, DET-2, ENG-7 | Must | Ready |
+| AT-21 | Decisions, progress, score | REV-3, REV-4, DET-4 | Must | Ready |
+| AT-22 | Independent annotations | REV-5 | Must | Ready |
+| AT-23 | Outdated save refused | REV-5, NFR-13 | Must | Ready |
+| AT-24 | One list, status filter, 20+ videos | NFR-7 | Must | Ready; scale not tested |
+| AT-25 | Review on a phone | NFR-2 | Could | Emulated phone only |
+| AT-26 | Export | EXP-1, EXP-2, EXP-5 | Must | Deviation: negatives always in |
+| AT-27 | Desktop browsers | NFR-1 | Must | Chrome only so far |
+| AT-28 | Processing time | NFR-3 | Must | Partial evidence |
+| AT-29 | Detection quality (KPIs) | NFR-5, DET-1 | Must | Partial evidence |
+| AT-30 | Detection engine requirements | ENG-1 to ENG-13 | Must/Should | Evidence review |
+| AT-31 | Replaceable model | NFR-6, ENG-10, DET-1 | Should | Ready |
+| AT-32 | Data protection | NFR-8, ENG-12 | Must | Ready; deployment open |
+| AT-33 | Installation by an outsider | NFR-10 | Must | Not repeated yet |
+| AT-34 | Password and link storage | NFR-11 | Must | Ready |
+| AT-35 | Scope confirmation | EXP-3, EXP-4, SRCH-1, US-6, US-7 | Could | Deferred |
+| AT-36 | End-to-end walkthrough | US-1 to US-5 | Must | Ready |
+
+## 7. Test specifications
+
+| Test | Requirements | Procedure (summary) | Pass if |
+|---|---|---|---|
+| AT-01 Sign in and sign out | USR-1, NFR-12, US-5 | Open the app without a session; sign in as Ada with email; open a dataset in two tabs; sign out in tab 1; reopen the dataset URL; act in tab 2 | Only the sign-in page before sign-in; email, no username; after sign-out both tabs refused, no data shown |
+| AT-02 Invitation by the Administrator | USR-5, USR-2, NFR-11 | Ada: Users → Invite user (Dora, Dataset Admin); open the link from the email or copy it: 7-character password, then 8+; open link again; invite Anna as Annotator | Three roles offered; invitation emailed (or link shared); short password refused; account created with its role; used link refused |
+| AT-03 Invitation by a Dataset Administrator | USR-4, USR-5 | Dora: dataset → Members → Invite new user; invite Bruno (Annotator), Dan (Dataset Admin); try Administrator | Annotator and Dataset Admin invited; Administrator not offered or refused |
+| AT-04 Role permissions | USR-2, DS-1, PR-1, PR-4, EXP-1 | Anna opens the dataset, looks for upload, New search, Improve prompt, Export; types Export, Users, Benchmarks URLs; Dora opens Users and Benchmarks | Anna: no upload, search, prompt or export, URLs refused; Dora refused on Admin pages; Ada sees all |
+| AT-05 Dataset assignment | USR-3, USR-4, DS-2 | Ada creates Kitchen and Driving, adds Dora and Anna to Kitchen at once; both sign in; Dora creates Warehouse, opens Driving by URL; Ada removes Anna | Anna sees Kitchen only; Dora sees Kitchen and Warehouse, Driving refused; after removal Anna loses Kitchen, her decisions kept |
+| AT-06 Password reset | USR-6, NFR-11, NFR-12 | Anna signed in (tab A); Forgot password, or Ada: Users → Reset password; set new password; open link again; act in tab A; sign in old/new | Link received by email or shared by the Administrator; works once; tab A signed out; old password refused, new works |
+| AT-07 Deactivation and role change | USR-7 | Ada: Users → change a role, deactivate Bruno; Bruno tries to sign in; Ada reactivates him; Dora looks for these actions | Bruno cannot sign in until reactivated; annotations kept; not available to Dataset Admins |
+| AT-08 Sign-out after inactivity | NFR-13 | Instance with 120 s limit; Anna edits a candidate without saving, waits 150 s on the Datasets list, clicks; signs in again; control run with a click every 60 s | Message: signed out after inactivity; old session refused; unsaved change offered back; control session stays active; default 2 h |
+| AT-09 Failed sign-in limit | NFR-14 | Instance with 1-min block: Bruno's email with 5 wrong passwords, then the right one; after the block, sign in; 6 attempts with an unknown email; compare messages | 6th attempt refused even with right password; works after the block; same message for existing and unknown email |
+| AT-10 Dataset and HD upload | DS-1, DS-2, DS-4, NFR-4, US-1 | Dora creates Kitchen with a name only; uploads three 5-min MP4 (720p, 1080p); uploads a text file named .mp4, then a .mov | Videos ready, listed with duration and resolution; fake file refused with a clear message; .mov refused (MP4 only) |
+| AT-11 One dataset per video | DS-6 | Upload a Kitchen video into Driving, with the same name and with another name; run a search in each dataset | A video belongs to one dataset; a copy under another name is a separate video; no results across datasets |
+| AT-12 Videos added to a dataset with searches | DS-7, US-1 | Kitchen has two searches; Dora uploads one more video; cancels the confirmation, then confirms; opens each search | Confirmation asked; each search runs on the new video only, same prompt; earlier results kept |
+| AT-13 Long video (30 min) | DS-5, ENG-13, NFR-3 | Upload a 30-min MP4; search with mock, then VideoJev-4B on GPU; record time and peak GPU memory | Video ready; search done; candidates within the video; no stop on GPU memory |
+| AT-14 Search in the background | DS-3, PR-1, DET-2, DET-3, DET-5, US-2 | Dora: Kitchen → New search; long free-text prompt; mock; Run search; close the tab; return after 2 min; open Stages; review finished videos while others run | Long prompt accepted; status kept after closing; progress per video and search; candidates of finished videos reviewable; start/end in min:s |
+| AT-15 Several prompts, reuse | PR-1, PR-2 | Run a second prompt on Kitchen; from the first search, start a new search with its prompt changed | Searches listed separately with their own candidates; an earlier prompt can be reused and changed |
+| AT-16 Prompt title | PR-3 | Run a prompt over 60 characters without title, and one with a typed title; look at lists and review; open the full prompt | Short title (first words or typed); full prompt shown on demand |
+| AT-17 Improve prompt | PR-4, NFR-8 | Type a short prompt → Improve prompt → Discard; again with guidance → Apply; run; retry without key or network | Discard keeps the text, Apply replaces it; same event, nothing added; error keeps the prompt; only text sent to Gemini |
+| AT-18 Cancel, failure, restart | NFR-9, DET-3, DET-6, ENG-9 | Cancel a search on three videos; Retry (also with VideoJev-4B); run with Gemini and no key; fix and restart | Shown as Canceled; finished videos keep candidates; Retry completes, VideoJev-4B from saved progress; readable error, restart without new upload |
+| AT-19 Preview and playback | REV-1, US-3 | Open the review; check thumbnails; select a candidate; Play selected interval, Play full context; move before and after | Every row has a thumbnail or a placeholder; full video plays from the start time; interval playback stops at the end |
+| AT-20 Adjust timestamps | REV-2, REV-6, DET-2, ENG-7 | Step frame by frame, Set Start and Set End; switch Frames / Seconds; try end before start; accept, reload; export and measure the clip | Times shown in min:s and kept after reload; end before start cannot be saved; clip matches the corrected times, margin stored separately |
+| AT-21 Decisions, progress, score | REV-3, REV-4, DET-4 | Accept 1, reject 2, read counter; change 2; Clear decision on 1; filter by status, sort by score | Counter follows each action; decision can be changed; cleared = unreviewed, not rejected; sort by score works |
+| AT-22 Independent annotations | REV-5, US-3 | Anna and Bruno open the same candidate C; Anna accepts, Bruno rejects; Dora (Dataset Admin) opens it; all reload | Each user sees only their own decision; nobody is blocked or overwritten; administrators cannot see or change others’ decisions |
+| AT-23 Outdated save refused | REV-5, NFR-13, US-3 | Anna opens C in tabs A and B; accepts in A; rejects in B (old version) | B refused, "Your draft is preserved"; A not overwritten; B offers to reuse or discard the draft |
+| AT-24 One list, 20+ videos | NFR-7, US-3 | Upload 20+ short videos; run one search; open the review; use the status filter | One list with the number of videos; filter works; every candidate reachable; no filter by video |
+| AT-25 Review on a phone | NFR-2 | On Chrome for Android and Safari for iPhone: sign in, play a candidate, adjust times, accept | No horizontal scrolling; controls reachable by finger; decision saved |
+
+### Export (AT-26)
+
+| Step | Procedure |
+|---|---|
+| Preconditions | Kitchen has one accepted, one rejected and one unreviewed candidate, and candidate C accepted by one user and rejected later by another |
+| 1 | Dora: Export → Kitchen → OpenLABEL, default options → Create export → Download |
+| 2 | Repeat including rejected and unreviewed candidates; then ActivityNet and THUMOS formats |
+| 3 | Unzip; open openlabel.json, manifest.json, labels.csv; play the clips (optional schema check script) |
+| 4 | In a dataset with nothing reviewed, try to export with the default options |
+
+Pass if:
+
+- OpenLABEL 1.0.0 JSON in the ZIP; dataset, video, prompt, start, end and status match the interface
+- One action can have several intervals
+- Rejected and unreviewed only in step 2; rejected marked as negatives
+- C follows the latest saved decision (step 2: once, with 2 annotations)
+- No reviewer name or email in the files
+- Step 4 refused with a clear message; Annotators cannot export (AT-04)
+
+### Non-functional, platform, scope and end-to-end
+
+| Test | Requirements | Procedure (summary) | Pass if |
+|---|---|---|---|
+| AT-27 Desktop browsers | NFR-1 | Run AT-01, AT-14, AT-19, AT-21 and AT-26 in current Chrome, Firefox and Edge | Same results in each browser; no blocking display problem |
+| AT-28 Processing time | NFR-3, US-2 | Search with VideoJev-4B on the reference dataset agreed with the customer; record the time to all candidates | Done within 24 hours |
+| AT-29 Detection quality | NFR-5, DET-1 | Review Admin → Benchmarks and the model evaluation with the customer; compare with RD §4.9 targets; optional live search on a customer-like video | Each KPI measured and reported against its target; missed target reported as not passed; customer signs |
+| AT-31 Replaceable model | NFR-6, ENG-10, DET-1 | Same prompt and dataset with mock, Gemini, then VideoJev-4B | Only the model choice changes; review and export unchanged; unavailable model shown as such |
+| AT-32 Data protection | NFR-8, ENG-12 | Checklist with the customer: where videos, database and exports are stored; what goes to Gemini; VideoJev-4B offline; public data only | Customer confirms the deployment or records conditions |
+| AT-33 Installation by an outsider | NFR-10 | A supervisor or the customer installs on a clean machine with the installation manual only, then runs AT-01 | App runs and AT-01 passes without help; time and problems recorded |
+| AT-34 Password and link storage | NFR-11 | Show the users table, stored invitation and reset tokens, and the tests for reuse and 48 h expiry | No password or token in clear text; used or expired link refused |
+| AT-35 Scope confirmation | EXP-3, EXP-4, SRCH-1, US-6, US-7 | PO lists the requirements not delivered and the final scope document | Customer signs each deferral; an item not accepted is a FAIL |
+| AT-36 End-to-end walkthrough | US-1 to US-5 | Customer alone: sign in, dataset, 3 uploads, search, review 5 candidates, invite, export; then a 1–5 questionnaire (help needed, ease, speed, export usable, own videos) | Loop completed, no Blocker or Critical defect; mean score ≥ 4 |
+
+### Detection quality (AT-29)
+
+| KPI (RD v1.4 §4.9) | Target | Evidence available |
+|---|---|---|
+| Complete clip rate | ≥ 0.85 | 53 held-out videos (Dec 4): 0.79 cooking · 0.87 driving |
+| Event recall (fully watched sample) | ≥ 0.85 | To measure on the agreed sample; Dec 4 coverage 0.903 · 0.895 |
+| R@IoU 0.5 (also 0.3 and 0.7) | ≥ 0.70 | Dec 4: R@IoU 0.3 = 0.863 · 0.475; IoU 0.5 on the full set to report |
+| Precision (accept rate) | Reported | From the customer review in AT-36 |
+| Boundary adjustment | Reported | From the customer review in AT-36 |
+
+### Detection engine requirements (AT-30)
+
+| ENG | What is shown | Pass if |
+|---|---|---|
+| 1 | Engine configuration and model card | Pretrained model used as published, no training |
+| 2 | One run with two prompts | Each prompt reported separately |
+| 3 | Search on a video with a repeated action | Each occurrence is a candidate |
+| 4 | Run metrics of the 10-minute video | Every second covered; gaps reported |
+| 5 | Candidate times vs original video | Seconds of the original; alignment recorded |
+| 6 | Candidate at the edge of a video | Flagged for review, with the reason |
+| 7 | Exported clip and metadata (AT-20) | Cut from the original; margin stored apart |
+| 8 | Stored window scores | Raw scores and sampling times kept |
+| 9 | Cancel and retry (AT-18) | Finished windows not redone; same event IDs |
+| 10 | Model and hardware profiles | Chosen by configuration, no hard-coded device |
+| 11 | Engine tests for GPU memory | Retry with fewer frames (down to 4), recorded |
+| 12 | VideoJev-4B run with the network off | Run completes; no video leaves the machine |
+| 13 | AT-13 | Long video processed window by window |
+
+## 8. Coverage
+
+| Item | Tests |
+|---|---|
+| DS-1 | AT-04, AT-10 |
+| DS-2 | AT-05, AT-10 |
+| DS-3 | AT-14 |
+| DS-4 | AT-10 |
+| DS-5 | AT-13 |
+| DS-6 | AT-11 |
+| DS-7 | AT-12 |
+| PR-1 | AT-04, 14, 15 |
+| PR-2 | AT-15 |
+| PR-3 | AT-16 |
+| PR-4 | AT-04, AT-17 |
+| DET-1 | AT-29, AT-31 |
+| DET-2 | AT-14, AT-20 |
+| DET-3 | AT-14, AT-18 |
+| DET-4 | AT-21 |
+| DET-5 | AT-14 |
+| DET-6 | AT-18 |
+| REV-1 | AT-19 |
+| REV-2 | AT-20 |
+| REV-3 | AT-21 |
+| REV-4 | AT-21 |
+| REV-5 | AT-22, AT-23 |
+| REV-6 | AT-19, AT-20 |
+| EXP-1 | AT-04, AT-26 |
+| EXP-2 | AT-26 |
+| EXP-3 | AT-35 |
+| EXP-4 | AT-35 |
+| EXP-5 | AT-26 |
+| SRCH-1 | AT-35 |
+| USR-1 | AT-01 |
+| USR-2 | AT-02, AT-04 |
+| USR-3 | AT-05 |
+| USR-4 | AT-03, AT-05 |
+| USR-5 | AT-02, AT-03 |
+| USR-6 | AT-06 |
+| USR-7 | AT-07 |
+| NFR-1 | AT-27 |
+| NFR-2 | AT-25 |
+| NFR-3 | AT-13, AT-28 |
+| NFR-4 | AT-10 |
+| NFR-5 | AT-29 |
+| NFR-6 | AT-31 |
+| NFR-7 | AT-24 |
+| NFR-8 | AT-17, AT-32 |
+| NFR-9 | AT-18 |
+| NFR-10 | AT-33 |
+| NFR-11 | AT-02, 06, 34 |
+| NFR-12 | AT-01, AT-06 |
+| NFR-13 | AT-08, AT-23 |
+| NFR-14 | AT-09 |
+| ENG-1–13 | AT-30 (+13, 18, 20, 31, 32) |
+| US-1 | AT-10–12, 36 |
+| US-2 | AT-14–17, 28, 36 |
+| US-3 | AT-19–25, 36 |
+| US-4 | AT-26, AT-36 |
+| US-5 | AT-01–09, 36 |
+| US-6 | AT-35 |
+| US-7 | AT-35 |
+
+| Group | Items | Functional, review or inspection test | Scope confirmation (AT-35) |
+|---|---|---|---|
+| Functional requirements (DS, PR, DET, REV, EXP, SRCH, USR) | 36 | 33 | 3 (EXP-3, EXP-4, SRCH-1) |
+| Non-functional requirements (NFR) | 14 | 14 | 0 |
+| Engine requirements (ENG) | 13 | 13 | 0 |
+| User stories (US) | 7 | 5 | 2 (US-6, US-7) |
+| Total | 70 | 65 | 5 |
+
+## 9. Automated regression (entry gate)
+
+Results are from 2026-12-19 and must be re-run on the release commit.
+
+| Layer | What it checks | Last result (Dec 19) |
+|---|---|---|
+| Backend tests | API, roles and security matrix, review, export, auth, jobs | 511 passed, 9 skipped |
+| Frontend tests and build | Sessions, review helpers, frames, routes; strict TypeScript | 323 tests; build OK |
+| Engine tests | Time base, coverage, fusion, resume, memory, KPI scorer | 97 passed |
+| End-to-end smoke | Real video: upload, worker, clips, review, export ZIP | 26 / 26 |
+| Browser tests (Chromium) | Two reviewers, outdated save, UX, mobile 390×844 | 4 suites passed |
+| Visual check | Every critical screen: errors, overflow, broken images | 14 / 14 checks |
+| CI on the release commit | Backend, frontend, code scanning | Green |
+
+## 10. Known deviations
+
+| Requirement | RD v1.4 | Current build | Action |
+|---|---|---|---|
+| DS-1 | MP4 only | .mov, .m4v, .webm, .mkv also accepted | Restrict, or customer accepts |
+| DS-7 | Confirmation, then every search runs on the new videos | Started by hand, one search at a time | Customer accepts, or change |
+| USR-4, USR-5 | Dataset Admins invite Annotators and Dataset Admins | Annotators only; fix not merged | Merge before the session |
+| USR-5, USR-6 | Invitation and reset links sent by email | Links shared by hand; email not merged | Merge and configure SMTP |
+| NFR-14 | Message does not reveal whether the email exists | Only existing accounts report a lock | Fix before the session |
+| EXP-2 | Rejected optional, left out by default | Always exported; change not merged | Merge before the session |
+| NFR-1, NFR-2 | Chrome, Firefox, Edge; phones | Chromium and emulated phone only | Run AT-25, AT-27 |
+| DS-6, PR-3 | Required | Not confirmed by the evidence | Check in the dry run |
+
+## 11. Repeatable execution commands
 
 ```powershell
 # Build + fast automated gates (repo root, Windows PowerShell)
@@ -145,23 +342,8 @@ video_grounding/.venv/bin/python -m pytest -q video_grounding/tests
 
 Browser QA uses `frontend/qa/browser.cjs` (auto-detects installed Chromium/Chrome; `PLAYWRIGHT_CHROMIUM_EXECUTABLE` override or `ENGINE=chrome` supported). No packages or browsers are downloaded by this plan.
 
-## 8. Defect management and sign-off
+## 12. Defects and sign-off
 
-Severity: **Blocker** (data loss, leak, unusable flow) → stop; **Critical** (security/access violation, wrong export) → must fix before sign-off; **Major** (functional failure with workaround) → fix or client-approved waiver; **Minor** (cosmetic/copy). Every defect gets an ID, reproduction, owner, fix commit and re-test evidence. Sign-off is recorded at the Jan 4 review and Jan 8 Gordan check-in; the executed results belong in `docs/ACCEPTANCE_TEST_REPORT_2026-12.md`, never in this plan.
+Every defect gets an ID, reproduction, owner, fix commit and re-test evidence. Executed results belong in the acceptance test report, not in this plan.
 
-## 9. Planned verification schedule
-
-| Date | Activity | Owner / audience |
-|---|---|---|
-| Mon Dec 21, 10:30–11:30 | Review this plan and team walkthrough | DSD team |
-| Dec 21–24 | Execute fast/browser QA on merged `main`; log deviations | QA + team |
-| Dec 25 | Upload plan/supporting docs | Antonio |
-| Jan 4 | Acceptance review using executed report | Antonio / auditors |
-| Jan 8 | KPI + pipeline check-in with Gordan; review baseline/improved decision & benchmark contract | Antonio, Gordan |
-| Jan 12 | Final presentation live + subtitled demo video | Whole team, split speaking parts |
-
-
-Reference: [Final MVP Scope and Future Work](FINAL_MVP_SCOPE_AND_FUTURE_WORK.md).
-
-
-Reference: [Benchmark Adapter Evaluation Contract](BENCHMARK_ADAPTER_CONTRACT.md).
+Related: [Final MVP Scope and Future Work](FINAL_MVP_SCOPE_AND_FUTURE_WORK.md) · [Benchmark Adapter Evaluation Contract](BENCHMARK_ADAPTER_CONTRACT.md)
