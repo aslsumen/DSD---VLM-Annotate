@@ -18,6 +18,8 @@ import type {
   Candidate,
   DatasetExport,
   DatasetMember,
+  EmailService,
+  EmailTestResult,
   ExportCreated,
   Health,
   InvitationCreated,
@@ -567,6 +569,17 @@ export const api = {
   /** Admin-only verified benchmarks + plug-and-play adapter evaluation contract. */
   getAdminBenchmarks: (signal?: AbortSignal): Promise<AdminBenchmarks> =>
     request<AdminBenchmarks>("/admin/benchmarks", { signal }),
+
+  /** Administrator Email page: delivery settings (read-only) and the outbox. */
+  getEmailService: (signal?: AbortSignal): Promise<EmailService> =>
+    request<EmailService>("/admin/email", { signal }),
+
+  /** Sends one email now, bypassing the queue; errors carry the mail server's answer. */
+  sendTestEmail: (to: string): Promise<EmailTestResult> =>
+    request<EmailTestResult>("/admin/email/test", { method: "POST", body: { to } }),
+
+  clearFailedEmails: (): Promise<{ removed: number }> =>
+    request<{ removed: number }>("/admin/email/failed", { method: "DELETE" }),
 
   /**
    * Probe used at start-up: succeeds when the deployment does not require a

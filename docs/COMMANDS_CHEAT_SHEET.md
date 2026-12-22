@@ -237,7 +237,7 @@ With `VLM_EMAIL_BACKEND` configured (INSTALLATION_MANUAL §5.3), from `backend/`
 ../.venv/bin/python -m app.cli email-status                           # queued / sending / failed counts and latest errors
 ```
 
-Windows: `..\.venv\Scripts\python.exe -m app.cli ...`. The worker sends queued emails; `email-status` never prints a body or a link.
+Windows: `..\.venv\Scripts\python.exe -m app.cli ...`. The worker sends queued emails; `email-status` never prints a body or a link. In the web app, Administrators see the same checks on the **Email** page (`#/email`).
 
 ---
 

@@ -303,6 +303,68 @@ class HealthOut(BaseModel):
     email_delivery: bool = False
 
 
+class EmailSmtpOut(BaseModel):
+    """The SMTP settings the API was started with. The password is never returned."""
+
+    host: str
+    port: int
+    security: Literal["starttls", "ssl", "none"]
+    username: str | None
+    timeout_seconds: float
+
+
+class EmailQueueOut(BaseModel):
+    pending: int = 0
+    sending: int = 0
+    failed: int = 0
+
+
+class EmailIssueOut(BaseModel):
+    """An email that failed at least once. Its body, which holds the link, is never returned."""
+
+    id: int
+    kind: str
+    recipient: str
+    status: Literal["pending", "sending", "failed"]
+    attempts: int
+    last_error: str
+    updated_at: datetime
+    #: When a pending email is tried again; null once it is sending or given up.
+    next_attempt_at: datetime | None
+
+
+class EmailServiceOut(BaseModel):
+    enabled: bool
+    backend: Literal["disabled", "smtp", "console", "custom"]
+    #: The ``package.module:Class`` of a custom sender.
+    custom_backend: str | None
+    mail_from: str | None
+    public_url: str | None
+    smtp: EmailSmtpOut | None
+    max_attempts: int
+    templates_overridden: bool
+    queue: EmailQueueOut
+    #: The oldest due email; long-waiting ones suggest the worker is not running.
+    oldest_due_at: datetime | None
+    delivery_late: bool
+    #: Latest failures first, at most 20.
+    issues: list[EmailIssueOut]
+
+
+class EmailTestRequest(BaseModel):
+    to: str = Field(min_length=3, max_length=320)
+
+
+class EmailTestOut(BaseModel):
+    to: str
+    #: How it was sent, e.g. ``smtp mail.example.com:587 (starttls)``.
+    sender: str
+
+
+class EmailFailedCleared(BaseModel):
+    removed: int
+
+
 class ErrorOut(BaseModel):
     code: str
     message: str

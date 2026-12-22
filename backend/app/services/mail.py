@@ -28,7 +28,7 @@ from datetime import datetime, timedelta
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid, parseaddr
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 from urllib.parse import quote
 
 from sqlalchemy import delete, func, select, update
@@ -59,6 +59,8 @@ TEMPLATE_VARIABLES: dict[str, dict[str, str]] = {
 
 #: A claimed row whose worker died mid-send goes back to the queue after this.
 SENDING_TIMEOUT = timedelta(minutes=10)
+#: A due email still waiting after this suggests the worker is stopped or stuck.
+DELIVERY_LATE_AFTER = timedelta(minutes=5)
 BACKOFF_FIRST = timedelta(seconds=30)
 BACKOFF_MAX = timedelta(hours=1)
 
@@ -462,3 +464,73 @@ def outbox_summary(session: Session) -> dict[str, int]:
         ).all()
     )
     return {status.value: counts.get(status, 0) for status in OutboxEmailStatus}
+
+
+def backend_kind(settings: Settings) -> str:
+    """``disabled``, ``smtp``, ``console`` or ``custom`` (a ``package.module:Class``)."""
+    if not settings.email_enabled:
+        return "disabled"
+    return settings.email_backend if settings.email_backend in ("smtp", "console") else "custom"
+
+
+def email_service_status(
+    session: Session, settings: Settings, *, issues: int = 20, now: datetime | None = None
+) -> dict[str, Any]:
+    """What the Administrator's Email page shows: settings without secrets, and the queue.
+
+    Reads the settings only: no sender is built, so a custom class is never run here.
+    """
+    now = now or utcnow()
+    kind = backend_kind(settings)
+    oldest_due = session.scalar(select(func.min(OutboxEmail.next_attempt_at)).where(*_due(now)))
+    rows = session.scalars(
+        select(OutboxEmail)
+        .where(OutboxEmail.last_error.is_not(None))
+        .order_by(OutboxEmail.updated_at.desc(), OutboxEmail.id.desc())
+        .limit(issues)
+    ).all()
+    return {
+        "enabled": settings.email_enabled,
+        "backend": kind,
+        "custom_backend": settings.email_backend if kind == "custom" else None,
+        "mail_from": settings.mail_from if settings.email_enabled else None,
+        "public_url": settings.public_url,
+        "smtp": {
+            "host": settings.smtp_host or "",
+            "port": settings.resolved_smtp_port,
+            "security": settings.smtp_security,
+            "username": settings.smtp_username or None,
+            "timeout_seconds": settings.smtp_timeout_seconds,
+        }
+        if kind == "smtp"
+        else None,
+        "max_attempts": settings.email_max_attempts,
+        "templates_overridden": settings.email_template_dir is not None,
+        "queue": outbox_summary(session),
+        "oldest_due_at": oldest_due,
+        "delivery_late": oldest_due is not None and oldest_due <= now - DELIVERY_LATE_AFTER,
+        "issues": [
+            {
+                "id": row.id,
+                "kind": row.kind,
+                "recipient": row.recipient,
+                "status": row.status,
+                "attempts": row.attempts,
+                "last_error": row.last_error or "",
+                "updated_at": row.updated_at,
+                "next_attempt_at": row.next_attempt_at
+                if row.status == OutboxEmailStatus.pending
+                else None,
+            }
+            for row in rows
+        ],
+    }
+
+
+def clear_failed_emails(session: Session) -> int:
+    """Delete the given-up emails. They hold no link, so nothing can be resent from them."""
+    removed = session.execute(
+        delete(OutboxEmail).where(OutboxEmail.status == OutboxEmailStatus.failed)
+    ).rowcount
+    session.commit()
+    return removed or 0

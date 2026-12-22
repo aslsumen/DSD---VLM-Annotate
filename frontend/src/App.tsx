@@ -12,6 +12,7 @@ import {
 import { BenchmarksPage } from "./pages/BenchmarksPage";
 import { DatasetPage } from "./pages/DatasetPage";
 import { DatasetsPage } from "./pages/DatasetsPage";
+import { EmailPage } from "./pages/EmailPage";
 import { ExportPage } from "./pages/ExportPage";
 import { NewSearchPage } from "./pages/NewSearchPage";
 import { ReviewPage } from "./pages/ReviewPage";
@@ -37,8 +38,8 @@ function MessagePage({ title, body }: { title: string; body: string }) {
 /** Pages reserved to Administrators and Dataset Administrators (Requirements 3.2). */
 const MANAGER_ROUTES: Route["name"][] = ["newSearch", "export", "users"];
 
-/** Admin-only screens: Benchmarks is read-only verified evidence, never editable. */
-const ADMIN_ROUTES: Route["name"][] = ["benchmarks"];
+/** Admin-only screens: Benchmarks is read-only verified evidence; Email shows delivery and sends a test. */
+const ADMIN_ROUTES: Route["name"][] = ["benchmarks", "email"];
 
 function Routed() {
   const route = useRoute();
@@ -90,7 +91,11 @@ function Routed() {
     page = (
       <MessagePage
         title="Administrators only"
-        body="Model benchmarks and the plug-and-play evaluation contract are read-only evidence for Administrators."
+        body={
+          route.name === "email"
+            ? "Email delivery settings and the email queue are shown to Administrators only."
+            : "Model benchmarks and the plug-and-play evaluation contract are read-only evidence for Administrators."
+        }
       />
     );
   } else if (MANAGER_ROUTES.includes(route.name) && !session.canManage) {
@@ -125,6 +130,9 @@ function Routed() {
         break;
       case "benchmarks":
         page = <BenchmarksPage />;
+        break;
+      case "email":
+        page = <EmailPage />;
         break;
       default:
         page = (

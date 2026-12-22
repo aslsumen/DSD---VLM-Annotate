@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 
 exports.publicUrl = 'http://qa.invalid';
 
-exports.runEmail = async function runEmail({server: s, context, open, login, head, password}) {
+exports.runEmail = async function runEmail({server: s, context, open, login, head, password, dbEdit}) {
   const admin = await login(s);
   // Clear any setup mail before testing the new invitation.
   await s.worker('--drain');
@@ -78,4 +78,41 @@ exports.runEmail = async function runEmail({server: s, context, open, login, hea
     assert.ok(!stderr.includes('DEV email'), 'an unknown address receives nothing');
   });
   console.log('PASS emailed invitation and reset links work; an unknown address gets the same answer and no email');
+
+  // Administrator Email page: read-only settings, a test email, failures and clearing them.
+  await dbEdit(s, "insert into email_outbox (kind, recipient, subject, status, attempts, next_attempt_at, last_error, created_at, updated_at) " +
+    "values ('invitation', 'bounced@example.test', 'You are invited', 'failed', 6, datetime('now'), 'SMTPRecipientsRefused: mailbox unavailable', datetime('now'), datetime('now'))");
+  await context(async (_, p) => {
+    await open(s, p, '#/', admin);
+    await p.getByRole('link', {name: 'Email', exact: true}).click();
+    await head(p, 'Email').waitFor();
+    const facts = p.locator('dl.facts');
+    await facts.getByText('Worker log only (development, nothing is sent)').waitFor();
+    await facts.getByText('http://qa.invalid').waitFor();
+    assert.equal(await p.locator('input[type=password]').count(), 0, 'settings are read-only');
+    await p.getByRole('cell', {name: 'bounced@example.test'}).waitFor();
+    await p.getByText('Given up after 6 attempts').waitFor();
+    await p.getByText('SMTPRecipientsRefused: mailbox unavailable').waitFor();
+    await shot(p, 'email-page');
+
+    const to = p.getByLabel('Send a test email to');
+    assert.equal(await to.inputValue(), 'phase3b-admin@example.test', 'defaults to the signed-in Administrator');
+    await to.fill('ops@example.test');
+    await p.getByRole('button', {name: 'Send test email'}).click();
+    await p.getByText('Test email accepted').waitFor();
+    await p.getByText('console (worker log)', {exact: false}).waitFor();
+
+    await p.getByRole('button', {name: 'Clear 1 given-up email'}).click();
+    await p.getByRole('status').getByText('Cleared 1 given-up email.').waitFor();
+    await p.getByText('No email has failed.').waitFor();
+    assert.equal(await p.getByRole('cell', {name: 'bounced@example.test'}).count(), 0);
+  });
+  const viewer = (await s.json('post', '/auth/login', 200, {data: {email: newcomer, password: newPassword}})).access_token;
+  await context(async (_, p) => {
+    await open(s, p, '#/email', viewer);
+    await head(p, 'Administrators only').waitFor();
+    assert.equal(await p.getByRole('link', {name: 'Email', exact: true}).count(), 0);
+  });
+  await s.call('get', '/admin/email', 403, {headers: {authorization: 'Bearer ' + viewer}});
+  console.log('PASS the Email page shows the settings, sends a test email and clears given-up emails, for Administrators only');
 };

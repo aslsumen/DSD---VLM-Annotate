@@ -18,7 +18,9 @@ MVP**: no managed cloud deployment, bundled mail server or full Verifier workflo
   `c6e2a8f4b1d3`) and sent by the worker, with retries and backoff. Migration `d81f4b52a7ce` associates each
   message with its link so the worker can skip expired or revoked links. See INSTALLATION_MANUAL §5.3.
 - Operators check their settings with `python -m app.cli send-test-email --to ...` and the queue with
-  `python -m app.cli email-status`. `GET /api/v1/health` reports `email_delivery`. Wording and branding can be
+  `python -m app.cli email-status`. Administrators also have an **Email** page (`#/email`): the settings in
+  read-only form (never the SMTP password), the queue and its latest failures, a warning when emails wait for a
+  stopped worker, a test email and a button to clear given-up emails. `GET /api/v1/health` reports `email_delivery`. Wording and branding can be
   changed with `VLM_EMAIL_TEMPLATE_DIR`; an HTTP mail API can be plugged in as a custom sender class.
 - Incomplete settings stop the API and the worker at startup with a message naming the missing variable.
 

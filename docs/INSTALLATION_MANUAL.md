@@ -360,6 +360,11 @@ or credentials). `python -m app.cli email-status` shows how many emails are queu
 the latest errors; it never prints a body or a link. A given-up email cannot be resent: create a new invitation
 or reset link.
 
+Administrators see the same information in the web app under **Email** (`#/email`): the settings the API runs
+with (never the password), the queue, the latest failures with the mail server's answer, a warning when emails wait
+more than 5 minutes (usually a stopped worker), a **Send test email** form and a button to clear given-up emails.
+The settings themselves are read-only there: change them in the environment and restart the API and the worker.
+
 **Templates.** Each email has three files in `backend/app/mail_templates/`: `<kind>.subject.txt`, `<kind>.txt`
 (plain text) and `<kind>.html`, for the kinds `invitation`, `password_reset` and `test`. To change the wording,
 the language or the branding, copy the files you want to change into a folder, edit them, and point

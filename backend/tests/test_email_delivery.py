@@ -685,3 +685,160 @@ def test_upgrade_recovers_identifiable_links_and_scrubs_old_subjects(tmp_path, s
         assert failed == ("failed", None, "Account notification", None)
         command.downgrade(config, "c6e2a8f4b1d3")
         assert "token_hash" not in {row[1] for row in conn.execute("PRAGMA table_info(email_outbox)")}
+
+
+# --------------------------------------------------------------------------- #
+# Administrator Email page: /admin/email
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture()
+def relay_client(settings: Settings, smtp: SmtpStub, probe, extractor):
+    """An email-enabled app whose SMTP relay requires a login."""
+    from fastapi.testclient import TestClient
+
+    smtp.state.credentials = ("relay-user", "relay-secret-value")
+    relay = _mail_settings(
+        settings, smtp_port=smtp.port, smtp_username="relay-user", smtp_password="relay-secret-value"
+    )
+    Base.metadata.drop_all(bind=db.engine)
+    Base.metadata.create_all(bind=db.engine)
+    with TestClient(create_app(relay, probe=probe, extractor=extractor)) as client:
+        yield client
+    Base.metadata.drop_all(bind=db.engine)
+
+
+def _admin_headers(client) -> dict[str, str]:
+    return auth_header(bootstrap_admin(client)["access_token"])
+
+
+def test_email_page_shows_the_settings_but_never_the_password(relay_client, smtp) -> None:
+    response = relay_client.get("/api/v1/admin/email", headers=_admin_headers(relay_client))
+    assert response.status_code == 200, response.text
+    assert "relay-secret-value" not in response.text
+    body = response.json()
+    assert body["enabled"] is True
+    assert body["backend"] == "smtp"
+    assert body["custom_backend"] is None
+    assert body["smtp"] == {
+        "host": "127.0.0.1",
+        "port": smtp.port,
+        "security": "none",
+        "username": "relay-user",
+        "timeout_seconds": 15.0,
+    }
+    assert body["mail_from"] == "VLM Annotate <noreply@example.com>"
+    assert body["public_url"] == "https://annotate.example.com"
+    assert body["max_attempts"] == 6
+    assert body["templates_overridden"] is False
+    assert body["queue"] == {"pending": 0, "sending": 0, "failed": 0}
+    assert (body["oldest_due_at"], body["delivery_late"], body["issues"]) == (None, False, [])
+
+
+def test_email_page_when_email_is_disabled(auth_client) -> None:
+    headers = _admin_headers(auth_client)
+    body = auth_client.get("/api/v1/admin/email", headers=headers).json()
+    assert (body["enabled"], body["backend"], body["smtp"], body["mail_from"]) == (False, "disabled", None, None)
+    refused = auth_client.post(
+        "/api/v1/admin/email/test", json={"to": "ops@example.com"}, headers=headers
+    )
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "EMAIL_DISABLED"
+
+
+def test_email_page_lists_failures_without_links_and_clears_given_up_ones(mail_client, mail_settings) -> None:
+    headers = _admin_headers(mail_client)
+    settings = mail_settings.model_copy(update={"email_max_attempts": 1})
+    given_up = _queue(settings)
+    with db.SessionLocal() as session:
+        # Its single attempt fails, so it is given up at once.
+        deliver_pending_emails(session, _FailingSender(OSError("connection refused")), settings)
+    retrying = _queue(mail_settings)
+    with db.SessionLocal() as session:
+        token_hint = session.get(OutboxEmail, retrying).body_text.rsplit("/", 1)[1][:20]
+        deliver_pending_emails(session, _FailingSender(OSError("timed out")), mail_settings)
+
+    response = mail_client.get("/api/v1/admin/email", headers=headers)
+    assert token_hint not in response.text and "reset-password/" not in response.text
+    body = response.json()
+    assert body["queue"] == {"pending": 1, "sending": 0, "failed": 1}
+    issues = {issue["id"]: issue for issue in body["issues"]}
+    assert issues[given_up]["status"] == "failed"
+    assert issues[given_up]["next_attempt_at"] is None
+    assert "connection refused" in issues[given_up]["last_error"]
+    assert issues[retrying]["status"] == "pending"
+    assert issues[retrying]["next_attempt_at"] is not None
+    assert "timed out" in issues[retrying]["last_error"]
+    assert issues[retrying]["recipient"] == "person@example.com"
+    assert issues[retrying]["kind"] == "password_reset"
+
+    cleared = mail_client.delete("/api/v1/admin/email/failed", headers=headers)
+    assert cleared.json() == {"removed": 1}
+    assert [row.id for row in _outbox()] == [retrying]  # a waiting retry is kept
+
+
+def test_email_page_warns_when_due_emails_wait_too_long(app, mail_settings) -> None:
+    email_id = _queue(mail_settings)
+    now = utcnow()
+    with db.SessionLocal() as session:
+        fresh = mail.email_service_status(session, mail_settings, now=now)
+        assert fresh["delivery_late"] is False and fresh["oldest_due_at"] is not None
+        later = now + mail.DELIVERY_LATE_AFTER + timedelta(seconds=1)
+        assert mail.email_service_status(session, mail_settings, now=later)["delivery_late"] is True
+        # A retry scheduled in the future is not late, only waiting.
+        session.get(OutboxEmail, email_id).next_attempt_at = later + timedelta(minutes=1)
+        session.commit()
+        waiting = mail.email_service_status(session, mail_settings, now=later)
+    assert (waiting["oldest_due_at"], waiting["delivery_late"]) == (None, False)
+
+
+def test_email_page_sends_a_test_email_and_reports_the_server_answer(relay_client, smtp) -> None:
+    headers = _admin_headers(relay_client)
+    sent = relay_client.post("/api/v1/admin/email/test", json={"to": " Ops@Example.com "}, headers=headers)
+    assert sent.status_code == 200, sent.text
+    assert sent.json() == {"to": "ops@example.com", "sender": f"smtp 127.0.0.1:{smtp.port} (none)"}
+    [received] = smtp.messages
+    assert received.recipients == ["ops@example.com"]
+    assert received.message["Subject"] == "VLM Annotate test email"
+    assert _outbox() == []  # sent at once, never queued
+
+    smtp.state.refuse.add("nobody@example.com")
+    refused = relay_client.post("/api/v1/admin/email/test", json={"to": "nobody@example.com"}, headers=headers)
+    assert refused.status_code == 502
+    assert refused.json()["code"] == "EMAIL_TEST_FAILED"
+    assert "SMTPRecipientsRefused" in refused.json()["message"]
+    assert "relay-secret-value" not in refused.text
+
+    smtp.state.credentials = ("relay-user", "another-password")
+    denied = relay_client.post("/api/v1/admin/email/test", json={"to": "ops@example.com"}, headers=headers)
+    assert denied.status_code == 502
+    assert "SMTPAuthenticationError" in denied.json()["message"]
+    assert "relay-secret-value" not in denied.text
+
+    invalid = relay_client.post("/api/v1/admin/email/test", json={"to": "not-an-address"}, headers=headers)
+    assert invalid.status_code == 422
+    assert invalid.json()["code"] == "INVALID_EMAIL"
+
+
+def test_email_page_is_for_administrators_only(mail_client) -> None:
+    from app.rate_limit import LIMITED_PATHS
+
+    admin = bootstrap_admin(mail_client)
+    people = {}
+    for role in ("dataset_admin", "annotator"):
+        address = f"{role.replace('_', '.')}@example.com"
+        created = invite_user(mail_client, admin["access_token"], address, role=role)
+        accept_invitation(mail_client, created["token"], password="invited-password")
+        people[role] = auth_header(login_user(mail_client, address, "invited-password")["access_token"])
+    calls = [
+        ("get", "/api/v1/admin/email", None),
+        ("post", "/api/v1/admin/email/test", {"to": "ops@example.com"}),
+        ("delete", "/api/v1/admin/email/failed", None),
+    ]
+    for method, path, body in calls:
+        kwargs = {"json": body} if body else {}
+        assert getattr(mail_client, method)(path, **kwargs).status_code == 401
+        for headers in people.values():
+            assert getattr(mail_client, method)(path, headers=headers, **kwargs).status_code == 403
+    # A test email reaches an outside server: it is rate-limited like sign-in.
+    assert "/api/v1/admin/email/test" in LIMITED_PATHS
