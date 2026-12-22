@@ -14,6 +14,13 @@
 
    A later dataset export includes the current decisions. Administrators and dataset administrators can download dataset exports. Managers can delete individual videos and their reviews.
 
+### Run an existing search on new videos
+
+Open the search and choose **Run on N new videos**. Return to the tab to refresh the count after an upload.
+The search keeps its prompt, model and review queue. It skips videos already included. Searches with an explicit
+selection and older searches without a recorded scope only accept later uploads. If the original settings are
+unavailable, start a new search. Elapsed time includes idle time between runs.
+
 ### Give people access to a dataset
 
 Administrators and Dataset Administrators open the dataset and use the **Members** section.

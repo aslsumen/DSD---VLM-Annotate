@@ -38,6 +38,16 @@ MVP**: no managed cloud deployment, mail transport or full Verifier workflow is 
   Annotators (`GET /api/v1/auth/users`); Administrator accounts are not listed to them. Annotators still get `403` and
   have no Users page.
 
+### Search extension (DS-7 / PB-52, 2026-12-21)
+
+- An existing search can now run on the videos uploaded to its dataset after it: `POST
+  /api/v1/datasets/{id}/searches/{search_id}/extend` (Administrator or Dataset Administrator) queues each new ready
+  video with the search's prompt, model and parameters, and the search page shows **Run on N new videos**. Processed
+  videos are not run again; `409 SEARCH_UP_TO_DATE` when nothing is new. `SearchDetailOut` gains `new_videos`. No
+  database migration.
+- Older searches only accept later uploads. If the previous jobs do not identify a single model and configuration,
+  extension returns `409 SEARCH_CONFIGURATION_UNAVAILABLE`. The user can start a new search instead.
+
 ### Security and configuration (breaking for explicitly open development scripts)
 
 - **Sign-in is fail-closed by default.** `Settings.auth_required` defaults `true`; `.env.example` sets

@@ -11,7 +11,9 @@ the video it was running on is deleted.
 
 from __future__ import annotations
 
+import sqlite3
 import uuid
+from contextlib import closing
 from datetime import timedelta
 
 import pytest
@@ -942,6 +944,38 @@ def test_deleting_every_video_settles_a_running_search_as_done(client) -> None:
     assert detail["error_message"] is None
 
 
+@pytest.mark.parametrize("failure", ["missing", "error"])
+def test_settle_releases_its_transaction_on_early_exit(client, monkeypatch, failure):
+    """Keep the original session open: closing it would hide a leaked writer."""
+    with db.SessionLocal() as session:
+        if failure == "error":
+            def fail(*args):
+                raise RuntimeError("interrupted derivation")
+
+            monkeypatch.setattr(pipeline, "_recompute_search_status", fail)
+            with pytest.raises(RuntimeError, match="interrupted derivation"):
+                pipeline._settle_search_status(session, 123456)
+        else:
+            assert pipeline._settle_search_status(session, 123456) is None
+        if db.engine.dialect.name == "sqlite":
+            # Use a private connection so a zero timeout cannot leak into the pool.
+            with closing(sqlite3.connect(db.engine.url.database, timeout=0)) as peer:
+                peer.execute("BEGIN IMMEDIATE")
+        assert not session.in_transaction()
+
+
+def test_missing_search_does_not_end_the_callers_transaction(client):
+    dataset = _create_dev_dataset(client)["id"]
+    search = _launch_search(client, dataset)["id"]
+    with db.SessionLocal() as session:
+        session.execute(update(Search).where(Search.id == search).values(title="uncommitted"))
+        assert pipeline._settle_search_status(session, 123456, commit=False) is None
+        assert session.in_transaction()
+        assert session.get(Search, search).title == "uncommitted"
+        session.rollback()
+    assert _search_detail(client, search)["title"] != "uncommitted"
+
+
 def test_concurrent_completion_settles_the_search(client, monkeypatch) -> None:
     """The aggregate must be derived from committed rows, not a pre-write snapshot.
 
@@ -1255,8 +1289,8 @@ def test_reconcile_does_not_overwrite_a_newer_result(client, monkeypatch) -> Non
 def test_reconcile_settles_a_terminal_parent_after_interrupted_retry(client, terminal) -> None:
     """A terminal Search with a restarted video is drift, even if the child is fine.
 
-    ``retry_search`` commits the replacement job and its row before it settles the
-    aggregate, so a kill in between leaves ``failed`` on a Search whose only video is
+    Older builds committed the replacement job and its row before settling the
+    aggregate, so an interruption could leave a terminal Search with a video
     ``queued`` again.  The child already matches its job, so nothing else in the sweep
     sees it -- and a caller would be told the database was consistent.
     """
@@ -2108,6 +2142,102 @@ def test_preflight_failure_does_not_resurrect_a_canceled_job(client) -> None:
 
 
 
+@pytest.mark.parametrize("endpoint", ["search", "job"])
+def test_retry_reopens_parent_in_first_visible_commit(client, monkeypatch, endpoint):
+    """Observe the committed state before any post-commit reconciliation."""
+    from sqlalchemy.orm import Session
+
+    dataset = _create_dev_dataset(client)["id"]
+    _upload_dataset_video(client, dataset)
+    search = _launch_search(client, dataset)
+    search_id = search["id"]
+    url = f"/api/v1/datasets/{dataset}/searches/{search_id}"
+    assert client.post(url + "/cancel").status_code == 200
+    job_id = search["videos"][0]["job_id"]
+    retry = url + "/retry" if endpoint == "search" else f"/api/v1/jobs/{job_id}/retry"
+    original = Session.commit
+    observed = []
+
+    def observe(session):
+        original(session)
+        with db.SessionLocal() as peer:
+            parent = peer.get(Search, search_id)
+            video = peer.scalar(select(SearchVideo).where(SearchVideo.search_id == search_id))
+            if video.status == SearchVideoStatus.queued:
+                observed.append((parent.status, parent.finished_at, parent.error_message))
+
+    monkeypatch.setattr(Session, "commit", observe)
+    assert client.post(retry).status_code == 202
+    assert observed and all(state == (SearchStatus.queued, None, None) for state in observed)
+
+
+@pytest.mark.parametrize("endpoint", ["search", "job"])
+def test_retry_rolls_back_job_and_link_if_parent_update_fails(client, monkeypatch, endpoint):
+    dataset = _create_dev_dataset(client)["id"]
+    _upload_dataset_video(client, dataset)
+    search = _launch_search(client, dataset)
+    url = f"/api/v1/datasets/{dataset}/searches/{search['id']}"
+    assert client.post(url + "/cancel").status_code == 200
+    job_id = search["videos"][0]["job_id"]
+    retry = url + "/retry" if endpoint == "search" else f"/api/v1/jobs/{job_id}/retry"
+
+    def interrupt(*args):
+        raise RuntimeError("interrupted parent update")
+
+    monkeypatch.setattr(pipeline, "_recompute_search_status", interrupt)
+    with pytest.raises(RuntimeError, match="interrupted parent update"):
+        client.post(retry)
+    detail = _search_detail(client, search["id"])
+    assert detail["status"] == "failed" and detail["finished_at"] is not None
+    assert detail["canceled_videos"] == 1
+    assert detail["videos"][0]["job_id"] == job_id
+    assert _job_row(job_id).status == JobStatus.canceled
+    assert _count_rows(ProcessingJob) == 1
+
+
+def test_stale_job_retry_cannot_overwrite_a_new_worker_claim(client):
+    from app.errors import ApiError
+
+    dataset = _create_dev_dataset(client)["id"]
+    _upload_dataset_video(client, dataset)
+    search = _launch_search(client, dataset)
+    job_id = search["videos"][0]["job_id"]
+    assert client.post(f"/api/v1/datasets/{dataset}/searches/{search['id']}/cancel").status_code == 200
+
+    with db.SessionLocal() as delayed:
+        stale = delayed.get(ProcessingJob, job_id)
+        assert stale.status == JobStatus.canceled
+        assert client.post(f"/api/v1/jobs/{job_id}/retry").status_code == 202
+        with db.SessionLocal() as worker:
+            assert claim_next_job(worker).id == job_id
+        with pytest.raises(ApiError) as error:
+            pipeline.retry_job(delayed, stale)
+        assert error.value.code == "JOB_NOT_RETRYABLE"
+    job = _job_row(job_id)
+    assert (job.status, job.attempts) == (JobStatus.running, 1)
+
+
+def test_retry_rechecks_video_after_waiting_for_dataset(client, monkeypatch):
+    from app.api import searches
+
+    dataset = _create_dev_dataset(client)["id"]
+    video = _upload_dataset_video(client, dataset)["id"]
+    search = _launch_search(client, dataset)["id"]
+    url = f"/api/v1/datasets/{dataset}/searches/{search}"
+    assert client.post(url + "/cancel").status_code == 200
+    lock = searches.lock_dataset
+
+    def delete_before_lock(*args, **kwargs):
+        assert client.delete(f"/api/v1/videos/{video}").status_code == 204
+        return lock(*args, **kwargs)
+
+    monkeypatch.setattr(searches, "lock_dataset", delete_before_lock)
+    response = client.post(url + "/retry")
+    assert response.status_code == 404 and response.json()["code"] == "VIDEO_NOT_FOUND"
+    assert _count_rows(ProcessingJob) == 0
+    assert _search_detail(client, search)["status"] == "done"
+
+
 def test_canceled_search_retry_requeues_a_replacement_job(client):
     """Phase 4: a canceled search is restartable; finished videos are left alone."""
     dataset = _create_dev_dataset(client, "Canceled Search")
@@ -2273,3 +2403,486 @@ def test_candidate_list_keeps_its_existing_order(client, worker) -> None:
     assert [row["id"] for row in _candidate_page(client, search["id"])] == expected
 
     assert len(_jobs_for_video(search["videos"][0]["video_id"])) == 1
+
+
+# --------------------------------------------------------------------------- #
+# Extending a search to videos added later (DS-7 / PB-52)
+# --------------------------------------------------------------------------- #
+
+
+def _extend(client, dataset_id: int, search_id: int, headers: dict[str, str] | None = None):
+    return client.post(
+        f"/api/v1/datasets/{dataset_id}/searches/{search_id}/extend", headers=headers or {}
+    )
+
+
+def test_extend_runs_the_search_on_new_videos_only(client, worker) -> None:
+    dataset = _create_dev_dataset(client, "Extend")
+    first = _upload_dataset_video(client, dataset["id"], "first.mp4")["id"]
+    response = client.post(
+        f"/api/v1/datasets/{dataset['id']}/searches",
+        json={"prompt": "a person waves", "params": {"threshold": 0.4}},
+    )
+    assert response.status_code == 202, response.text
+    search = response.json()
+    assert search["new_videos"] == 0
+    first_job = _job_by_video(search["id"])[first]
+    assert worker.run_once() is True
+    done = _search_detail(client, search["id"])
+    assert done["status"] == "done"
+    candidates_before = done["candidates_total"]
+
+    later = [_upload_dataset_video(client, dataset["id"], f"later-{i}.mp4")["id"] for i in range(2)]
+    assert _search_detail(client, search["id"])["new_videos"] == 2
+
+    extended = _extend(client, dataset["id"], search["id"])
+    assert extended.status_code == 202, extended.text
+    body = extended.json()
+    assert body["total_videos"] == 3
+    assert body["queued_videos"] == 2
+    assert body["done_videos"] == 1
+    assert body["status"] == "running"
+    assert body["finished_at"] is None
+    assert body["new_videos"] == 0
+    jobs = _job_by_video(search["id"])
+    assert jobs[first] == first_job  # the finished video is not run again
+    original = _job_row(first_job)
+    for video_id in later:
+        job = _job_row(jobs[video_id])
+        assert job.status == JobStatus.queued
+        assert job.adapter_name == original.adapter_name
+        assert job.params_json == original.params_json
+
+    assert worker.run_once() is True
+    assert worker.run_once() is True
+    settled = _search_detail(client, search["id"])
+    assert settled["status"] == "done"
+    assert settled["done_videos"] == 3
+    assert settled["candidates_total"] > candidates_before
+    # Nothing new: a second click queues nothing.
+    again = _extend(client, dataset["id"], search["id"])
+    assert again.status_code == 409
+    assert again.json()["code"] == "SEARCH_UP_TO_DATE"
+    assert len(_job_by_video(search["id"])) == 3
+
+
+def test_extend_takes_a_video_that_was_not_ready_at_launch(client) -> None:
+    dataset = _create_dev_dataset(client, "Probing")
+    _upload_dataset_video(client, dataset["id"], "ready.mp4")
+    pending = _insert_uploaded_video(dataset["id"])
+    search = _launch_search(client, dataset["id"])
+    assert search["total_videos"] == 1
+    assert search["new_videos"] == 0
+
+    with db.SessionLocal() as session:
+        session.execute(
+            update(Video)
+            .where(Video.id == pending)
+            .values(status=VideoStatus.ready, duration_seconds=12.0)
+        )
+        session.commit()
+    assert _search_detail(client, search["id"])["new_videos"] == 1
+    extended = _extend(client, dataset["id"], search["id"])
+    assert extended.status_code == 202, extended.text
+    assert pending in {row["video_id"] for row in extended.json()["videos"]}
+
+
+def test_extend_of_a_selection_adds_later_uploads_only(client) -> None:
+    dataset = _create_dev_dataset(client, "Selection")
+    chosen = _upload_dataset_video(client, dataset["id"], "chosen.mp4")["id"]
+    _upload_dataset_video(client, dataset["id"], "left-out.mp4")
+    response = client.post(
+        f"/api/v1/datasets/{dataset['id']}/searches",
+        json={"prompt": "x", "video_ids": [chosen]},
+    )
+    search = response.json()
+    assert search["new_videos"] == 0
+    assert _extend(client, dataset["id"], search["id"]).json()["code"] == "SEARCH_UP_TO_DATE"
+
+    later = _upload_dataset_video(client, dataset["id"], "later.mp4")["id"]
+    extended = _extend(client, dataset["id"], search["id"])
+    assert extended.status_code == 202, extended.text
+    assert {row["video_id"] for row in extended.json()["videos"]} == {chosen, later}
+
+
+def test_extend_up_to_date_and_wrong_dataset_change_nothing(client) -> None:
+    dataset = _create_dev_dataset(client, "Up to date")
+    _upload_dataset_video(client, dataset["id"])
+    search = _launch_search(client, dataset["id"])
+    other = _create_dev_dataset(client, "Elsewhere")
+    jobs = _count_rows(ProcessingJob)
+
+    refused = _extend(client, dataset["id"], search["id"])
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "SEARCH_UP_TO_DATE"
+    _upload_dataset_video(client, dataset["id"], "new.mp4")
+    assert _extend(client, other["id"], search["id"]).status_code == 404
+    assert _extend(client, dataset["id"], 99999).status_code == 404
+    assert _count_rows(ProcessingJob) == jobs
+
+
+def test_extend_needs_a_manager_with_access(auth_client) -> None:
+    admin = bootstrap_admin(auth_client)
+    admin_token = admin["access_token"]
+    dataset = create_dataset(auth_client, admin_token, "Managed")
+    _upload_dataset_video_auth(auth_client, dataset["id"], admin_token, "a.mp4")
+    search = _launch_search_auth(auth_client, dataset["id"], admin_token)
+    _upload_dataset_video_auth(auth_client, dataset["id"], admin_token, "b.mp4")
+
+    def account(email: str, role: str, member: bool) -> str:
+        invitation = invite_user(auth_client, admin_token, email, role=role)
+        user = accept_invitation(auth_client, invitation["token"], email.split("@")[0])
+        if member:
+            added = auth_client.post(
+                f"/api/v1/datasets/{dataset['id']}/members",
+                json={"user_id": user["user"]["id"]},
+                headers=auth_header(admin_token),
+            )
+            assert added.status_code == 201, added.text
+        return user["access_token"]
+
+    annotator = account("ana@example.com", "annotator", member=True)
+    outsider = account("out@example.com", "dataset_admin", member=False)
+    manager = account("dana@example.com", "dataset_admin", member=True)
+
+    refused = _extend(auth_client, dataset["id"], search["id"], auth_header(annotator))
+    assert refused.status_code == 403
+    assert refused.json()["code"] == "FORBIDDEN"
+    assert _extend(auth_client, dataset["id"], search["id"], auth_header(outsider)).status_code == 404
+    assert auth_client.post(
+        f"/api/v1/datasets/{dataset['id']}/searches/{search['id']}/extend"
+    ).status_code == 401
+    # A member annotator sees how many videos are waiting; a member manager runs them.
+    read = auth_client.get(f"/api/v1/searches/{search['id']}", headers=auth_header(annotator))
+    assert read.json()["new_videos"] == 1
+    extended = _extend(auth_client, dataset["id"], search["id"], auth_header(manager))
+    assert extended.status_code == 202, extended.text
+    assert extended.json()["total_videos"] == 2
+
+
+def test_concurrent_extensions_queue_each_new_video_once(client) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    dataset = _create_dev_dataset(client, "Double click")
+    _upload_dataset_video(client, dataset["id"], "a.mp4")
+    search = _launch_search(client, dataset["id"])
+    for index in range(3):
+        _upload_dataset_video(client, dataset["id"], f"new-{index}.mp4")
+    start = Barrier(2, timeout=10)
+
+    def extend():
+        start.wait()
+        return _extend(client, dataset["id"], search["id"])
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = [future.result() for future in [pool.submit(extend), pool.submit(extend)]]
+    assert sorted(response.status_code for response in responses) == [202, 409]
+    assert len(_job_by_video(search["id"])) == 4
+    assert _count_rows(ProcessingJob) == 4
+
+
+def _clear_request_scope(search_id: int) -> None:
+    with db.SessionLocal() as session:
+        session.execute(update(Search).where(Search.id == search_id).values(request_scope_json="{}"))
+        session.commit()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("selection", [False, True])
+def test_extend_preserves_configuration_and_creation_replay(
+    client, settings, monkeypatch, legacy, selection
+) -> None:
+    dataset = _create_dev_dataset(client, "Replay")["id"]
+    first = _upload_dataset_video(client, dataset, "selected.mp4")["id"]
+    excluded = _upload_dataset_video(client, dataset, "other.mp4")["id"]
+    payload = {"prompt": "wave", "adapter_name": "mock", "params": {"threshold": 0.4}}
+    if selection:
+        payload["video_ids"] = [first]
+    search = _create_search(client, dataset, payload)["id"]
+    if legacy:
+        _clear_request_scope(search)
+    assert _search_detail(client, search)["new_videos"] == 0
+    monkeypatch.setattr(settings, "vlm_adapter", "gemini")
+    new = _upload_dataset_video(client, dataset, "later.mp4")["id"]
+    assert _search_detail(client, search)["new_videos"] == 1
+    response = _extend(client, dataset, search)
+    assert response.status_code == 202, response.text
+    jobs = _job_by_video(search)
+    assert (excluded in jobs) == (not selection)
+    assert _job_row(jobs[new]).adapter_name == "mock"
+    assert _job_row(jobs[new]).params_json == _job_row(jobs[first]).params_json
+    assert _create_search(client, dataset, payload)["id"] == search
+    assert _job_by_video(search) == jobs
+    if selection:
+        changed = dict(payload, video_ids=[first, new])
+        assert _create_search(client, dataset, changed, expected=409)["code"] == "IDEMPOTENCY_KEY_REUSED"
+
+
+@pytest.mark.parametrize("problem", ["no_jobs", "different_params", "invalid_params", "no_adapter"])
+def test_extend_rejects_unrecoverable_legacy_configuration(client, problem) -> None:
+    dataset = _create_dev_dataset(client, "Unknown configuration")["id"]
+    if problem != "no_jobs":
+        _upload_dataset_video(client, dataset, "one.mp4")
+        _upload_dataset_video(client, dataset, "two.mp4")
+    search = _launch_search(client, dataset)["id"]
+    _clear_request_scope(search)
+    jobs = _job_by_video(search)
+    if jobs:
+        with db.SessionLocal() as session:
+            job = session.get(ProcessingJob, next(iter(jobs.values())))
+            if problem == "no_adapter":
+                job.adapter_name = None
+            else:
+                job.params_json = "bad" if problem == "invalid_params" else '{"threshold": 0.8}'
+            session.commit()
+    _upload_dataset_video(client, dataset, "later.mp4")
+    response = _extend(client, dataset, search)
+    assert response.status_code == 409
+    assert response.json()["code"] == "SEARCH_CONFIGURATION_UNAVAILABLE"
+    assert _job_by_video(search) == jobs
+    assert _count_rows(ProcessingJob) == len(jobs)
+
+
+def test_extend_reopens_search_before_first_commit_is_visible(client, worker, monkeypatch) -> None:
+    from app.api import searches
+
+    dataset = _create_dev_dataset(client, "Atomic")["id"]
+    _upload_dataset_video(client, dataset, "first.mp4")
+    search = _launch_search(client, dataset)["id"]
+    assert worker.run_once()
+    assert _search_detail(client, search)["status"] == "done"
+    _upload_dataset_video(client, dataset, "later.mp4")
+    observed = []
+
+    def observe(session, ids, *, commit=True):
+        if commit:
+            snapshot = _search_detail(client, search)
+            observed.append((snapshot["status"], snapshot["queued_videos"], snapshot["finished_at"]))
+        pipeline.settle_searches(session, ids, commit=commit)
+
+    monkeypatch.setattr(searches, "settle_searches", observe)
+    assert _extend(client, dataset, search).status_code == 202
+    assert observed == [("running", 1, None)]
+
+
+def test_worker_cannot_publish_a_stale_terminal_status_over_an_extension(
+    client, worker, monkeypatch
+) -> None:
+    """A worker that derived ``done`` before an extension must not commit it afterwards.
+
+    The worker pauses right after deriving ``done`` for the original video, and the
+    extension is sent during that pause. Every derivation, and the end state, is
+    checked from an independent session: a committed terminal search must never sit
+    next to a queued video, or clients stop polling before the new video runs.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from app.api import searches
+    from sqlalchemy.exc import OperationalError
+
+    dataset = _create_dev_dataset(client, "Stale aggregate")["id"]
+    _upload_dataset_video(client, dataset, "first.mp4")
+    search = _launch_search(client, dataset)["id"]
+    _upload_dataset_video(client, dataset, "later.mp4")
+
+    original = pipeline._recompute_search_status
+    paused, resume, attempting = Event(), Event(), Event()
+    violations: list[tuple[str, list[str]]] = []
+
+    def committed_state() -> tuple[str, list[str]]:
+        with db.SessionLocal() as peer:
+            status = peer.get(Search, search).status
+            rows = peer.scalars(select(SearchVideo.status).where(SearchVideo.search_id == search))
+            return status.value, sorted(row.value for row in rows)
+
+    def check() -> None:
+        status, rows = committed_state()
+        if status in {"done", "failed", "partial"} and "queued" in rows:
+            violations.append((status, rows))
+
+    def gated(session, search_id):
+        check()
+        derived = original(session, search_id)
+        if derived is not None and derived.status == SearchStatus.done and not paused.is_set():
+            paused.set()
+            assert resume.wait(10), "the test never resumed the worker"
+        return derived
+
+    lock_dataset = searches.lock_dataset
+
+    def signal_extension(*args, **kwargs):
+        attempting.set()
+        return lock_dataset(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline, "_recompute_search_status", gated)
+    monkeypatch.setattr(searches, "lock_dataset", signal_extension)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        run = pool.submit(worker.run_once)
+        try:
+            assert paused.wait(10), "the worker never derived done"
+            # Check the worker's actual lock without guessing how fast the
+            # request thread runs. No lock is taken by the extension yet.
+            if db.engine.dialect.name == "sqlite":
+                with (
+                    closing(sqlite3.connect(db.engine.url.database, timeout=0)) as peer,
+                    pytest.raises(sqlite3.OperationalError, match="database is locked"),
+                ):
+                    peer.execute("BEGIN IMMEDIATE")
+            elif db.engine.dialect.name == "postgresql":
+                with db.SessionLocal() as peer, pytest.raises(OperationalError) as error:
+                    peer.execute(select(Search.id).where(Search.id == search).with_for_update(nowait=True))
+                cause = error.value.orig
+                assert (getattr(cause, "sqlstate", None) or cause.pgcode) == "55P03"  # lock_not_available
+            extension = pool.submit(_extend, client, dataset, search)
+            assert attempting.wait(10), "extension never reached the lock"
+            assert not extension.done()
+        finally:
+            resume.set()
+        assert run.result(timeout=15)
+        assert extension.result(timeout=15).status_code == 202
+    check()
+
+    assert violations == []
+    detail = _search_detail(client, search)
+    assert (detail["status"], detail["queued_videos"], detail["finished_at"]) == ("running", 1, None)
+
+
+def test_extend_does_not_mask_unrelated_integrity_errors(client, monkeypatch) -> None:
+    from app.api import searches
+    from sqlalchemy.exc import IntegrityError
+
+    dataset = _create_dev_dataset(client, "Integrity")["id"]
+    search = _launch_search(client, dataset)["id"]
+    _upload_dataset_video(client, dataset, "later.mp4")
+
+    def fail_insert(*args, **kwargs):
+        raise IntegrityError("insert job", {}, ValueError("unrelated constraint"))
+
+    monkeypatch.setattr(searches, "enqueue_candidate_job", fail_insert)
+    with pytest.raises(IntegrityError, match="unrelated constraint"):
+        _extend(client, dataset, search)
+    assert _search_detail(client, search)["new_videos"] == 1
+    assert _count_rows(ProcessingJob) == 0
+
+
+def test_extend_empty_search_on_first_upload(client, worker) -> None:
+    dataset = _create_dev_dataset(client, "Empty")["id"]
+    search = _launch_search(client, dataset)
+    assert search["status"] == "done"
+    _upload_dataset_video(client, dataset, "first.mp4")
+    response = _extend(client, dataset, search["id"])
+    assert response.status_code == 202
+    assert response.json()["status"] == "queued"
+    assert response.json()["finished_at"] is None
+    assert worker.run_once()
+    assert _search_detail(client, search["id"])["done_videos"] == 1
+
+
+@pytest.mark.parametrize("state", ["running", "canceled", "failed"])
+def test_extend_leaves_existing_job_untouched(client, state) -> None:
+    dataset = _create_dev_dataset(client, "Existing job")["id"]
+    first = _upload_dataset_video(client, dataset, "first.mp4")["id"]
+    search = _launch_search(client, dataset)["id"]
+    original = _job_by_video(search)[first]
+    if state == "canceled":
+        assert client.post(f"/api/v1/datasets/{dataset}/searches/{search}/cancel").status_code == 200
+    else:
+        with db.SessionLocal() as session:
+            job = claim_next_job(session)
+            assert job.id == original
+            if state == "failed":
+                fail_job_now(session, job, "TEST_FAILURE", "failed on purpose")
+        if state == "running":
+            _mark_search_running(search, first)
+    _upload_dataset_video(client, dataset, "later.mp4")
+    response = _extend(client, dataset, search)
+    assert response.status_code == 202
+    assert response.json()["queued_videos"] == 1
+    assert _job_by_video(search)[first] == original
+    assert _job_row(original).status == JobStatus(state)
+    assert _count_rows(ProcessingJob) == 2
+
+
+def test_extend_unavailable_original_adapter_queues_nothing(client, monkeypatch) -> None:
+    from app.adapters.mock import MockTemporalAdapter
+
+    dataset = _create_dev_dataset(client, "Offline")["id"]
+    _upload_dataset_video(client, dataset, "first.mp4")
+    search = _launch_search(client, dataset)["id"]
+    _upload_dataset_video(client, dataset, "later.mp4")
+    monkeypatch.setattr(MockTemporalAdapter, "is_available", lambda self: False)
+    response = _extend(client, dataset, search)
+    assert response.status_code == 409
+    assert response.json()["code"] == "ADAPTER_UNAVAILABLE"
+    assert _count_rows(ProcessingJob) == 1
+
+
+def test_detail_includes_extension_committed_after_initial_lookup(client, worker, monkeypatch):
+    from app.api import searches
+
+    dataset = _create_dev_dataset(client)["id"]
+    _upload_dataset_video(client, dataset)
+    search = _launch_search(client, dataset)["id"]
+    assert worker.run_once()
+    _upload_dataset_video(client, dataset, "later.mp4")
+    original = searches._new_videos_stmt
+
+    def extend_during_read(parent):
+        monkeypatch.setattr(searches, "_new_videos_stmt", original)
+        assert _extend(client, dataset, search).status_code == 202
+        return original(parent)
+
+    monkeypatch.setattr(searches, "_new_videos_stmt", extend_during_read)
+    detail = _search_detail(client, search)
+    assert detail["status"] == "running"
+    assert detail["finished_at"] is None
+    assert detail["total_videos"] == len(detail["videos"]) == 2
+    assert detail["done_videos"] == detail["queued_videos"] == 1
+    assert detail["new_videos"] == 0
+
+
+def test_extension_waits_for_video_deletion_inventory(client, worker, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from app.api import searches, videos
+
+    dataset = _create_dev_dataset(client)["id"]
+    _upload_dataset_video(client, dataset)
+    search = _launch_search(client, dataset)["id"]
+    assert worker.run_once()
+    later = _upload_dataset_video(client, dataset, "later.mp4")["id"]
+    inventoried, extending, resume = Event(), Event(), Event()
+    refresh = videos.refresh_searches_for_video
+    lock = searches.lock_dataset
+
+    def pause_deletion(*args, **kwargs):
+        ids = refresh(*args, **kwargs)
+        assert ids == []
+        inventoried.set()
+        assert resume.wait(10)
+        return ids
+
+    def extension_started(*args, **kwargs):
+        extending.set()
+        return lock(*args, **kwargs)
+
+    monkeypatch.setattr(videos, "refresh_searches_for_video", pause_deletion)
+    monkeypatch.setattr(searches, "lock_dataset", extension_started)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        deletion = pool.submit(client.delete, f"/api/v1/videos/{later}")
+        try:
+            assert inventoried.wait(10)
+            extension = pool.submit(_extend, client, dataset, search)
+            assert extending.wait(10)
+        finally:
+            resume.set()
+        assert deletion.result(timeout=10).status_code == 204
+        response = extension.result(timeout=10)
+        assert response.status_code == 409 and response.json()["code"] == "SEARCH_UP_TO_DATE"
+    detail = _search_detail(client, search)
+    assert detail["status"] == "done" and detail["finished_at"] is not None
+    assert detail["done_videos"] == detail["total_videos"] == 1
+    assert _count_rows(ProcessingJob) == 1

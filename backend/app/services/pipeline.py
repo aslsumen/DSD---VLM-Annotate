@@ -28,6 +28,7 @@ from ..adapters import (
     VLMAdapter,
 )
 from ..config import Settings
+from ..db import reserve_sqlite_writer
 from ..errors import ApiError
 from ..frames import frame_edge, frame_span
 from ..job_stages import StageRecorder
@@ -1571,11 +1572,17 @@ def _recompute_search_status(session: Session, search_id: int) -> Search | None:
     which re-derives after committing so a concurrent completion cannot be
     missed.
     """
-    search = session.get(Search, search_id)
+    # A retry may have replaced job links via a conditional bulk UPDATE.
+    # Read the flushed state, even if the session still holds the old objects.
+    search = session.get(Search, search_id, populate_existing=True)
     if search is None:
         return None
     rows = list(
-        session.scalars(select(SearchVideo).where(SearchVideo.search_id == search_id))
+        session.scalars(
+            select(SearchVideo)
+            .where(SearchVideo.search_id == search_id)
+            .execution_options(populate_existing=True)
+        )
     )
     if not rows:
         search.status = SearchStatus.done
@@ -1628,6 +1635,21 @@ def _recompute_search_status(session: Session, search_id: int) -> Search | None:
     return search
 
 
+def _lock_search(session: Session, search_id: int) -> None:
+    """Take the Search row before deriving it, the lock ``extend_search`` takes too.
+
+    Deriving reads the SearchVideo rows and writes the parent in one transaction.
+    Without the lock, an extension can commit new queued videos between that read
+    and the write, and the write would then publish a terminal status computed
+    before them. PostgreSQL locks the parent row; SQLite ignores ``FOR UPDATE``,
+    so the writer is reserved there instead.
+    """
+    reserve_sqlite_writer(session)
+    session.execute(
+        select(Search.id).where(Search.id == search_id).with_for_update()
+    )
+
+
 def _settle_search_status(
     session: Session, search_id: int, *, max_rounds: int = 3, commit: bool = True
 ) -> Search | None:
@@ -1646,22 +1668,31 @@ def _settle_search_status(
     state.  See ``test_searches.py::test_concurrent_completion_settles_the_search``.
 
     ``commit=False`` is for callers that must keep the row change and the
-    aggregate inside their *own* transaction (``DELETE /videos/{id}``): the
-    search is then derived in place, without committing or expiring, so a
-    failure rolls the delete and the derived status back together.
+    aggregate inside their *own* transaction (deletion, extension or retry).
+    Flush first because autoflush is disabled. The caller owns commit and
+    rollback, even when the search has disappeared.
+
+    Each derivation holds the Search lock from the read to the commit
+    (:func:`_lock_search`), so an extension that queues new videos is either
+    fully visible to it or waits until its result is committed.
     """
     if not commit:
+        session.flush()
+        _lock_search(session, search_id)
         return _recompute_search_status(session, search_id)
     session.commit()
     previous: SearchStatus | None = None
     search: Search | None = None
     for _ in range(max_rounds):
         session.expire_all()
-        search = _recompute_search_status(session, search_id)
-        if search is None:
-            return None
-        derived = search.status
-        session.commit()
+        # Always release the SQLite writer, including on an early return or
+        # exception. The caller's pending writes were committed above.
+        with session.begin():
+            _lock_search(session, search_id)
+            search = _recompute_search_status(session, search_id)
+            if search is None:
+                return None
+            derived = search.status
         if derived == previous:
             break
         previous = derived
@@ -1697,15 +1728,15 @@ def refresh_searches_for_video(
     return search_ids
 
 
-def settle_searches(session: Session, search_ids: Iterable[int]) -> None:
-    """Derive each Search from a snapshot that includes a peer's committed rows.
+def settle_searches(session: Session, search_ids: Iterable[int], *, commit: bool = True) -> None:
+    """Derive each Search in place (commit=False) or converge after committing.
 
     Split out for callers that had to keep their own write atomic first — notably
     ``DELETE /videos/{id}``, which drops the video and its SearchVideo rows in one
     transaction and can only converge the aggregate afterwards.
     """
     for search_id in sorted(set(search_ids)):
-        _settle_search_status(session, search_id)
+        _settle_search_status(session, search_id, commit=commit)
 
 
 def _repair_drifted_search_video(
@@ -1864,11 +1895,8 @@ def reconcile_search_state(session: Session) -> int:
         if search_id not in still_busy:
             settled_searches.add(search_id)
 
-    # The reverse contradiction: a terminal Search with a queued/running video.
-    # ``retry_search`` commits the replacement job and the row before it settles the
-    # aggregate, so a kill in between leaves ``failed`` on a search whose only video
-    # is queued again -- and the loop above never looks at a terminal parent, so
-    # without this the sweep would report 0 and the parent would stay failed.
+    # Older builds committed a retry before reopening its parent. Recover
+    # terminal searches left behind by an interruption between those commits.
     if still_busy:
         stale_terminal = session.scalars(
             select(Search.id).where(
@@ -1901,8 +1929,8 @@ def _commit_with_search_video(session: Session, job: ProcessingJob) -> None:
 
     The failure paths must not commit the job alone: a crash in between would
     leave a failed job whose SearchVideo still says "running", and nothing would
-    ever recompute that search again.  Writing both rows in one transaction and
-    only then deriving the aggregate keeps the three levels consistent.
+    ever recompute that search again. A retry also reopens the parent in that
+    transaction so clients can see the queued work as soon as it is committed.
     """
     job_id = job.id
     failed = job.status == JobStatus.failed
@@ -1912,6 +1940,10 @@ def _commit_with_search_video(session: Session, job: ProcessingJob) -> None:
         sv.status = SearchVideoStatus.failed if failed else SearchVideoStatus.queued
         sv.error_message = job.error_message if failed else None
         search_id = sv.search_id
+        if job.status == JobStatus.queued:
+            # A direct job retry can reopen a terminal search. Publish both
+            # state changes together, just like a search-level retry.
+            _settle_search_status(session, search_id, commit=False)
     session.commit()
     if search_id is not None:
         _settle_search_status(session, search_id)
@@ -1984,13 +2016,19 @@ def retry_job(session: Session, job: ProcessingJob) -> ProcessingJob:
     # gone, re-queueing this one could only ever produce a guaranteed failure --
     # ``_run_candidate_job`` would raise "search no longer exists for this job".
     if job.kind == JobKind.candidate_proposal and job.action_id is None:
-        linked = session.scalar(select(SearchVideo.id).where(SearchVideo.job_id == job.id))
+        # A concurrent search retry can replace this link. Lock it until the
+        # queued state is visible, then a competing conditional swap will fail.
+        reserve_sqlite_writer(session)
+        linked = session.scalar(
+            select(SearchVideo.id).where(SearchVideo.job_id == job.id).with_for_update()
+        )
         if linked is None:
             raise ApiError(
                 409,
                 "JOB_SUPERSEDED",
                 "this job was replaced by a newer run of its search",
             )
+        session.refresh(job)
     if job.status not in (JobStatus.failed, JobStatus.canceled):
         raise ApiError(
             409,

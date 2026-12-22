@@ -106,6 +106,8 @@ export interface SearchDetail extends Search {
     status: "queued" | "running" | "done" | "failed";
     error_message: string | null;
   }[];
+  /** Ready videos of the dataset this search has not run on yet (DS-7). */
+  new_videos?: number;
 }
 
 export interface SearchInput {

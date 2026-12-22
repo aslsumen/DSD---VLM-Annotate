@@ -479,6 +479,78 @@ exports.runDatasetUi = async function runDatasetUi({
   });
   console.log('PASS thumbnail fallback for a missing, corrupt or non-image reply; failed clips still get a picture');
 
+  // DS-7: a search runs again on the videos uploaded after it, leaving the processed ones alone.
+  const grown = await freshFixture();
+  const grownBase = '/datasets/' + grown.id;
+  const detail = () => s.json('get', '/searches/' + grown.searchId, 200, admin);
+  const before = await detail();
+  assert.equal(before.new_videos, 0);
+  await context(async (_, p) => {
+    await open(s, p, grown.search, await login(s));
+    await p.getByRole('link', {name: 'Review candidates'}).waitFor();
+    assert.equal(await p.getByRole('button', {name: /^Run on/}).count(), 0);
+    await s.call('post', grownBase + '/videos', 201, {...admin, multipart: {file: {
+      name: 'synthetic-later.mp4', mimeType: 'video/mp4', buffer: await require('node:fs/promises').readFile(grown.mp4),
+    }}});
+    assert.equal((await detail()).new_videos, 1);
+    // Headless Chromium keeps every tab visible even after bringToFront().
+    await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await p.getByRole('button', {name: 'Run on 1 new video'}).waitFor({timeout: 10000});
+  });
+  await context(async (_, p) => {
+    await open(s, p, grown.search, await login(s, emailB));
+    await p.getByText('1 ready video of this dataset is not part of this search yet.', {exact: false}).waitFor();
+    await p.getByText('A Dataset Administrator or Administrator can run the search on them.', {exact: false}).waitFor();
+    assert.equal(await p.getByRole('button', {name: /^Run on/}).count(), 0);
+  });
+  await context(async (_, p) => {
+    await open(s, p, grown.search, await login(s));
+    await p.getByText('videos already processed are not run again', {exact: false}).waitFor();
+    // The 202 arrives but the refresh after it is held: the page still shows "1 new video",
+    // and the button must stay disabled so that a second click sends no second POST.
+    let posts = 0, holding = false, releaseDetail, heldDetail;
+    const detailHeld = new Promise(resolve => { heldDetail = resolve; });
+    const detailReleased = new Promise(resolve => { releaseDetail = resolve; });
+    await p.route(url => url.pathname.endsWith('/searches/' + grown.searchId + '/extend'), async route => {
+      posts += 1;
+      const response = await route.fetch();
+      holding = true;
+      await route.fulfill({response});
+    });
+    await p.route(url => url.pathname.endsWith('/searches/' + grown.searchId), async route => {
+      if (holding && route.request().method() === 'GET') { heldDetail(); await detailReleased; }
+      await route.continue();
+    });
+    const run = p.getByRole('button', {name: 'Run on 1 new video'});
+    await run.click();
+    await detailHeld;
+    assert.equal(await run.isDisabled(), true, 'the action is enabled again before the refreshed data');
+    await run.dispatchEvent('click');
+    await p.waitForTimeout(300);
+    assert.equal(posts, 1);
+    releaseDetail();
+    await p.getByRole('button', {name: /^Run on/}).waitFor({state: 'detached'});
+    assert.equal(posts, 1);
+    await p.unrouteAll({behavior: 'ignoreErrors'});
+    await p.locator('.table tbody tr').filter({hasText: 'synthetic-later.mp4'}).waitFor();
+    assert.equal(await p.getByText('not part of this search yet', {exact: false}).count(), 0);
+    const extended = await detail();
+    assert.equal(extended.total_videos, 2);
+    assert.equal(extended.new_videos, 0);
+    assert.ok(['queued', 'running'].includes(extended.status), extended.status);
+    const kept = before.videos[0];
+    assert.equal(extended.videos.find(row => row.video_id === kept.video_id).job_id, kept.job_id);
+    const again = await s.json('post', grownBase + '/searches/' + grown.searchId + '/extend', 409, admin);
+    assert.equal(again.code, 'SEARCH_UP_TO_DATE');
+    await s.worker();
+    await p.getByRole('link', {name: 'Review candidates'}).waitFor({timeout: 20_000});
+    const settled = await detail();
+    assert.equal(settled.status, 'done');
+    assert.equal(settled.done_videos, 2);
+    assert.ok(settled.candidates_total > before.candidates_total);
+  });
+  console.log('PASS a search runs on a video uploaded after it; the processed video is not run again');
+
   // A queue larger than one API page stays reachable.
   const large = await freshFixture();
   const total = 1005;
