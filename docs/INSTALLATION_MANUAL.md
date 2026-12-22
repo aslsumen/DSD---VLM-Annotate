@@ -293,7 +293,8 @@ With email configured:
 - **Invitations** are queued for delivery. The invite dialog confirms queuing and still shows the link once, as
   a fallback.
 - **Forgot password?** on the sign-in page becomes a form: a person enters their address and receives a
-  single-use link (30 minutes). The answer is the same whether or not the account exists, and is sent before
+  single-use link that expires 30 minutes after creation. The email shows the UTC expiry time, even if the
+  relay was slow. The answer is the same whether or not the account exists, and is sent before
   the account is looked up, so its timing reveals nothing either. Administrators can still generate links
   from **Users → Reset password**.
 - Requests never wait for the mail server. The API queues each email in the database (`email_outbox`), in the
@@ -301,7 +302,8 @@ With email configured:
   A failed attempt is retried with backoff (30 s, 1 min, 2 min... up to 1 h, 6 attempts). An email whose link
   expired, whose recipient the server refused for good, or that ran out of attempts is given up: its row stays
   for the operator, without the body and its link. Using or revoking a link cancels queued deliveries.
-  SMTP cannot recall messages already handed to a relay. A worker interruption after acceptance by the
+  Once the relay accepts the message, a failed SMTP `QUIT` only produces a warning. The worker does
+  not resend the message because of that warning. A worker interruption after acceptance by the
   relay and before recording success can result in duplicate delivery.
 - When upgrading from `c6e2a8f4b1d3` or `d81f4b52a7ce`, stop the API and workers and run `alembic upgrade head` in
   `backend/` before restarting them. Migration `d81f4b52a7ce` preserves identifiable links. Check
@@ -374,9 +376,14 @@ create a new invitation or reset link. Change settings in the environment and re
 (plain text) and `<kind>.html`, for the kinds `invitation`, `password_reset` and `test`. To change the wording,
 the language or the branding, copy the files you want to change into a folder, edit them, and point
 `VLM_EMAIL_TEMPLATE_DIR` at it; files you do not copy keep the built-in version. Placeholders use `$name`:
-`$app_name`, `$public_url` and `$recipient` everywhere; `$link`, `$role`, `$inviter` and `$expires` in
-`invitation`; `$link` and `$lifetime` in `password_reset`. Use `$link` in message bodies only. The API rejects it in subjects. Values are HTML-escaped in `.html` files. An unknown
-placeholder stops the app at startup with its name.
+`$app_name`, `$public_url` and `$recipient` are available everywhere. Both `invitation` and `password_reset`
+provide `$link` and the absolute UTC expiry `$expires`. Invitations also provide `$role` and `$inviter`.
+Existing password-reset templates can still use `$lifetime` for the total validity period from creation.
+Use `$expires` to show when a delayed link will expire.
+
+**Before upgrading custom templates**, include `$link` in **both** the plain text and HTML bodies of
+each invitation and password reset. The API checks both versions at startup and rejects a missing link,
+a link in a subject or an unknown placeholder. Test emails need no link. HTML values are escaped.
 
 **Custom sender.** If your organisation sends mail through an HTTP API instead of SMTP, set
 `VLM_EMAIL_BACKEND=your_package.module:YourSender`. The class is built with the app settings and needs one method,

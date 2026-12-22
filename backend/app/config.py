@@ -34,15 +34,18 @@ def normalise_public_url(value: str) -> str:
     such as ``/vlm``. Refuses a query, a fragment, credentials, spaces and any
     host or port a browser would reject.
     """
-    text = value.strip()
-
     def invalid(reason: str) -> ValueError:
-        return ValueError(f"VLM_PUBLIC_URL={text!r} is not a valid address: {reason}")
+        # A misconfigured URL can itself contain credentials.
+        return ValueError(f"VLM_PUBLIC_URL is not a valid address: {reason}")
 
+    # urlsplit silently discards tabs and line breaks. Never put them into a message.
+    if re.search(r"[\x00-\x1f\x7f-\x9f]", value):
+        raise invalid("control characters are not allowed")
+    text = value.strip()
     try:
         parts = urlsplit(text)
-    except ValueError as exc:
-        raise invalid(str(exc)) from exc
+    except ValueError:
+        raise invalid("malformed URL or bracketed host") from None
     if parts.scheme not in {"http", "https"} or not parts.netloc or "?" in text or "#" in text:
         raise ValueError(
             "VLM_PUBLIC_URL must be an http(s) address without ?query or #fragment, "
@@ -59,25 +62,26 @@ def normalise_public_url(value: str) -> str:
             raise invalid("browsers do not open IPv6 addresses with a zone ID")
         try:
             ipaddress.IPv6Address(host)
-        except ValueError as exc:
-            raise invalid(f"{host!r} is not an IPv6 address") from exc
+        except ValueError:
+            raise invalid("invalid IPv6 address") from None
     else:
         host, colon, port = netloc.partition(":")
         port = colon + port
         try:
             name = host.encode("idna").decode("ascii")
-        except UnicodeError as exc:
-            raise invalid(f"{host!r} is not a host name") from exc
+        except UnicodeError:
+            raise invalid("invalid host name") from None
         name = name.removesuffix(".")
         labels = name.split(".")
         if not name or len(name) > 253 or not all(_HOST_LABEL.fullmatch(label) for label in labels):
-            raise invalid(f"{host!r} is not a host name")
-        if labels[-1].isdigit():
-            # Browsers read a name ending in a number as an IPv4 address.
+            raise invalid("invalid host name")
+        if labels[-1].isdigit() or re.fullmatch(r"0[xX][0-9a-fA-F]*", labels[-1]):
+            # Browsers interpret numeric endings, including hex, as IPv4.
+            # Only allow unambiguous dotted decimal addresses.
             try:
                 ipaddress.IPv4Address(name)
-            except ValueError as exc:
-                raise invalid(f"{host!r} is not an IPv4 address") from exc
+            except ValueError:
+                raise invalid("invalid IPv4 address") from None
     if port and not (re.fullmatch(r":[0-9]{1,5}", port) and 1 <= int(port[1:]) <= 65535):
         raise invalid("the port must be a number from 1 to 65535")
     if not _URL_PATH.fullmatch(parts.path):
@@ -90,6 +94,7 @@ class Settings(BaseSettings):
         env_prefix="VLM_",
         env_file=(str(REPO_ROOT / ".env"), ".env"),
         env_file_encoding="utf-8",
+        hide_input_in_errors=True,
         extra="ignore",
     )
 

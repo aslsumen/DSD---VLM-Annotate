@@ -6,7 +6,8 @@ import logging
 import re
 import secrets
 import smtplib
-from datetime import timedelta
+import traceback
+from datetime import datetime, timedelta
 
 import pytest
 from app import db
@@ -20,6 +21,7 @@ from app.services.mail import SmtpSender, deliver_pending_emails, queue_email
 from app.worker import MailWorker
 from pydantic import ValidationError
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from tests.conftest import (
     accept_invitation,
     auth_header,
@@ -117,6 +119,21 @@ def test_incomplete_email_settings_refuse_to_start(settings: Settings) -> None:
         _mail_settings(settings, mail_from="not an address")
 
 
+def test_invalid_settings_do_not_print_credentials(settings, monkeypatch) -> None:
+    monkeypatch.setenv("VLM_SMTP_PASSWORD", "private-smtp-value")
+    invalid_url = "https://login:private-url-value@example.test"
+    with pytest.raises(ValidationError, match="VLM_SMTP_HOST") as missing:
+        _mail_settings(settings, smtp_host=None)
+    with pytest.raises(ValidationError, match="VLM_PUBLIC_URL") as invalid:
+        _mail_settings(settings, public_url=invalid_url)
+    for failure in (missing, invalid):
+        # A startup traceback includes the formatted validation error.
+        output = "".join(traceback.format_exception(failure.value))
+        assert "private-smtp-value" not in output
+        assert "private-url-value" not in output
+        assert "input_value" not in output
+
+
 def test_email_settings_defaults(settings: Settings) -> None:
     smtp = _mail_settings(settings, smtp_security="starttls")
     assert smtp.public_url == "https://annotate.example.com"
@@ -206,6 +223,52 @@ def test_reset_request_emails_active_accounts_only(mail_client, mail_settings, s
     login_user(mail_client, "admin@example.com", "a-new-password")
 
 
+def test_delayed_reset_shows_the_original_expiry_in_both_bodies(mail_client, mail_settings, smtp):
+    bootstrap_admin(mail_client)
+    response = mail_client.post(
+        "/api/v1/auth/password-reset/request", json={"email": "admin@example.com"}
+    )
+    assert response.status_code == 202
+    with db.SessionLocal() as session:
+        expires = session.scalar(select(PasswordResetToken.expires_at))
+    assert _deliver(mail_settings, now=expires - timedelta(minutes=5)) == 1
+    [received] = smtp.messages
+    for part in ("plain", "html"):
+        content = received.message.get_body((part,)).get_content()
+        assert mail.format_utc(expires) in content
+        assert "expires in 30 minutes" not in content
+
+
+def test_database_errors_hide_bound_email_bodies(app):
+    with db.SessionLocal() as session:
+        # An absent subject violates the NOT NULL constraint.
+        session.add(OutboxEmail(
+            kind="password_reset", recipient="person@example.com",
+            body_text="private-reset-link", body_html="<p>private-reset-link</p>",
+        ))
+        with pytest.raises(IntegrityError) as failure:
+            session.flush()
+    assert "private-reset-link" not in str(failure.value)
+
+
+def test_reset_queue_failures_do_not_log_the_message(mail_client, monkeypatch, caplog):
+    bootstrap_admin(mail_client)
+
+    def fail_queue(*args, **kwargs):
+        raise RuntimeError(f"private body {kwargs['values']['link']}")
+
+    monkeypatch.setattr(auth_api, "queue_email", fail_queue)
+    response = mail_client.post(
+        "/api/v1/auth/password-reset/request", json={"email": "admin@example.com"}
+    )
+    assert response.status_code == 202
+    assert "could not be processed (RuntimeError)" in caplog.text
+    assert "private body" not in caplog.text
+    assert "/#/reset-password/" not in caplog.text
+    with db.SessionLocal() as session:
+        assert session.scalar(select(PasswordResetToken.id)) is None
+
+
 def test_reset_request_does_no_lookup_before_answering(mail_client, monkeypatch) -> None:
     """Known and unknown addresses take the same path: the lookup runs after the response."""
     bootstrap_admin(mail_client)
@@ -251,7 +314,7 @@ class _FailingSender:
         raise self.error
 
 
-def _queue(settings: Settings, **kwargs) -> int:
+def _queue(settings: Settings, *, expires_at: datetime | None = None) -> int:
     with db.SessionLocal() as session:
         user = session.scalar(select(User).where(User.email == "person@example.com"))
         if user is None:
@@ -262,7 +325,7 @@ def _queue(settings: Settings, **kwargs) -> int:
         record = PasswordResetToken(
             user_id=user.id,
             token_hash=hash_token(token),
-            expires_at=kwargs.get("expires_at", utcnow() + timedelta(days=1)),
+            expires_at=expires_at or utcnow() + timedelta(days=1),
         )
         session.add(record)
         row = queue_email(
@@ -272,7 +335,7 @@ def _queue(settings: Settings, **kwargs) -> int:
             kind="password_reset",
             recipient="person@example.com",
             values={"link": f"https://annotate.example.com/#/reset-password/{token}", "lifetime": "30 minutes"},
-            **kwargs,
+            expires_at=record.expires_at,
         )
         session.commit()
         return row.id
@@ -303,7 +366,21 @@ def test_failures_back_off_then_give_up_without_the_link(app, mail_settings) -> 
     assert row.subject and row.recipient  # kept for the operator
 
 
-def test_refused_recipient_is_given_up_at_once(app, mail_settings, smtp) -> None:
+@pytest.mark.parametrize("quit_reply", ["421 closing private-server-text", None])
+def test_quit_error_after_acceptance_does_not_retry(app, mail_settings, smtp, caplog, quit_reply):
+    smtp.state.quit_reply = quit_reply
+    _queue(mail_settings)
+    assert _deliver(mail_settings) == 1
+    assert _outbox() == []
+    assert _deliver(mail_settings, now=utcnow() + timedelta(minutes=1)) == 0
+    assert len(smtp.messages) == 1
+    assert "SMTP" in caplog.text
+    assert "private-server-text" not in caplog.text
+
+
+@pytest.mark.parametrize("quit_reply", ["221 bye", "421 closing"])
+def test_refused_recipient_is_given_up_at_once(app, mail_settings, smtp, quit_reply) -> None:
+    smtp.state.quit_reply = quit_reply
     smtp.state.refuse.add("person@example.com")
     email_id = _queue(mail_settings)
     assert _deliver(mail_settings) == 0
@@ -394,11 +471,9 @@ def test_smtp_sender_authenticates_over_the_configured_security(settings, smtp, 
         def __init__(self, host, port, timeout, **kwargs) -> None:
             calls.append(f"connect {host}:{port} context={'context' in kwargs}")
 
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_exc) -> None:
+        def quit(self):
             calls.append("quit")
+            return 221, b"bye"
 
         def ehlo(self) -> None:
             calls.append("ehlo")
@@ -639,6 +714,29 @@ def test_drain_continues_after_an_entire_expired_batch(app, settings, monkeypatc
 
 
 @pytest.mark.parametrize("kind", ["invitation", "password_reset"])
+@pytest.mark.parametrize("extension", ["txt", "html"])
+def test_each_account_email_body_requires_a_link(settings, tmp_path, kind, extension):
+    name = f"{kind}.{extension}"
+    (tmp_path / name).write_text("Open $public_url or $$link", encoding="utf-8")
+    config = _mail_settings(settings, email_template_dir=tmp_path)
+    with pytest.raises(ValueError, match=rf"{kind}\.{extension} must contain \$link"):
+        mail.check_email_settings(config)
+
+
+def test_custom_reset_body_can_use_lifetime_and_expiry(app, settings, tmp_path):
+    (tmp_path / "password_reset.txt").write_text(
+        "Valid for $lifetime from request, until $expires. Open ${link}", encoding="utf-8"
+    )
+    config = _mail_settings(settings, email_template_dir=tmp_path)
+    mail.check_email_settings(config)
+    expires = utcnow() + timedelta(minutes=30)
+    _queue(config, expires_at=expires)
+    [row] = _outbox()
+    assert row.body_text.startswith(f"Valid for 30 minutes from request, until {mail.format_utc(expires)}.")
+    assert LINK.search(row.body_text)
+
+
+@pytest.mark.parametrize("kind", ["invitation", "password_reset"])
 def test_templates_cannot_put_links_in_subjects(settings, tmp_path, kind):
     (tmp_path / f"{kind}.subject.txt").write_text("Open ${link}", encoding="utf-8")
     config = _mail_settings(settings, email_template_dir=tmp_path)
@@ -741,10 +839,12 @@ def test_email_page_shows_the_settings_but_never_the_password(relay_client, smtp
     assert (body["oldest_due_at"], body["delivery_late"], body["issues"]) == (None, False, [])
 
 
-def test_email_page_when_email_is_disabled(auth_client) -> None:
+def test_email_page_when_email_is_disabled(auth_client, monkeypatch) -> None:
+    monkeypatch.setattr(auth_client.app.state.settings, "public_url", "https://login:secret@example.test")
     headers = _admin_headers(auth_client)
     body = auth_client.get("/api/v1/admin/email", headers=headers).json()
     assert (body["enabled"], body["backend"], body["smtp"], body["mail_from"]) == (False, "disabled", None, None)
+    assert body["public_url"] is None
     refused = auth_client.post(
         "/api/v1/admin/email/test", json={"to": "ops@example.com"}, headers=headers
     )
@@ -1097,6 +1197,13 @@ def test_reservation_renewal_stops_when_lost_or_hung(app, settings):
     "https://example.test:bad",
     "http://example.test:70000",
     "https://bad host",
+    "https://my\nsite.example",
+    "https://example.test/\tpath",
+    "https://example.test\r",
+    "https://example.test/\x00",
+    "https://service.0xff",
+    "https://service.0X1A",
+    "https://service.0x",
     "https://example.test:0",
     "https://example.test:",
     "https://user:secret@example.test",

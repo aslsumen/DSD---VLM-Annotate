@@ -24,6 +24,7 @@ class SmtpState:
     #: Recipients answered with ``550`` at ``RCPT TO``.
     refuse: set[str] = field(default_factory=set)
     credentials: tuple[str, str] | None = None
+    quit_reply: str | None = "221 bye"
 
 
 class _Handler(socketserver.StreamRequestHandler):
@@ -70,7 +71,8 @@ class _Handler(socketserver.StreamRequestHandler):
                 sender, recipients = "", []
                 self.reply("250 ok")
             elif verb == "QUIT":
-                self.reply("221 bye")
+                if state.quit_reply is not None:
+                    self.reply(state.quit_reply)
                 return
             else:
                 self.reply("502 not implemented")

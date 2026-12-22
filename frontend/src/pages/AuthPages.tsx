@@ -224,8 +224,8 @@ export function ForgotPasswordPage() {
           <h2>Check your email</h2>
           <p className="muted">
             If an account exists for <strong>{sentTo}</strong>, a password reset link is on its way.
-            It works once and expires after 30 minutes. Check your spam folder if it does not arrive
-            within a few minutes.
+            It works once and expires 30 minutes after your request. Check your spam folder if it
+            does not arrive within a few minutes.
           </p>
           <a className="btn btn-secondary align-start" href="#/signin">
             Back to sign in

@@ -18,7 +18,8 @@ from .config import get_settings
 
 
 def _create_engine(url: str) -> Engine:
-    kwargs: dict[str, object] = {"pool_pre_ping": True, "future": True}
+    # Bound parameters can include rendered email bodies with single-use links.
+    kwargs: dict[str, object] = {"pool_pre_ping": True, "future": True, "hide_parameters": True}
     if url.startswith("sqlite"):
         kwargs["connect_args"] = {"check_same_thread": False, "timeout": 30}
     engine = create_engine(url, **kwargs)

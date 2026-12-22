@@ -24,6 +24,10 @@ MVP**: no managed cloud deployment, bundled mail server or full Verifier workflo
   a sender test and confirmation before clearing given-up emails. `GET /api/v1/health` reports `email_delivery`. Wording and branding can be
   changed with `VLM_EMAIL_TEMPLATE_DIR`; an HTTP mail API can be plugged in as a custom sender class.
 - Incomplete settings stop the API and the worker at startup with a message naming the missing variable.
+  Settings validation hides input values, and database errors hide SQL parameters containing email bodies.
+- Custom invitation and password-reset templates must include `$link` in each text and HTML body.
+  Reset emails now show the UTC expiry time (`$expires`). Existing templates can still use `$lifetime`.
+- A failed SMTP `QUIT` after the relay accepts a message no longer triggers another delivery.
 - A worker renews its reservation while the mail server answers, so a slow send is never delivered a second
   time by another worker. A send interrupted by a crash counts as an attempt and never goes past
   `VLM_EMAIL_MAX_ATTEMPTS`. `VLM_PUBLIC_URL` is fully checked at startup (host, port 1–65535, path), with IPv6

@@ -45,7 +45,7 @@ from ..security import (
     new_session_token,
     verify_password,
 )
-from ..services.mail import app_link, discard_link_emails, format_utc, queue_email
+from ..services.mail import app_link, discard_link_emails, queue_email
 
 public_router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -445,7 +445,6 @@ def create_invitation(
                 "link": app_link(settings, "invite", token),
                 "role": _ROLE_WITH_ARTICLE[payload.role],
                 "inviter": inviter.strip() or "An administrator",
-                "expires": format_utc(invitation.expires_at),
             },
             expires_at=invitation.expires_at,
         )
@@ -707,8 +706,9 @@ def _issue_requested_reset(settings: Settings, email: str) -> None:
                 # Local-dev delivery: the token goes to the server log. Off by
                 # default; enable only on throwaway dev installs.
                 logger.warning("DEV password reset token for %s: %s", user.email, token)
-    except Exception:
-        logger.exception("a password reset request could not be processed")
+    except Exception as exc:
+        # Database and template errors can contain the message body or its link.
+        logger.error("a password reset request could not be processed (%s)", type(exc).__name__)
 
 
 @public_router.post("/password-reset/confirm")

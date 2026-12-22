@@ -28,6 +28,7 @@ import socket
 import ssl
 import string
 import threading
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from email.message import EmailMessage
@@ -57,6 +58,7 @@ TEMPLATE_VARIABLES: dict[str, dict[str, str]] = {
     },
     "password_reset": {
         "link": "https://annotate.example.com/#/reset-password/sample",
+        "expires": "24 Dec 2026, 14:30 UTC",
         "lifetime": "30 minutes",
     },
     "test": {},
@@ -104,7 +106,7 @@ class SmtpSender:
             )
         else:
             client = smtplib.SMTP(self.host, self.port, timeout=self.timeout)
-        with client:
+        try:
             client.ehlo()
             if self.security == "starttls":
                 client.starttls(context=context)
@@ -112,6 +114,17 @@ class SmtpSender:
             if self.username:
                 client.login(self.username, self.password)
             client.send_message(message)
+        finally:
+            # QUIT cannot undo acceptance of DATA or change a prior refusal.
+            # The SMTP context manager would raise on a non-221 reply here.
+            try:
+                code, _ = client.quit()
+                if code != 221:
+                    logger.warning("SMTP relay returned an unexpected response to QUIT")
+            except OSError:
+                with suppress(OSError):
+                    client.close()
+                logger.warning("Could not close the SMTP session cleanly")
 
 
 class ConsoleSender:
@@ -237,9 +250,18 @@ def render(settings: Settings, kind: str, values: dict[str, str]) -> RenderedEma
     if "link" in subject_template.get_identifiers():
         raise ValueError(f"{kind}.subject.txt cannot contain $link")
     subject = " ".join(subject_template.substitute(context).split())
-    text = _template(settings, f"{kind}.txt").substitute(context)
+
+    def body(extension: str, variables: dict[str, str]) -> str:
+        name = f"{kind}.{extension}"
+        template = _template(settings, name)
+        content = template.substitute(variables)
+        if kind in {"invitation", "password_reset"} and "link" not in template.get_identifiers():
+            raise ValueError(f"{name} must contain $link")
+        return content
+
+    text = body("txt", context)
     escaped = {key: html.escape(value) for key, value in context.items()}
-    body_html = _template(settings, f"{kind}.html").substitute(escaped)
+    body_html = body("html", escaped)
     return RenderedEmail(subject=subject[:300], text=text, html=body_html)
 
 
@@ -253,7 +275,7 @@ def check_email_settings(settings: Settings) -> None:
             render(settings, kind, {"recipient": "person@example.com", **values})
         except (KeyError, ValueError) as exc:
             raise ValueError(
-                f"email template {kind} uses an unknown or malformed variable: {exc}. "
+                f"invalid email template for {kind}: {exc}. "
                 f"Available: app_name, public_url, recipient, {', '.join(values) or '(none)'}"
             ) from exc
 
@@ -283,7 +305,10 @@ def queue_email(
     expires_at: datetime | None = None,
 ) -> OutboxEmail:
     """Add the email to the caller's transaction; the worker sends it after the commit."""
-    rendered = render(settings, kind, {"recipient": recipient, **values})
+    context = {"recipient": recipient, **values}
+    if expires_at is not None:
+        context["expires"] = format_utc(expires_at)
+    rendered = render(settings, kind, context)
     row = OutboxEmail(
         kind=kind,
         token_hash=token_hash,
@@ -699,7 +724,8 @@ def email_service_status(
         "backend": kind,
         "custom_backend": settings.email_backend if kind == "custom" else None,
         "mail_from": settings.mail_from if settings.email_enabled else None,
-        "public_url": settings.public_url,
+        # Disabled configurations skip URL validation and may contain userinfo.
+        "public_url": settings.public_url if settings.email_enabled else None,
         "smtp": {
             "host": settings.smtp_host or "",
             "port": settings.resolved_smtp_port,
