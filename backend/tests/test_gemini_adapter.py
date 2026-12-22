@@ -286,6 +286,31 @@ def test_rate_limit_exhausted_raises_adapter_error(tmp_path: Path) -> None:
     assert adapter.last_diagnostics["rate_limit_retries"] == 2
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "404 NOT_FOUND: models/x is not found or is not supported for generateContent.",
+        "400 INVALID_ARGUMENT: temperature must be in the range [0.0, 2.0]",
+    ],
+)
+def test_other_provider_errors_are_not_treated_as_rate_limits(tmp_path: Path, message: str) -> None:
+    sleeps: list[float] = []
+
+    class FailingModels:
+        def generate_content(self, **kwargs):
+            raise RuntimeError(message)
+
+    adapter = GeminiAdapter(
+        api_key="test-key",
+        client_factory=lambda: SimpleNamespace(models=FailingModels()),
+        frame_extractor=_frames,
+        sleep_fn=sleeps.append,
+    )
+    with pytest.raises(AdapterError, match="Gemini request failed"):
+        adapter.propose(_request(tmp_path))
+    assert sleeps == []
+
+
 def test_job_interrupted_during_rate_limit_backoff_propagates(tmp_path: Path) -> None:
     calls = 0
 

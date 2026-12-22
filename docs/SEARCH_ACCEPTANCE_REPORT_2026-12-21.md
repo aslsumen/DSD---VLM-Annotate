@@ -33,7 +33,7 @@ All numbers below come directly from executed runs and committed JSON diagnostic
 4. **Release-ready copy cleanup (`mockLabel.ts`, `NewSearchPage.tsx`, `SearchPage.tsx`, `DatasetPage.tsx`, `JobStages.tsx`)**:
    - Normalized adapter labels (`Mock (test)`, `VideoJev-4B · 0.1.0`, `Gemini · gemini-3.5-flash-lite`) — eliminated duplicate `videojev · videojev-4b-unavailable (unavailable)` and `gemini-gemini-` prefixes.
    - Removed MVP/demo-stage boilerplate notices (oversized yellow mock disclaimers in `NewSearchPage` and `SearchPage`, admin-only `"future Verifier extension point"` placeholder in `DatasetPage`, `"Tested profile"` / `"not validated yet"` caveats, and internal requirement IDs like `(DS-1)`).
-   - Added distinct in-flight labels (`Canceling…` / `Retrying…`), elapsed time on non-running searches, readable failure text on `failed` rows only (hiding raw error codes beneath `Canceled` chips), and aligned history copy (`failed` instead of ambiguous `did not complete`).
+   - Added distinct in-flight labels (`Canceling…` / `Retrying…`), elapsed time on finished searches (shown as "from first start to last finish", because it includes idle time before a retry), readable failure text on `failed` rows only (hiding raw error codes beneath `Canceled` chips), and aligned history copy (`failed` instead of ambiguous `did not complete`).
 
 ---
 
@@ -188,5 +188,5 @@ All primary long-video benchmarks below were executed on **`gamebook`** (`NVIDIA
 ## 7. Known Boundaries & Follow-Ups
 
 - `ReviewPage.tsx` and `ExportPage.tsx` still retain legacy Mock/Verifier notices (outside Issue #120 scope).
-- Older local QA scripts `frontend/qa/session2-audit.cjs` and `frontend/qa/session3_preflight.cjs` require the gitignored `eval_datasets/demo_short/video.mp4` fixture and still assert the old oversized mock notice copy.
+- Older local QA scripts `frontend/qa/session2-audit.cjs` and `frontend/qa/session3_preflight.cjs` need the gitignored `eval_datasets/demo_short/video.mp4` fixture and are not part of CI. On 2026-12-22 their assertions were updated to the current copy and both passed with a generated 40 s clip. That run also found and fixed a sideways overflow of the Export page on phones.
 - VideoJev-4B is recall-first and produces long spans on repetitive lecture scenes (`[626, 1144.5]`); Gemini `1.0 fps` produces more granular spans (`40–71`) with higher false-positive count from background cues (chalkboard text `"4 handouts"`, papers on desk). Both rely on human review in the annotation workflow.

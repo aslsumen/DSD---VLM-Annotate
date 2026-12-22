@@ -54,12 +54,17 @@ _RETRY_DELAY_FIELD = re.compile(r"""['"]retryDelay['"]\s*:\s*['"](\d+(?:\.\d+)?)
 IMAGE_TOKENS = 258
 
 
+# Whole phrases only: a bare "rate" also matches "generateContent" and "temperature",
+# which would make permanent errors wait through every retry.
+_RATE_LIMIT_TEXT = re.compile(r"\b429\b|resource_exhausted|quota|rate[ _-]?limit|too many requests")
+
+
 def _is_rate_limit_error(exc: Exception) -> bool:
     code = getattr(exc, "code", None)
     if code == 429:
         return True
     text = str(exc).lower()
-    return "429" in text or "resource_exhausted" in text or "quota" in text or "rate" in text
+    return _RATE_LIMIT_TEXT.search(text) is not None
 
 
 def _parse_retry_delay_seconds(message: str, attempt: int) -> float:

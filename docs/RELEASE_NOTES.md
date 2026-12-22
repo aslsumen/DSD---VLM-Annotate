@@ -48,6 +48,16 @@ MVP**: no managed cloud deployment, mail transport or full Verifier workflow is 
 - Older searches only accept later uploads. If the previous jobs do not identify a single model and configuration,
   extension returns `409 SEARCH_CONFIGURATION_UNAVAILABLE`. The user can start a new search instead.
 
+### Search acceptance polish (#120, 2026-12-22)
+
+- Videos can be uploaded as `.mp4`, `.mov`, `.m4v`, `.webm` or `.mkv`; `.mkv` files that Chrome reports as
+  `video/matroska` are now accepted.
+- Gemini requests that hit a rate limit wait for the time the provider asks for (at most 90 s) and try again, up to
+  three times per batch. Canceling still works during the wait. Other provider errors fail at once.
+- Search pages show short model names, `Canceling…` / `Retrying…` while an action runs, and the time from first start
+  to last finish. The Mock and Verifier notices were removed from New Search and the dataset page.
+- The Export page no longer slides sideways on phones.
+
 ### Security and configuration (breaking for explicitly open development scripts)
 
 - **Sign-in is fail-closed by default.** `Settings.auth_required` defaults `true`; `.env.example` sets
