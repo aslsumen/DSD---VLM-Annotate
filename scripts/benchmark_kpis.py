@@ -734,7 +734,8 @@ def _cached_inputs(
 
 def _engine_digest(launcher: Path) -> str:
     """Fingerprint the console script and the package its interpreter resolves, without importing it."""
-    launcher = launcher.absolute()
+    # CPython uses the real script directory on POSIX and the full launch path on Windows.
+    launcher = launcher.absolute() if os.name == "nt" else launcher.resolve(strict=True)
     with launcher.open("rb") as stream:
         first = stream.readline(4096)
     python = launcher.with_name("python.exe" if os.name == "nt" else "python")

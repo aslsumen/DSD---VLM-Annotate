@@ -967,3 +967,64 @@ def test_cache_unreadable_runtime(cache_case, monkeypatch):
     for run in (True, False):
         with pytest.raises(RuntimeError, match="locked metrics"):
             bk.evaluate(**args, run=run)
+
+
+@pytest.mark.parametrize("safe_path", [False, True])
+def test_cache_symlinked_launcher(cache_case, tmp_path, monkeypatch, safe_path):
+    args, dest = cache_case
+    real = tmp_path / "real"
+    alternate = tmp_path / "alternate"
+    env = tmp_path / "env"
+    for index, root in enumerate((real, alternate, env), 1):
+        package = root / "video_grounding"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text(f"count = {index}")
+    monkeypatch.setenv("PYTHONPATH", str(env))
+    monkeypatch.delenv("PYTHONSAFEPATH", raising=False)
+    if safe_path:
+        monkeypatch.setenv("PYTHONSAFEPATH", "1")
+    launcher = tmp_path / "video-grounding"
+    for root in (real, alternate):
+        (root / launcher.name).write_text(
+            f"#!{sys.executable}\nimport video_grounding as engine\nprint(engine.count)\n", encoding="utf-8",
+        )
+    try:
+        launcher.symlink_to("real/video-grounding")
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows runner lacks symbolic link privileges")
+        raise
+
+    def imported_count():
+        return int(subprocess.check_output([sys.executable, str(launcher)]))
+
+    calls = []
+
+    def scan(*a, **kw):
+        calls.append(imported_count())
+        event = _ev("q", 0, 1)
+        (dest / "events.json").write_text(json.dumps({"events": [event] * calls[-1]}))
+
+    monkeypatch.setattr(bk, "_run_videojev", scan)
+    args.update(engine_bin=str(launcher), run=True)
+    initial = imported_count()
+    assert initial == (3 if safe_path or sys.platform == "win32" else 1)
+    assert bk.evaluate(**args)[1][0]["predicted_events"] == initial
+    active, unused = (real, env) if initial == 1 else (env, real)
+    (unused / "video_grounding/__init__.py").write_text("count = 44")
+    bk.evaluate(**args)
+    assert calls == [initial]
+    (active / "video_grounding/__init__.py").write_text("count = 222")
+    assert imported_count() == 222
+    with pytest.raises(RuntimeError, match="changed prediction inputs"):
+        bk.evaluate(**args)
+    assert bk.evaluate(**args, force=True)[1][0]["predicted_events"] == 222
+    launcher.unlink()
+    launcher.symlink_to("alternate/video-grounding")
+    assert imported_count() == (2 if initial == 1 else 222)
+    if initial == 1:
+        with pytest.raises(RuntimeError, match="changed prediction inputs"):
+            bk.evaluate(**args)
+    else:
+        assert bk.evaluate(**args)[1][0]["predicted_events"] == 222
+    assert calls == [initial, 222]
