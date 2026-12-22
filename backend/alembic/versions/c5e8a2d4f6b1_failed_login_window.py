@@ -31,5 +31,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    with op.batch_alter_table("users") as batch:
-        batch.drop_column("first_failed_login_at")
+    # Native DROP COLUMN preserves SQLite AUTOINCREMENT and its high-water mark.
+    op.drop_column("users", "first_failed_login_at")

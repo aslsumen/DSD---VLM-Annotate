@@ -127,25 +127,27 @@ def _invalid_credentials() -> ApiError:
 
 
 def _count_failed_login(user: User, settings: Settings, now: datetime) -> None:
-    """NFR-14: lock after ``auth_max_failed_logins`` failures within one window.
-
-    The window starts at the first failure. A failure after it has closed starts
-    a new window, so failures spread over a long time never add up to a lock.
-    """
-    window = timedelta(minutes=settings.auth_failed_login_window_minutes)
-    if user.first_failed_login_at is None or now - user.first_failed_login_at >= window:
-        user.failed_login_count = 0
-        user.first_failed_login_at = now
-    user.failed_login_count += 1
-    if user.failed_login_count >= settings.auth_max_failed_logins:
+    """Keep failures in (now - window, now], including attempts at identical times."""
+    cutoff = now - timedelta(minutes=settings.auth_failed_login_window_minutes)
+    failures = [user.first_failed_login_at] if user.first_failed_login_at is not None else []
+    failures.extend(datetime.fromisoformat(value) for value in user.additional_failed_login_times or ())
+    recent = [stamp for stamp in failures if stamp > cutoff]
+    recent.append(now)
+    if len(recent) >= settings.auth_max_failed_logins:
+        _clear_failed_logins(user)
         user.locked_until = now + timedelta(minutes=settings.auth_lockout_minutes)
-        user.failed_login_count = 0
-        user.first_failed_login_at = None
+        return
+
+    user.locked_until = None
+    user.failed_login_count = len(recent)
+    user.first_failed_login_at = recent[0]
+    user.additional_failed_login_times = [stamp.isoformat() for stamp in recent[1:]] or None
 
 
 def _clear_failed_logins(user: User) -> None:
     user.failed_login_count = 0
     user.first_failed_login_at = None
+    user.additional_failed_login_times = None
     user.locked_until = None
 
 
@@ -224,11 +226,8 @@ def login(
     settings = request.app.state.settings
     email = normalise_email(payload.email)
     user = session.scalar(select(User).where(User.email == email))
-    now = utcnow()
 
-    # NFR-14: an unknown email, a wrong password and a locked account get the same
-    # answer, after the same password check, so neither the status, the message
-    # nor the timing tells whether the account exists.
+    # NFR-14: use one password check and the same response for all three failures.
     if user is None:
         verify_password(payload.password, DUMMY_PASSWORD_HASH)
         raise _invalid_credentials()
@@ -239,7 +238,9 @@ def login(
     user = _lock_account(session, user.id)
     if user is None or user.password_hash != checked_hash:
         raise _invalid_credentials()
-    if user.locked_until is not None and user.locked_until > utcnow():
+    # Password verification and waiting for the account lock can cross a boundary.
+    now = utcnow()
+    if user.locked_until is not None and user.locked_until > now:
         # Attempts during the block are not counted, so it cannot be extended.
         raise _invalid_credentials()
     if not valid:
@@ -685,12 +686,15 @@ def confirm_password_reset(payload: PasswordResetConfirm, request: Request, sess
     now = utcnow()
     if record is None or record.used_at is not None or record.expires_at <= now:
         raise ApiError(400, "INVALID_RESET_TOKEN", "the reset token is invalid, already used, or expired")
-    user = session.get(User, record.user_id, with_for_update=True)
-    if user is None or not user.is_active:
-        raise ApiError(400, "INVALID_RESET_TOKEN", "the reset token is invalid, already used, or expired")
     settings = request.app.state.settings
     _enforce_password_policy(payload.new_password, settings)
-    user.password_hash = hash_password(payload.new_password)
+    new_hash = hash_password(payload.new_password)
+    # Include failures committed during hashing when clearing the sign-in history.
+    user = _lock_account(session, record.user_id)
+    now = utcnow()
+    if user is None or not user.is_active or record.expires_at <= now:
+        raise ApiError(400, "INVALID_RESET_TOKEN", "the reset token is invalid, already used, or expired")
+    user.password_hash = new_hash
     _clear_failed_logins(user)
     # Two-step atomic claim. First claim the PRESENTED token itself:
     # exactly one concurrent confirm can win this row, so a token consumed

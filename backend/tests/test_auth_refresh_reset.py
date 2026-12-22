@@ -67,6 +67,37 @@ def test_password_reset_confirm_rotates_password_and_revokes_sessions(auth_clien
     login_user(auth_client, ADMIN_EMAIL, NEW_PASSWORD)
 
 
+def test_reset_clears_failures_committed_during_password_hashing(auth_client, caplog, monkeypatch) -> None:
+    from app import db
+    from app.api import auth
+    from app.models import User, utcnow
+
+    user_id = bootstrap_admin(auth_client)["user"]["id"]
+    with caplog.at_level(logging.INFO, logger="app.api.auth"):
+        _request_reset(auth_client)
+    token = _extract_reset_token(caplog)
+    hash_password = auth.hash_password
+
+    def hash_with_concurrent_failures(password):
+        with db.SessionLocal() as session:
+            user = session.get(User, user_id)
+            for _ in range(2):
+                auth._count_failed_login(user, auth_client.app.state.settings, utcnow())
+            session.commit()
+        return hash_password(password)
+
+    monkeypatch.setattr(auth, "hash_password", hash_with_concurrent_failures)
+    confirm = auth_client.post(
+        "/api/v1/auth/password-reset/confirm",
+        json={"token": token, "new_password": NEW_PASSWORD},
+    )
+    assert confirm.status_code == 200
+    with db.SessionLocal() as session:
+        user = session.get(User, user_id)
+        assert user.failed_login_count == 0
+        assert user.first_failed_login_at is user.additional_failed_login_times is None
+
+
 def test_password_reset_token_is_single_use(auth_client, caplog) -> None:
     bootstrap_admin(auth_client)
     with caplog.at_level(logging.INFO, logger="app.api.auth"):

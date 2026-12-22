@@ -94,9 +94,16 @@ def test_reactivated_account_signs_in_and_keeps_its_datasets(auth_client) -> Non
     )
     assert added.status_code == 201
 
+    for _ in range(2):
+        assert _login(auth_client, "ana@example.com", "wrong-password").status_code == 401
     _patch(auth_client, admin["access_token"], ana["user"]["id"], is_active=False)
     response = _patch(auth_client, admin["access_token"], ana["user"]["id"], is_active=True)
     assert response.json()["is_active"] is True
+
+    with db.SessionLocal() as database:
+        user = database.get(User, ana["user"]["id"])
+        assert user.failed_login_count == 0
+        assert user.first_failed_login_at is user.additional_failed_login_times is None
 
     session = _login(auth_client, "ana@example.com")
     assert session.status_code == 200

@@ -12,14 +12,12 @@ MVP**: no managed cloud deployment, mail transport or full Verifier workflow is 
   wrong attempts showed whether an account existed. A locked account now gets the same `401 INVALID_CREDENTIALS`
   as an unknown email or a wrong password, with the same body, after the same password check. The
   `ACCOUNT_LOCKED` code is gone. Attempts during the block are not counted, so they cannot extend it.
-- The sign-in page shows one message for all three: "Email or password is not correct. After 5 failed attempts
-  within 15 minutes, sign-in is blocked for 15 minutes."
-- **Failures only add up within 15 minutes**, as NFR-14 says. The counter used to have no window, so failures
-  from days ago still counted until a successful sign-in. The window opens at the first failure; a failure after
-  it has closed opens a new one. `VLM_AUTH_FAILED_LOGIN_WINDOW_MINUTES` (default 15) sets it.
-- **Database migration `c5e8a2d4f6b1` (run `alembic upgrade head`)** adds `users.first_failed_login_at`.
-  Counters from before the upgrade have no start time, so the next failure starts a new window; locks already in
-  place are kept.
+- The sign-in page explains that repeated failures can temporarily block sign-in. The message applies even
+  when administrators change the thresholds.
+- By default, **5 failures in a sliding 15-minute window block sign-in for 15 minutes**. Each failure expires
+  independently when it reaches the configured window length. All three settings must be positive integers.
+- Run `alembic upgrade head` from `backend/`. Migrations `c5e8a2d4f6b1` and `a6d9c3e71b42` preserve active locks.
+  The upgrade keeps the first failure if its timestamp is known and discards undated failures.
 
 ### Datasets: search by name and deletion (2026-12-21)
 

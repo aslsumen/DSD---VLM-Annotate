@@ -42,8 +42,9 @@ erDiagram
 | password_hash | text | not null (PBKDF2-HMAC-SHA256, 260,000 iterations, per-user salt; `backend/app/security.py`) |
 | role | enum | `administrator`, `annotator`, `dataset_admin`; **global** |
 | status | enum | `active`, `deactivated` (USR-7) |
-| failed_sign_ins | int | default 0; reset on success |
-| first_failed_login_at | timestamptz | nullable; start of the current 15-minute window of failures (NFR-14) |
+| failed_login_count | int | Number of retained failures at the last update, initially 0 |
+| first_failed_login_at | timestamptz | Oldest retained failure, nullable |
+| additional_failed_login_times | JSON | Remaining failure timestamps in UTC (ISO 8601), nullable |
 | locked_until | timestamptz | nullable (NFR-14) |
 | created_at, updated_at | timestamptz | not null |
 
@@ -285,12 +286,15 @@ database that predates it remains an explicit `alembic upgrade head`.
 - `user_sessions.last_activity_at`: backfilled from `last_seen_at`; authenticated requests update it on a throttled interval. A session idle beyond `VLM_SESSION_INACTIVITY_TIMEOUT_SECONDS` (default 7200) is revoked on the next request with 401 `SESSION_INACTIVITY_EXPIRED`.
 - Search `reviewed_total` and candidate `review_state`/filters are caller-scoped. Exports consolidate the latest annotation per candidate by `reviewed_at` and include `annotation_count` with no reviewer PII.
 
-## 2026-12-23 update — failed sign-ins counted within a window
+## 2026-12-23 update — sliding sign-in window (NFR-14)
 
-- `users.first_failed_login_at` (nullable timestamptz) records when the current window of failed sign-ins opened.
-  `failed_login_count` only adds up within `VLM_AUTH_FAILED_LOGIN_WINDOW_MINUTES` (default 15) of it; a lock, a
-  successful sign-in, a password reset or a reactivation clears both. Migration `c5e8a2d4f6b1_failed_login_window`
-  (after `b7f3e1a9c5d2`) adds the column; existing counters start a new window at their next failure.
+Each failed sign-in outside a lock removes failures at least `VLM_AUTH_FAILED_LOGIN_WINDOW_MINUTES` old
+(default 15) and records the new attempt. The account stores fewer than `VLM_AUTH_MAX_FAILED_LOGINS`
+timestamps because reaching the threshold clears the history and sets `locked_until`. A successful sign-in,
+password reset or reactivation also clears the history. Attempts during a lock leave it unchanged.
+
+Migration `c5e8a2d4f6b1` adds the first timestamp after `b7f3e1a9c5d2`. Migration `a6d9c3e71b42` adds
+the remaining timestamps and drops undated failures from the count. Both preserve existing locks.
 
 ## 2026-12-22 update — IDs are never reused
 

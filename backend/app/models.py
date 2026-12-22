@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -535,8 +536,9 @@ class User(Base):
     )
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     failed_login_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
-    # Start of the current window of failed sign-ins (NFR-14); None when there is none.
+    # Oldest retained failure, followed by the remaining UTC timestamps in ISO format.
     first_failed_login_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    additional_failed_login_times: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True))
     locked_until: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(

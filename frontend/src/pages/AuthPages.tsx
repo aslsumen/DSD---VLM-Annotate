@@ -49,7 +49,7 @@ function signInMessage(code: string, fallback: string): string {
     case "INVALID_CREDENTIALS":
     case "INVALID_EMAIL":
     case "VALIDATION_ERROR":
-      return "Email or password is not correct. After 5 failed attempts within 15 minutes, sign-in is blocked for 15 minutes.";
+      return "Email or password is not correct. Too many failed attempts can temporarily block sign-in. Please try again later.";
     case "ACCOUNT_DISABLED":
       return "This account has been deactivated. Contact your administrator.";
     default:
