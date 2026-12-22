@@ -129,7 +129,7 @@ async function main() {
 
     for (const viewport of [{ label: 'desktop', width: 1440, height: 900 }, { label: 'mobile', width: 390, height: 844 }]) {
       const mobile = viewport.label === 'mobile';
-      // --- NewSearch: mock notice, no Qwen option, Improve prompt with custom instruction ---
+      // --- NewSearch: labelled mock option, no Qwen option, Improve prompt with custom instruction ---
       {
         const { context, page, errors } = await ctxFor({ width: viewport.width, height: viewport.height }, admin.access_token);
         await open(page, `workspace/datasets/${ds.id}/searches/new`);
@@ -138,8 +138,8 @@ async function main() {
         const options = await page.locator('#search-model option').allTextContents();
         assert.equal(options.some(t => /qwen/i.test(t)), false);
         assert.ok(options.some(t => /mock/i.test(t)), JSON.stringify(options));
-        assert.match(await page.locator('body').innerText(), /Mock adapter.*not real AI detection|does not look at the video/i);
-        assert.match(await page.locator('body').innerText(), /random synthetic placeholders/i);
+        assert.ok(options.some((v) => /mock \(test\)/i.test(v)), 'the mock adapter is labelled as a test option');
+        assert.doesNotMatch(await page.locator('body').innerText(), /random synthetic placeholders/i);
         let refineBody = null;
         await page.route('**/api/v1/prompts/refine', async route => {
           refineBody = route.request().postDataJSON();
@@ -156,7 +156,7 @@ async function main() {
         await page.getByRole('button', { name: 'Apply to prompt', exact: true }).click();
         assert.equal(await page.locator('#search-prompt').inputValue(), 'A person adds salt, rice wine, soy sauce and corn starch to a bowl and mixes them.');
         assert.deepEqual(errors, []);
-        ok(`${viewport.label}: NewSearch mock disclaimer, no Qwen option, Improve prompt + optional instruction`);
+        ok(`${viewport.label}: NewSearch labels the mock option as a test, no Qwen option, Improve prompt + optional instruction`);
         await context.close();
       }
       // --- Canceled search: Dataset history and Search page show Canceled + Retry canceled ---
