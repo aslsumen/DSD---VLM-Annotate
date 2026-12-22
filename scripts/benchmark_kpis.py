@@ -24,12 +24,17 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+import warnings
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -56,10 +61,10 @@ METRIC_DEFINITIONS = {
     "precision_at_overlap0": "matches with IoU > 0 / all predicted events",
     "false_positives_iou03": "predicted events not matched at IoU >= 0.3",
     "false_positives_overlap0": "predicted events not matched at IoU > 0",
-    "absent_prompt_candidates": "predicted events whose query_id has no GT event in that unit",
-    "review_load": "sum candidate seconds / (video seconds * number of prompts evaluated); candidate spans clipped to the video",
+    "absent_prompt_candidates": "predictions for evaluated prompts without GT; unknown IDs count only as false positives",
+    "review_load": "sum candidate seconds / sum of per-unit (video seconds * prompts evaluated); candidate spans clipped to the video",
     "candidate_minutes_per_video_hour": "sum candidate seconds / 60 / (video seconds / 3600)",
-    "candidate_minutes_per_prompt_hour": "candidate_minutes_per_video_hour / number of prompts evaluated",
+    "candidate_minutes_per_prompt_hour": "candidate minutes / sum of per-unit prompt hours",
     "cold_load_seconds": "mean manifest timing model_load_s across evaluated units (measured cold/stale process wall time; missing if not recorded)",
     "time_to_first_clip_seconds": "mean manifest timing first_clip_s (job start until first clip export; missing when clips are disabled or absent)",
     "total_processing_seconds": "sum manifest timing total_s (model load + scan + refine + verify + export) across units",
@@ -82,13 +87,23 @@ def _load_json(path: Path, default: Any = None) -> Any:
         return default
 
 
+def _measurement(value: Any, *, count: bool = False) -> float | int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if value < 0 or value > sys.float_info.max or not math.isfinite(value):
+        return None
+    if count:
+        return int(value) if int(value) == value else None
+    return value
+
+
 def _overlap(a: tuple[float, float], b: tuple[float, float]) -> float:
     return max(0.0, min(a[1], b[1]) - max(a[0], b[0]))
 
 
 def _iou(a: tuple[float, float], b: tuple[float, float]) -> float:
     inter = _overlap(a, b)
-    union = (a[1] - a[0]) + (b[1] - b[0]) - inter
+    union = max(a[1], b[1]) - min(a[0], b[0])  # union span for overlapping intervals
     return inter / union if union > 0 else 0.0
 
 
@@ -127,6 +142,7 @@ def _match_one_to_one(
             (_iou(_event_bounds(p), _gt_bounds(g)), i, j)
             for i, p in enumerate(preds)
             for j, g in enumerate(gts)
+            if _event_query(p) == _event_query(g)
         ),
         key=lambda c: (-c[0], c[1], c[2]),
     )
@@ -142,12 +158,21 @@ def _match_one_to_one(
     return out
 
 
+def _query_id(value: Any) -> str:
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        return ""
+    if isinstance(value, float) and not math.isfinite(value):
+        return ""
+    return str(value) if str(value).strip() else ""
+
+
 def _prompt_ids(prompts: list[dict[str, Any]]) -> list[str]:
-    return [str(p["query_id"]) for p in prompts]
+    return [_query_id(p["query_id"]) for p in prompts]
 
 
 def _event_query(event: dict[str, Any]) -> str:
-    return str(event.get("query_id", event.get("prompt_id", "")))
+    value = event.get("query_id", event.get("prompt_id"))
+    return _query_id(value)
 
 
 def score_unit(
@@ -160,37 +185,59 @@ def score_unit(
     unit_id: str = "",
 ) -> dict[str, Any]:
     """Compute every accuracy/load KPI for one unit from raw prediction and GT events."""
-    preds = [e for e in prediction.get("events", []) if isinstance(e, dict)]
-    gts = [g for g in gt_events if isinstance(g, dict)]
-    duration = max(0.0, float(duration_seconds or prediction.get("video_duration_sec") or 0.0))
+    preds = prediction.get("events", [])
+    if not isinstance(preds, list) or not all(isinstance(e, dict) for e in preds):
+        raise ValueError("invalid prediction events")
+    if not all(isinstance(g, dict) for g in gt_events):
+        raise ValueError("invalid ground truth events")
+    gts = gt_events
+    duration = _measurement(duration_seconds or prediction.get("video_duration_sec")) or 0
+    for event in [*preds, *gts]:
+        start, end = _event_bounds(event)
+        if not math.isfinite(start) or not math.isfinite(end) or end <= max(start, 0):
+            raise ValueError("invalid event interval")
+    if duration and any(_gt_bounds(g)[0] >= duration for g in gts):
+        raise ValueError("ground truth starts outside the video")
     prompt_ids = _prompt_ids(prompts)
     prompt_set = set(prompt_ids)
-    present_ids = {_event_query(g) for g in gts}
+    if len(prompt_set) != len(prompt_ids) or "" in prompt_set:
+        raise ValueError("expected unique nonempty prompt IDs")
+    # Older single-prompt files can omit identity altogether. Never override an
+    # explicit (even invalid) identity or infer one for multi-prompt inputs.
+    if len(prompt_ids) == 1 and prompt_ids[0]:
+        def identify(event: dict[str, Any]) -> dict[str, Any]:
+            if "query_id" in event or "prompt_id" in event or "action" in event:
+                return event
+            return {**event, "query_id": prompt_ids[0]}
+
+        preds = [identify(event) for event in preds]
+        gts = [identify(event) for event in gts]
+    present_ids = prompt_set.intersection(_event_query(g) for g in gts) - {""}
     absent_ids = prompt_set - present_ids
     n_gt, n_pred = len(gts), len(preds)
 
-    matches = _match_one_to_one(preds, gts)
+    matches = _match_one_to_one(preds, [g for g in gts if _event_query(g) in present_ids])
     hits03 = [m for m in matches if m[0] >= 0.3 - 1e-12]
     hits05 = [m for m in matches if m[0] >= 0.5 - 1e-12]
     n_absent_pred = sum(1 for e in preds if _event_query(e) in absent_ids)
-    n_present_pred = n_pred - n_absent_pred
+    n_present_pred = sum(1 for e in preds if _event_query(e) in present_ids)
 
     covered = 0
     for g in gts:
         gs, ge = _gt_bounds(g)
         gd = ge - gs
         q = _event_query(g)
-        if gd <= 0:
+        if gd <= 0 or q not in present_ids:
             continue
         if any(
             _event_query(p) == q
-            and _overlap(_event_bounds(p), (gs, ge)) >= 0.5 * gd - 1e-6
+            and _overlap(_event_bounds(p), (gs, ge)) / gd >= 0.5 - 1e-12
             for p in preds
         ):
             covered += 1
 
     complete = complete85 = complete_strict = 0
-    boundary_err = 0.0
+    boundary_errors = []
     iou03_sum = 0.0
     for iou, p, g in hits03:
         ps, pe = _event_bounds(p)
@@ -202,27 +249,26 @@ def score_unit(
         gd = max(0.0, ge - gs)
         if gd > 0 and _overlap((cs, ce), (gs, ge)) / gd >= 0.85 - 1e-9:
             complete85 += 1
-        if cs <= gs + 1e-6 and ce >= ge - 1e-6:
+        if cs <= gs and ce >= ge:
             complete_strict += 1
-        boundary_err += abs(ps - gs) + abs(pe - ge)
+        boundary_errors.extend((abs(ps - gs), abs(pe - ge)))
         iou03_sum += iou
 
-    cand_sec = sum(
+    spans = [
         max(0.0, min(duration, _event_bounds(e)[1]) - max(0.0, _event_bounds(e)[0]))
         if duration > 0
         else max(0.0, _event_bounds(e)[1] - _event_bounds(e)[0])
         for e in preds
-    )
-    prompt_count = max(1, len(prompt_ids))
-    video_hours = duration / 3600.0 if duration > 0 else 0.0
-    cand_minutes = cand_sec / 60.0
-    temporal_iou_sum = sum(iou for iou, _, _ in matches)
-    matched_iou = sum(iou for iou, _, _ in matches)
+    ]
+    cand_sec = _finite_sum(spans)
+    prompt_count = len(prompt_ids)
+    load = math.fsum(span / duration for span in spans) if duration else None
+    temporal_iou_sum = math.fsum(iou for iou, _, _ in matches)
     matched_count = len(matches)
 
     result: dict[str, Any] = {
         "unit_id": unit_id,
-        "video_duration_seconds": round(duration, 3),
+        "video_duration_seconds": duration,
         "n_prompts": len(prompt_ids),
         "n_present_prompts": len(present_ids),
         "n_absent_prompts": len(absent_ids),
@@ -242,7 +288,7 @@ def score_unit(
         "event_recall_overlap0": matched_count / n_gt if n_gt else None,
         "coverage": covered / n_gt if n_gt else None,
         "temporal_miou": temporal_iou_sum / n_gt if n_gt else None,
-        "temporal_iou_matched_mean": matched_iou / matched_count if matched_count else None,
+        "temporal_iou_matched_mean": temporal_iou_sum / matched_count if matched_count else None,
         "temporal_iou_at_iou03_mean": iou03_sum / len(hits03) if hits03 else None,
         "complete_clip_rate": complete / len(hits03) if hits03 else None,
         "complete_clip_rate_85pct": complete85 / len(hits03) if hits03 else None,
@@ -251,15 +297,11 @@ def score_unit(
         "precision_at_overlap0": matched_count / n_pred if n_pred else None,
         "false_positives_iou03": n_pred - len(hits03),
         "false_positives_overlap0": n_pred - matched_count,
-        "boundary_adjust_mean": boundary_err / (2 * len(hits03)) if hits03 else None,
-        "candidate_seconds": round(cand_sec, 3),
-        "candidate_minutes_per_video_hour": (cand_minutes / video_hours) if video_hours > 0 else None,
-        "candidate_minutes_per_prompt_hour": (
-            cand_minutes / video_hours / prompt_count if video_hours > 0 else None
-        ),
-        "review_load": (
-            cand_sec / (duration * prompt_count) if duration > 0 and prompt_count else None
-        ),
+        "boundary_adjust_mean": math.fsum(err / len(boundary_errors) for err in boundary_errors) if hits03 else None,
+        "candidate_seconds": cand_sec,
+        "candidate_minutes_per_video_hour": load * 60 if duration else None,
+        "candidate_minutes_per_prompt_hour": load * 60 / prompt_count if duration and prompt_count else None,
+        "review_load": load / prompt_count if duration and prompt_count else None,
         "candidates_per_present_prompt": (
             n_present_pred / len(present_ids) if present_ids else None
         ),
@@ -272,8 +314,15 @@ def score_unit(
     return result
 
 
+def _finite_sum(values: list[float]) -> float | None:
+    try:
+        return _measurement(math.fsum(values))
+    except OverflowError:
+        return None
+
+
 def _ratio(num: float, den: float, digits: int = 6) -> float | None:
-    return round(float(num) / float(den), digits) if den else None
+    return _measurement(round(float(num) / float(den), digits)) if den else None
 
 
 def aggregate_metrics(unit_rows: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -298,7 +347,7 @@ def aggregate_metrics(unit_rows: list[dict[str, Any]]) -> tuple[dict[str, Any], 
     pred = s["predicted_events"]
     hits03 = s["matches_iou03"]
     # Weighted means from per-unit values.
-    temporal_sum = sum((r.get("temporal_miou") or 0.0) * (r.get("gt_events") or 0) for r in unit_rows)
+    temporal_sum = math.fsum((r.get("temporal_miou") or 0.0) * (r.get("gt_events") or 0) for r in unit_rows)
     matched_count = s["matches_overlap0"]
     matched_mean = None
     if matched_count:
@@ -314,18 +363,29 @@ def aggregate_metrics(unit_rows: list[dict[str, Any]]) -> tuple[dict[str, Any], 
         ) / hits03
     boundary_mean = None
     if hits03:
-        boundary_mean = sum(
-            (r.get("boundary_adjust_mean") or 0.0) * 2 * (r.get("matches_iou03") or 0)
+        boundary_mean = math.fsum(
+            (r.get("boundary_adjust_mean") or 0.0) * ((r.get("matches_iou03") or 0) / hits03)
             for r in unit_rows
-        ) / (2 * hits03)
-    total_cand_sec = sum(float(r.get("candidate_seconds") or 0.0) for r in unit_rows)
-    total_video_sec = sum(float(r.get("video_duration_seconds") or 0.0) for r in unit_rows)
-    total_prompt_count = sum(int(r.get("n_prompts") or 0) for r in unit_rows)
-    video_hours = total_video_sec / 3600.0
-    mins = total_cand_sec / 60.0
+        )
+    durations = [_measurement(r.get("video_duration_seconds")) for r in unit_rows]
+    counts = [_measurement(r.get("n_prompts"), count=True) for r in unit_rows]
+    candidates = [_measurement(r.get("candidate_seconds")) for r in unit_rows]
+    total_video_sec = _finite_sum([d or 0 for d in durations])
+    total_prompt_count = sum(n or 0 for n in counts)
+    total_cand_sec = _finite_sum(candidates) if None not in candidates else None
+    durations_known = bool(unit_rows) and all(durations)
+    # Scale both sides equally so exposure ratios survive extreme durations.
+    video_load = prompt_load = None
+    if durations_known and None not in candidates:
+        scale = max(durations)
+        seconds = math.fsum(c / scale for c in candidates)
+        video_load = seconds / math.fsum(d / scale for d in durations)
+        if all(counts):
+            exposure = math.fsum(d / scale * n for d, n in zip(durations, counts, strict=True))
+            prompt_load = seconds / exposure
     aggregate = {
         "n_units": len(unit_rows),
-        "video_seconds": round(total_video_sec, 3),
+        "video_seconds": total_video_sec,
         "prompts_evaluated": total_prompt_count,
         **{k: s[k] for k in sum_keys},
         "event_recall_iou03": _ratio(hits03, gt),
@@ -341,42 +401,38 @@ def aggregate_metrics(unit_rows: list[dict[str, Any]]) -> tuple[dict[str, Any], 
         "precision_at_iou03": _ratio(hits03, pred),
         "precision_at_overlap0": _ratio(matched_count, pred),
         "boundary_adjust_mean": round(boundary_mean, 4) if boundary_mean is not None else None,
-        "candidate_seconds": round(total_cand_sec, 3),
-        "candidate_minutes_per_video_hour": (
-            round(mins / video_hours, 4) if video_hours > 0 else None
-        ),
-        "candidate_minutes_per_prompt_hour": (
-            round(mins / video_hours / total_prompt_count, 4)
-            if video_hours > 0 and total_prompt_count
-            else None
-        ),
-        "review_load": (
-            round(total_cand_sec / (total_video_sec * total_prompt_count), 6)
-            if total_video_sec > 0 and total_prompt_count
-            else None
-        ),
+        "candidate_seconds": total_cand_sec,
+        "candidate_minutes_per_video_hour": _measurement(round(video_load * 60, 4)) if video_load is not None else None,
+        "candidate_minutes_per_prompt_hour": _measurement(round(prompt_load * 60, 4)) if prompt_load is not None else None,
+        "review_load": _measurement(round(prompt_load, 6)) if prompt_load is not None else None,
     }
 
     runtimes = [r["runtime"] for r in unit_rows if isinstance(r.get("runtime"), dict)]
-    total_proc = sum(float(r.get("total_processing_seconds") or 0.0) for r in runtimes)
-    cold_vals = [float(r["cold_load_seconds"]) for r in runtimes if r.get("cold_load_seconds") is not None]
-    ttc_vals = [
-        float(r["time_to_first_clip_seconds"])
-        for r in runtimes
-        if r.get("time_to_first_clip_seconds") is not None
-    ]
-    vram_vals = [float(r["peak_vram_mb"]) for r in runtimes if r.get("peak_vram_mb") is not None]
+
+    def complete_sum(key: str) -> float | None:
+        values = [_measurement(r.get(key), count=key != "total_processing_seconds") for r in runtimes]
+        if not values or len(values) != len(unit_rows) or None in values:
+            return None
+        return _finite_sum(values) if key == "total_processing_seconds" else _measurement(sum(values))
+
+    def measured(key: str) -> list[float]:
+        return [v for r in runtimes if (v := _measurement(r.get(key))) is not None]
+
+    total_proc = complete_sum("total_processing_seconds")
+    cold_vals = measured("cold_load_seconds")
+    ttc_vals = measured("time_to_first_clip_seconds")
+    vram_vals = measured("peak_vram_mb")
     runtime_agg = {
-        "cold_load_seconds": round(sum(cold_vals) / len(cold_vals), 4) if cold_vals else None,
-        "time_to_first_clip_seconds": round(sum(ttc_vals) / len(ttc_vals), 4) if ttc_vals else None,
-        "total_processing_seconds": round(total_proc, 4),
-        "video_seconds": round(total_video_sec, 3),
-        "speed_ratio": round(total_video_sec / total_proc, 4) if total_proc > 0 else None,
-        "real_time_factor": round(total_proc / total_video_sec, 6) if total_video_sec > 0 else None,
+        "cold_load_seconds": round(math.fsum(v / len(cold_vals) for v in cold_vals), 4) if cold_vals else None,
+        "time_to_first_clip_seconds": round(math.fsum(v / len(ttc_vals) for v in ttc_vals), 4) if ttc_vals else None,
+        "total_processing_seconds": total_proc,
+        "video_seconds": total_video_sec,
+        "speed_ratio": _ratio(total_video_sec, total_proc, 4) if durations_known and total_video_sec and total_proc else None,
+        "real_time_factor": _ratio(total_proc, total_video_sec) if durations_known and total_video_sec and total_proc is not None else None,
         "peak_vram_mb": round(max(vram_vals), 2) if vram_vals else None,
-        "oom_downgrades": sum(int(r.get("oom_downgrades") or 0) for r in runtimes),
-        "failed_window_attempts": sum(int(r.get("failed_window_attempts") or 0) for r in runtimes),
-        "permanent_failed_windows": sum(int(r.get("permanent_failed_windows") or 0) for r in runtimes),
+        "oom_downgrades": complete_sum("oom_downgrades"),
+        "failed_window_attempts": complete_sum("failed_window_attempts"),
+        "permanent_failed_windows": complete_sum("permanent_failed_windows"),
     }
     return aggregate, runtime_agg
 
@@ -387,16 +443,18 @@ def _runtime_from_dirs(out_dir: Path, prediction: dict[str, Any] | None) -> dict
     timings = manifest.get("timings", {}) if isinstance(manifest, dict) else {}
     if not isinstance(timings, dict):
         timings = {}
-    load_s = timings.get("model_load_s", metrics.get("model_load_s"))
+    if not isinstance(metrics, dict):
+        metrics = {}
+    timings = {k: v for k, v in timings.items() if _measurement(v) is not None}
+    api_run = (prediction or {}).get("backend") == "gemini" or (
+        isinstance(manifest, dict) and manifest.get("backend") == "gemini"
+    )
+    load_s = None if api_run else timings.get("model_load_s", _measurement(metrics.get("model_load_s")))
     total_s = timings.get("total_s")
-    if total_s is None:
-        pieces = [
-            timings.get(k)
-            for k in ("model_load_s", "scan_s", "refine_s", "verify_s", "export_s")
-            if isinstance(timings.get(k), (int, float))
-        ]
-        total_s = sum(float(x) for x in pieces) if pieces else None
-    peak_bytes = metrics.get("peak_vram_bytes")
+    stages = ("model_load_s", "scan_s", "refine_s", "verify_s", "export_s")
+    if total_s is None and all(k in timings for k in stages):
+        total_s = _measurement(sum(timings[k] for k in stages))
+    peak_bytes = None if api_run else _measurement(metrics.get("peak_vram_bytes"))
     return {
         "cold_load_seconds": round(float(load_s), 4) if isinstance(load_s, (int, float)) else None,
         "time_to_first_clip_seconds": (
@@ -404,24 +462,22 @@ def _runtime_from_dirs(out_dir: Path, prediction: dict[str, Any] | None) -> dict
             if isinstance(timings.get("first_clip_s"), (int, float))
             else None
         ),
-        "total_processing_seconds": round(float(total_s), 4) if isinstance(total_s, (int, float)) else None,
+        "total_processing_seconds": total_s,
         "peak_vram_mb": round(float(peak_bytes) / (1024 * 1024), 2) if isinstance(peak_bytes, (int, float)) else None,
-        "oom_downgrades": int(metrics.get("oom_downgrades", 0) or 0),
-        "failed_window_attempts": int(metrics.get("failed_attempts", 0) or 0),
-        "permanent_failed_windows": int(metrics.get("permanent_failed", 0) or 0),
-        "timings": {k: v for k, v in timings.items() if isinstance(v, (int, float))},
+        "oom_downgrades": None if api_run else _measurement(metrics.get("oom_downgrades"), count=True),
+        "failed_window_attempts": None if api_run else _measurement(metrics.get("failed_attempts"), count=True),
+        "permanent_failed_windows": None if api_run else _measurement(metrics.get("permanent_failed"), count=True),
+        "timings": timings,
     }
 
 
 def _unit_error(prediction: dict[str, Any], out_dir: Path, unit_id: str) -> list[dict[str, Any]]:
     errors: list[dict[str, Any]] = []
-    if prediction.get("scan_complete") is False:
-        errors.append({"unit": unit_id, "error": "scan_incomplete"})
     gaps = prediction.get("coverage_gaps")
     if isinstance(gaps, list) and gaps:
         errors.append({"unit": unit_id, "error": f"coverage_gaps={len(gaps)}"})
     metrics = _load_json(out_dir / "metrics.json", {}) or {}
-    failed = int(metrics.get("permanent_failed", 0) or 0)
+    failed = _measurement(metrics.get("permanent_failed"), count=True) if isinstance(metrics, dict) else None
     if failed:
         errors.append({"unit": unit_id, "error": f"permanent_failed_windows={failed}"})
     return errors
@@ -466,7 +522,7 @@ def prepare_prompts(
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Return prompts with the requested text mode and mapping statistics."""
     if prompt_mode == "raw":
-        return [{"query_id": str(p["query_id"]), "text": str(p["text"])} for p in prompts], {
+        return [{"query_id": _query_id(p["query_id"]), "text": str(p["text"])} for p in prompts], {
             "mapped": 0,
             "fallback": 0,
         }
@@ -481,7 +537,7 @@ def prepare_prompts(
         else:
             fallback += 1
             text = _refined_fallback(raw)
-        out.append({"query_id": str(p["query_id"]), "text": text})
+        out.append({"query_id": _query_id(p["query_id"]), "text": text})
     return out, {"mapped": mapped, "fallback": fallback}
 
 
@@ -508,7 +564,7 @@ def load_units(
                 "dataset": "cooking",
                 "video_path": data_dir / "cooking" / "videos" / f"{v['id']}.mp4",
                 "duration_seconds": float(v["duration"]),
-                "prompts": [{"query_id": str(p["query_id"]), "text": p["text"]} for p in v["prompts"]],
+                "prompts": [{"query_id": _query_id(p["query_id"]), "text": p["text"]} for p in v["prompts"]],
                 "gt_events": list(v["events"]),
             })
     elif dataset == "driving":
@@ -541,7 +597,7 @@ def load_units(
                 "dataset": "long",
                 "video_path": d / "video.mp4",
                 "duration_seconds": float(gt.get("duration_sec") or gt.get("video_sec") or 0.0),
-                "prompts": [{"query_id": str(p["query_id"]), "text": p["text"]} for p in prompts],
+                "prompts": [{"query_id": _query_id(p["query_id"]), "text": p["text"]} for p in prompts],
                 "gt_events": list(gt.get("events", [])),
             })
     elif dataset == "demo":
@@ -555,7 +611,7 @@ def load_units(
             "dataset": "demo",
             "video_path": d / "video.mp4",
             "duration_seconds": float(gt.get("duration_sec") or gt.get("video_sec") or 0.0),
-            "prompts": [{"query_id": str(p["query_id"]), "text": p["text"]} for p in prompts],
+            "prompts": [{"query_id": _query_id(p["query_id"]), "text": p["text"]} for p in prompts],
             "gt_events": list(gt.get("events", [])),
         })
     else:
@@ -578,10 +634,188 @@ def prediction_unit_dir(
 def _find_prediction_dir(root: Path, unit_id: str) -> Path | None:
     if (root / "events.json").is_file():
         return root
+    if (root / "prediction_inputs.json").exists():
+        # A missing managed result must not fall through to an older nested archive.
+        return None
     candidate = root / "run"
     if (candidate / "events.json").is_file():
         return candidate
     return None
+
+
+class CacheBusyError(RuntimeError):
+    """Stop the whole evaluation rather than replacing a report with a partial one."""
+
+
+@contextmanager
+def _cache_lock(directory: Path):
+    """Exclude competing scans and readers until scoring finishes. OS releases on exit."""
+    if os.name == "nt":
+        import msvcrt
+
+        key = hashlib.sha256(os.fsencode(os.path.normcase(directory.resolve()))).hexdigest()
+        with (Path(tempfile.gettempdir()) / f"benchmark-{key}.lock").open("a+b") as lock:
+            lock.seek(0)
+            try:
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            except PermissionError as exc:
+                raise CacheBusyError(f"prediction cache busy: {directory}") from exc
+            try:
+                yield
+            finally:
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fd = os.open(directory, os.O_RDONLY)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise CacheBusyError(f"prediction cache busy: {directory}") from exc
+            yield
+        finally:
+            os.close(fd)
+
+
+def _file_digest(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _write_provenance(path: Path, payload: dict[str, Any]) -> None:
+    encoded = json.dumps(payload, allow_nan=False)
+    with tempfile.TemporaryDirectory(dir=path.parent) as work:
+        pending = Path(work) / path.name
+        pending.write_text(encoded, encoding="utf-8")
+        pending.replace(path)
+
+
+def _runtime_digests(directory: Path) -> dict[str, str | None]:
+    digests: dict[str, str | None] = {}
+    for name in ("manifest.json", "metrics.json"):
+        try:
+            raw = (directory / name).read_bytes()
+        except FileNotFoundError:
+            digests[name] = None
+            continue
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except ValueError as exc:
+            raise ValueError(f"invalid {name}; use --run --force") from exc
+        if not isinstance(data, dict):
+            raise ValueError(f"invalid {name}; use --run --force")
+        digests[name] = hashlib.sha256(raw).hexdigest()
+    return digests
+
+
+def _cached_inputs(
+    provenance: Path, events: Path | None, unit: dict[str, Any], prompts: list[dict[str, Any]],
+    model: str, algorithm_mode: str,
+) -> tuple[dict[str, Any], bool]:
+    """Reject cheap mismatches before reading a potentially large source video."""
+    saved = _load_json(provenance)
+    if not isinstance(saved, dict) or not isinstance(saved.get("inputs"), dict):
+        raise TypeError("invalid prediction provenance; use --run --force")
+    inputs = saved["inputs"]
+    if (inputs.get("prompts") != prompts or inputs.get("duration") != unit["duration_seconds"]
+            or inputs.get("model") != model or inputs.get("algorithm") != algorithm_mode
+            or (events is not None and saved.get("events") != _file_digest(events))):
+        raise ValueError("changed prediction inputs or output; use --run --force")
+    if events is not None:
+        if "runtime" not in saved and "resumed" not in saved:
+            warnings.warn(f"{events}: legacy provenance without verified runtime", stacklevel=2)
+        elif not isinstance(saved.get("resumed"), bool) or "runtime" not in saved:
+            raise ValueError("incomplete prediction provenance; use --run --force")
+        elif saved["runtime"] != _runtime_digests(events.parent):
+            raise ValueError("changed prediction runtime files; use --run --force")
+    return inputs, saved.get("resumed") is True
+
+
+def _engine_digest(launcher: Path) -> str:
+    """Fingerprint the console script and the package its interpreter resolves, without importing it."""
+    # CPython uses the real script directory on POSIX and the full launch path on Windows.
+    launcher = launcher.absolute() if os.name == "nt" else launcher.resolve(strict=True)
+    with launcher.open("rb") as stream:
+        first = stream.readline(4096)
+    python = launcher.with_name("python.exe" if os.name == "nt" else "python")
+    python_script = first.startswith(b"#!") and b"python" in first
+    options = []
+    if python_script:
+        interpreter = os.fsdecode(first[2:].strip()).removeprefix("/usr/bin/env ").removeprefix("-S ")
+        # Preserve spaces in executable paths and respect Python launch flags.
+        executable, _, flags = interpreter.partition(" -")
+        python = Path(executable)
+        if flags:
+            options = ("-" + flags).split()
+    if python_script or python.is_file():
+        # Only ordinary -c invocations prepend an empty script-directory entry.
+        probe = """
+import importlib.util, sys
+if not sys.flags.safe_path:
+    sys.path[0] = sys.argv[1]
+spec = importlib.util.find_spec("video_grounding")
+if not spec or not spec.submodule_search_locations:
+    sys.exit("cannot resolve video_grounding")
+print(spec.submodule_search_locations[0])
+"""
+        try:
+            location = subprocess.check_output(
+                [str(python), *options, "-c", probe, str(launcher.parent)], text=True,
+                stderr=subprocess.PIPE, timeout=15,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise RuntimeError(f"cannot resolve video_grounding with {python} for {launcher}") from exc
+        package = Path(location.strip())
+        if not package.is_absolute():
+            raise RuntimeError(f"cannot resolve video_grounding with {python} for {launcher}")
+    else:
+        # A standalone executable has no associated Python package to probe.
+        return _file_digest(launcher)
+    sources = sorted(package.rglob("*.py"))
+    if not sources:
+        raise ValueError("cannot fingerprint video_grounding package sources")
+    digest = hashlib.sha256(_file_digest(launcher).encode())
+    for source in sources:
+        digest.update(source.relative_to(package).as_posix().encode())
+        digest.update(_file_digest(source).encode())
+    return digest.hexdigest()
+
+
+def _prediction_inputs(
+    unit: dict[str, Any], prompts: list[dict[str, Any]], model: str, algorithm_mode: str,
+    engine_config: Path, engine_bin: str | None,
+) -> dict[str, Any]:
+    inputs = {
+        "video": _file_digest(unit["video_path"]),
+        "duration": unit["duration_seconds"],
+        "prompts": prompts,
+        "model": model,
+        "algorithm": algorithm_mode,
+    }
+    if model == "videojev":
+        inputs["config"] = _file_digest(engine_config)
+        if not engine_bin:
+            raise ValueError("missing engine executable")
+        inputs["engine"] = _engine_digest(Path(shutil.which(engine_bin) or engine_bin))
+    else:
+        sys.path.insert(0, str(ROOT / "backend"))
+        try:
+            from app.config import get_settings
+        finally:
+            sys.path.pop(0)
+        settings = get_settings()
+        inputs["adapter"] = {
+            name: _file_digest(ROOT / "backend/app/adapters" / name)
+            for name in ("gemini.py", "registry.py", "__init__.py")
+        }
+        inputs["config"] = {key: getattr(settings, key) for key in (
+            "gemini_model", "gemini_fallback_models", "gemini_frame_fps", "gemini_max_frame_side",
+            "gemini_frames_per_request", "gemini_max_frames", "gemini_max_request_bytes",
+            "gemini_timeout_seconds", "max_candidates_per_job", "candidate_min_duration_seconds",
+            "candidate_max_duration_seconds", "clip_padding_seconds",
+        )}
+    return inputs
 
 
 def _write_unit_context(dest: Path, unit: dict[str, Any], prompts: list[dict[str, Any]]) -> None:
@@ -617,22 +851,17 @@ def _run_videojev(
     engine_bin: str,
     engine_config: Path,
     algorithm_mode: str,
-    force: bool,
+    resumed: bool,
 ) -> None:
-    if (dest / "events.json").is_file() and not force:
-        return
     dest.mkdir(parents=True, exist_ok=True)
     if not unit["video_path"].is_file():
         raise FileNotFoundError(f"video missing: {unit['video_path']}")
     if not engine_config.is_file():
         raise FileNotFoundError(f"engine config missing: {engine_config}")
     prompts_path = dest / "prompts.json"
-    if (dest / "job.sqlite").is_file() and not force and not (dest / "events.json").is_file():
+    if resumed:
         cmd = [engine_bin, "resume", "--job", str(dest)]
     else:
-        if force:
-            for name in ("job.sqlite", "events.json", "manifest.json", "metrics.json"):
-                (dest / name).unlink(missing_ok=True)
         cmd = [
             engine_bin,
             "scan",
@@ -722,7 +951,7 @@ def _run_gemini(unit: dict[str, Any], dest: Path, prompts: list[dict[str, Any]])
     timings = {"model_load_s": 0.0, "scan_s": elapsed, "refine_s": 0.0, "verify_s": 0.0, "export_s": 0.0, "total_s": elapsed}
     (dest / "manifest.json").write_text(json.dumps({"backend": "gemini", "timings": timings}, indent=2) + "\n", encoding="utf-8")
     (dest / "metrics.json").write_text(
-        json.dumps({"permanent_failed": 0, "failed_attempts": len(errors), "oom_downgrades": 0, "errors": errors}, indent=2) + "\n",
+        json.dumps({"errors": errors}, indent=2) + "\n",
         encoding="utf-8",
     )
     if errors:
@@ -759,44 +988,111 @@ def evaluate(
         out_dir = prediction_unit_dir(
             predictions_root, model, dataset, prompt_mode, algorithm_mode, unit["unit_id"]
         )
-        if run:
-            try:
-                _write_unit_context(out_dir, unit, prompts)
-                if model == "videojev":
-                    _run_videojev(
-                        unit,
-                        out_dir,
-                        engine_bin=resolved_engine or "",
-                        engine_config=engine_config,
-                        algorithm_mode=algorithm_mode,
-                        force=force,
-                    )
-                elif model == "gemini":
-                    if not (out_dir / "events.json").is_file() or force:
-                        _run_gemini(unit, out_dir, prompts)
-                else:
-                    raise ValueError(f"unknown model {model!r}")
-            except Exception as exc:  # noqa: BLE001 - keep scoring units; errors are reported
-                errors.append({"unit": unit["unit_id"], "error": f"run_failed: {type(exc).__name__}: {exc}"})
-                continue
-        found = _find_prediction_dir(out_dir, unit["unit_id"])
-        if found is None:
+        if not run and not out_dir.is_dir():
             errors.append({"unit": unit["unit_id"], "error": f"missing events.json under {out_dir}"})
             continue
-        pred = _load_json(found / "events.json", None)
-        if not isinstance(pred, dict):
-            errors.append({"unit": unit["unit_id"], "error": f"unreadable events.json under {found}"})
+        try:
+            if run:
+                out_dir.mkdir(parents=True, exist_ok=True)
+            with _cache_lock(out_dir):
+                resumed = False
+                if run:
+                    provenance = out_dir / "prediction_inputs.json"
+                    events = out_dir / "events.json"
+                    cached = events.is_file() and not force
+                    checkpoint = out_dir / "job.sqlite"
+                    previous = None
+                    if not force and (cached or checkpoint.exists()):
+                        previous, resumed = _cached_inputs(
+                            provenance, events if cached else None, unit, prompts, model, algorithm_mode,
+                        )
+                    inputs = _prediction_inputs(unit, prompts, model, algorithm_mode, engine_config, resolved_engine)
+                    if previous is not None and previous != inputs:
+                        raise ValueError("changed prediction inputs; use --run --force")
+                    if force and model == "videojev":
+                        # Clear exports before discarding the previous checkpoint and input identity.
+                        clips = out_dir / "clips"
+                        if clips.exists():
+                            shutil.rmtree(clips)
+                        checkpoint.unlink(missing_ok=True)
+                        for name in ("events.json", "manifest.json", "metrics.json"):
+                            (out_dir / name).unlink(missing_ok=True)
+                    if not cached:
+                        # Mark unfinished runs before inference so partial output cannot become a cache hit.
+                        resumed = model == "videojev" and checkpoint.is_file()
+                        clips = out_dir / "clips"
+                        if model == "videojev" and not resumed and clips.is_dir() and any(clips.iterdir()):
+                            raise ValueError("orphaned clips without checkpoint; use --run --force")
+                        _write_provenance(provenance, {"inputs": inputs, "resumed": resumed})
+                        _write_unit_context(out_dir, unit, prompts)
+                        if model == "videojev":
+                            _run_videojev(
+                                unit,
+                                out_dir,
+                                engine_bin=resolved_engine or "",
+                                engine_config=engine_config,
+                                algorithm_mode=algorithm_mode,
+                                resumed=resumed,
+                            )
+                        elif model == "gemini":
+                            _run_gemini(unit, out_dir, prompts)
+                        else:
+                            raise ValueError(f"unknown model {model!r}")
+                found = _find_prediction_dir(out_dir, unit["unit_id"])
+                if found is None:
+                    errors.append({"unit": unit["unit_id"], "error": f"missing events.json under {out_dir}"})
+                    continue
+                if not run:
+                    # Offline scoring may intentionally use archived predictions without a model installation.
+                    provenance = found / "prediction_inputs.json"
+                    if not provenance.exists():
+                        legacy_path = found / "prompts.json"
+                        legacy_prompts = _load_json(legacy_path)
+                        if legacy_path.exists() and legacy_prompts is None:
+                            raise ValueError("unreadable legacy prompts")
+                        if isinstance(legacy_prompts, list) and all(
+                            isinstance(p, dict) and "query_id" in p and "text" in p for p in legacy_prompts
+                        ):
+                            legacy_prompts, _ = prepare_prompts(legacy_prompts, "raw", {})
+                        if legacy_prompts is not None and legacy_prompts != prompts:
+                            errors.append({"unit": unit["unit_id"], "error": "legacy prediction prompts changed"})
+                            continue
+                        warnings.warn(f"{found}: legacy predictions without verified provenance", stacklevel=2)
+                    else:
+                        inputs, resumed = _cached_inputs(
+                            provenance, found / "events.json", unit, prompts, model, algorithm_mode,
+                        )
+                        if model == "videojev" and engine_config.is_file() and inputs.get("config") != _file_digest(engine_config):
+                            raise ValueError("prediction configuration changed")
+                        video = unit["video_path"]
+                        if video.is_file() and inputs.get("video") != _file_digest(video):
+                            raise ValueError("prediction video changed")
+                pred = _load_json(found / "events.json", None)
+                if not isinstance(pred, dict) or not isinstance(pred.get("events"), list):
+                    raise TypeError(f"unreadable events.json under {found}")
+                if pred.get("scan_complete") is False:
+                    raise ValueError("scan_incomplete")
+                runtime = _runtime_from_dirs(found, pred)
+                if resumed:
+                    # The scheduler resets its clock at resume, so these are only partial timings.
+                    runtime["total_processing_seconds"] = runtime["time_to_first_clip_seconds"] = None
+                row = score_unit(
+                    pred, unit["gt_events"], prompts, unit["duration_seconds"], runtime=runtime, unit_id=unit["unit_id"],
+                )
+                row["resumed"] = resumed
+                errors.extend(_unit_error(pred, found, unit["unit_id"]))
+                if run and not cached:
+                    if inputs != _prediction_inputs(unit, prompts, model, algorithm_mode, engine_config, resolved_engine):
+                        raise ValueError("prediction inputs changed during inference")
+                    _write_provenance(provenance, {
+                        "inputs": inputs, "events": _file_digest(events),
+                        "runtime": _runtime_digests(found), "resumed": resumed,
+                    })
+        except CacheBusyError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - record failures per unit and continue scoring
+            errors.append({"unit": unit["unit_id"], "error": f"{type(exc).__name__}: {exc}"})
             continue
-        runtime = _runtime_from_dirs(found, pred)
-        errors.extend(_unit_error(pred, found, unit["unit_id"]))
-        row = score_unit(
-            pred,
-            unit["gt_events"],
-            prompts,
-            unit["duration_seconds"],
-            runtime=runtime,
-            unit_id=unit["unit_id"],
-        )
         row["prediction_dir"] = str(found)
         unit_rows.append(row)
 
@@ -859,17 +1155,55 @@ def _write_outputs(
     *,
     tag: str | None = None,
 ) -> tuple[Path, Path, Path]:
+    """Stage all files before replacing a report. Publish the JSON consumed by the UI last."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    with _cache_lock(out_dir), tempfile.TemporaryDirectory(dir=out_dir) as work:
+        staging = Path(work)
+        staged = _stage_outputs(summary, per_video, staging, tag=tag)
+        targets = tuple(out_dir / path.name for path in staged)
+        config = summary["config"]
+        if config.get("units", 0) < config.get("requested_units", 0) and targets[0].exists():
+            raise ValueError("partial evaluation; keeping existing report (use a different --tag to save separately)")
+        replaced = []
+        try:
+            for source, target in reversed(list(zip(staged, targets, strict=True))):
+                backup = staging / (target.name + ".previous") if target.exists() else None
+                if backup is not None:
+                    shutil.copy2(target, backup)
+                # Record the operation before rename: an interrupt can arrive on return.
+                replaced.append((source, target, backup))
+                source.replace(target)
+        except BaseException:
+            for source, target, backup in reversed(replaced):
+                if source.exists():  # The failed rename left its destination untouched.
+                    continue
+                if backup is None:
+                    target.unlink(missing_ok=True)
+                else:
+                    backup.replace(target)
+            raise
+        return targets
+
+
+def _stage_outputs(
+    summary: dict[str, Any],
+    per_video: list[dict[str, Any]],
+    out_dir: Path,
+    *,
+    tag: str | None = None,
+) -> tuple[Path, Path, Path]:
     cfg = summary["config"]
     stem = f"kpi_{cfg['model']}_{cfg['dataset']}_{cfg['prompt_mode']}_{cfg['algorithm_mode']}"
     if cfg.get("max_videos"):
         stem += f"_n{cfg['max_videos']}"
     if tag:
         stem += f"_{tag}"
+    if Path(stem).name != stem:
+        raise ValueError("report name must not contain directory separators")
     json_path = out_dir / f"{stem}.json"
     csv_path = out_dir / f"{stem}.csv"
     per_path = out_dir / f"{stem}_per_video.csv"
-    json_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    json_path.write_text(json.dumps(summary, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
     row: dict[str, Any] = {
         "generated_at": summary["generated_at"],
         "model": cfg["model"],
@@ -957,10 +1291,10 @@ def main(argv: list[str] | None = None) -> int:
             engine_bin=args.engine_bin,
             engine_config=args.engine_config,
         )
-    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+        json_path, csv_path, per_path = _write_outputs(summary, per_video, args.out_dir, tag=args.tag)
+    except (OSError, ValueError, RuntimeError) as exc:
         print(f"benchmark_kpis: {exc}", file=sys.stderr)
         return 1
-    json_path, csv_path, per_path = _write_outputs(summary, per_video, args.out_dir, tag=args.tag)
     agg = summary["aggregate"]
     print(json.dumps({
         "json": str(json_path), "csv": str(csv_path), "per_video_csv": str(per_path),

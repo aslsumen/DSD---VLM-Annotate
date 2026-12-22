@@ -595,6 +595,11 @@ class Dataset(Base):
         UTCDateTime, default=utcnow, onupdate=utcnow, nullable=False
     )
 
+    @property
+    def deletion_etag(self) -> str:
+        """Bind a delete confirmation to this creation, even when SQLite recycles an ID."""
+        return f'"dataset-{self.id}-{self.created_at.isoformat(timespec="microseconds")}"'
+
 
 class DatasetMembership(Base):
     """Which users may see and annotate a dataset (roles remain global)."""
@@ -733,3 +738,12 @@ class OutboxEmail(Base):
     updated_at: Mapped[datetime] = mapped_column(
         UTCDateTime, default=utcnow, onupdate=utcnow, nullable=False
     )
+
+
+# SQLite gives a new row the highest live rowid plus one, so deleting the newest
+# dataset hands its video, job, search, candidate and annotation IDs to the next
+# rows. A stale request or a deferred storage cleanup would then act on the
+# replacement. AUTOINCREMENT never reuses an ID; PostgreSQL sequences never do.
+# Existing SQLite databases are rebuilt by migration b7f3e1a9c5d2.
+for _table in Base.metadata.tables.values():
+    _table.dialect_kwargs["sqlite_autoincrement"] = True

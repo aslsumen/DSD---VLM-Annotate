@@ -4,7 +4,7 @@ Adds ``email_outbox``: one row per email waiting for the configured mail server.
 Nothing is written to it while ``VLM_EMAIL_BACKEND`` is ``disabled`` (the default).
 
 Revision ID: c6e2a8f4b1d3
-Revises: a3d5c7e9b1f2
+Revises: b7f3e1a9c5d2
 Create Date: 2026-12-22 12:00:00.000000
 
 """
@@ -16,7 +16,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "c6e2a8f4b1d3"
-down_revision: str | Sequence[str] | None = "a3d5c7e9b1f2"
+down_revision: str | Sequence[str] | None = "b7f3e1a9c5d2"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

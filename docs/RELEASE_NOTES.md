@@ -21,6 +21,25 @@ MVP**: no managed cloud deployment, mail transport or full Verifier workflow is 
   changed with `VLM_EMAIL_TEMPLATE_DIR`; an HTTP mail API can be plugged in as a custom sender class.
 - Incomplete settings stop the API and the worker at startup with a message naming the missing variable.
 
+### Datasets: search by name and deletion (2026-12-21)
+
+- The datasets list has a **Search datasets by name** box (case and accents ignored, every word must match).
+- `DELETE /api/v1/datasets/{id}` (Administrator or Dataset Administrator with access) deletes a dataset with its
+  videos, searches, candidates, preview clips, review decisions, exports and memberships; the stored files are queued
+  for removal in the same transaction. It answers `409 DATASET_BUSY` while a search, a video job or an export is
+  queued or running. The dataset page asks for the name and sends the selected dataset’s `deletion_etag` in
+  `If-Match`. API clients must supply this header. Missing and stale tags return 428 and 412 respectively.
+  The browser asks for a fresh confirmation if video or search counts change. The worker reserves cleanup
+  capacity for retries and recovers abandoned export archives. A search cancellation that loses its dataset
+  returns `404` even if deletion happens just after the final job settles.
+- **Database migration `b7f3e1a9c5d2` (SQLite only, run `alembic upgrade head`):** every table becomes
+  `AUTOINCREMENT`, so a deleted dataset's video, job, search, candidate, decision and membership IDs are never
+  handed to new rows. Stale requests then answer `404` instead of changing the replacement, and deferred file cleanup
+  always removes the old engine and feature-cache directories. The migration rebuilds each table from its own
+  definition and keeps every row, index and constraint; IDs still named by the cleanup queue are reserved. It must
+  run with SQLite foreign keys off, as Alembic does by default. PostgreSQL is unchanged.
+- Names can be filtered while `GET /api/v1/datasets/stats` loads counts for all accessible cards.
+
 ### Account management (USR-7, 2026-12-21)
 
 - Administrators can now **change the global role** of an account and **deactivate or reactivate** it from the Users
@@ -33,6 +52,16 @@ MVP**: no managed cloud deployment, mail transport or full Verifier workflow is 
 - Dataset Administrators can now **see the Users list**, read-only and limited to Dataset Administrators and
   Annotators (`GET /api/v1/auth/users`); Administrator accounts are not listed to them. Annotators still get `403` and
   have no Users page.
+
+### Search extension (DS-7 / PB-52, 2026-12-21)
+
+- An existing search can now run on the videos uploaded to its dataset after it: `POST
+  /api/v1/datasets/{id}/searches/{search_id}/extend` (Administrator or Dataset Administrator) queues each new ready
+  video with the search's prompt, model and parameters, and the search page shows **Run on N new videos**. Processed
+  videos are not run again; `409 SEARCH_UP_TO_DATE` when nothing is new. `SearchDetailOut` gains `new_videos`. No
+  database migration.
+- Older searches only accept later uploads. If the previous jobs do not identify a single model and configuration,
+  extension returns `409 SEARCH_CONFIGURATION_UNAVAILABLE`. The user can start a new search instead.
 
 ### Security and configuration (breaking for explicitly open development scripts)
 
