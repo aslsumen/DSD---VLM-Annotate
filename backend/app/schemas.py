@@ -396,12 +396,22 @@ class DatasetCreate(BaseModel):
 class DatasetOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
+    deletion_etag: str
+
     id: int
     name: str
     description: str
     created_by_id: int | None
     created_at: datetime
     updated_at: datetime
+
+
+class DatasetStats(BaseModel):
+    deletion_etag: str
+    videos: int
+    searches: int = 0
+    total: int = 0
+    reviewed: int = 0
 
 
 class DatasetMemberAdd(BaseModel):
@@ -516,6 +526,9 @@ class SearchOut(BaseModel):
 
 class SearchDetailOut(SearchOut):
     videos: list[SearchVideoOut] = []
+    #: Ready videos of the dataset this search has not run on yet (DS-7):
+    #: ``POST /datasets/{id}/searches/{search_id}/extend`` queues them.
+    new_videos: int = 0
 
 
 

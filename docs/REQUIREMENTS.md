@@ -70,7 +70,9 @@ who must annotate a dataset they do not manage uses a separate account with the 
 | See the list of users (Users page) | Yes — every account | Yes — Dataset Administrators and Annotators, read-only | No |
 | Assign datasets to users (incl. Dataset Admins) | Yes | Yes (datasets they manage) | No |
 | Assign annotators to datasets | Yes | Yes (only datasets they can access) | No |
-| Create and manage datasets | Yes | Yes (own scope) | No |
+| Search datasets by name | All | Own scope | Assigned only |
+| Create datasets | Yes | Yes | No |
+| Delete datasets | All | Own scope | No |
 | Upload videos | Yes | Yes (own scope) | No |
 | Define prompts / initiate VLM processing | Yes | Yes (own scope) | No |
 | Access datasets | All | Own scope | Assigned only |
@@ -284,7 +286,7 @@ invitation.
 | Requirement group | Current code | Tests |
 |---|---|---|
 | DS-1/2/3, DS-4/5 | `backend/app/api/videos.py`, `projects.py`; `services/storage.py`, `media.py` | `test_api_videos.py`, smoke |
-| PR-1 | `models.Search`/`SearchVideo`, `api/searches.py` | `test_searches.py` (fan-out, status aggregation, idempotency request scope, cancel/restart, candidate paging) |
+| PR-1, DS-7 | `models.Search`/`SearchVideo`, `api/searches.py` | `test_searches.py` (fan-out, status aggregation, idempotency request scope, cancel/restart, extension to new videos, candidate paging) |
 | DET-2/3/4 | `services/pipeline.py`, `worker.py`, `models.ProcessingJob/Candidate` | `test_flow.py`, `test_worker.py` |
 | REV-1…4 | `api/candidates.py` (incl. `GET /candidates/{id}/thumbnail`), `frontend/src/pages/ReviewPage.tsx` | `test_flow.py`, `test_dataset_authz.py` (thumbnail matrix), UI E2E report |
 | REV-3/5 (backend) | `api/candidates.py`: ownership and conditional writes (#88); consistent decision/`ETag` responses, candidate-scoped mutations and owner migration (#89) | `test_review_reversible.py`, `test_review_ownership.py`, `test_review_integrity_migration.py` |

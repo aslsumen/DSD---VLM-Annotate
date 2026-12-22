@@ -34,9 +34,14 @@ export function fmtPercent(value: number | null | undefined, digits = 1): string
   return `${(value * 100).toFixed(digits)}%`;
 }
 
+// The scorer converts bytes using 1024² despite the historical _mb field name.
+export function fmtMemory(value: number | null | undefined): string {
+  return value == null || !Number.isFinite(value) || value < 0 ? "—" : `${value.toFixed(1)} MiB`;
+}
+
 export function fmtSeconds(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
-  return `${value.toFixed(1)} s`;
+  return value < 0 ? "—" : `${value.toFixed(1)} s`;
 }
 
 export function fmtSigned(value: number | null | undefined, digits = 3): string {
@@ -45,7 +50,7 @@ export function fmtSigned(value: number | null | undefined, digits = 3): string 
 }
 
 export function fmtInterval(values: number[] | [number, number] | null | undefined): string {
-  if (!values || values.length < 2) return "—";
+  if (!Array.isArray(values) || values.length < 2 || !Number.isFinite(values[0]) || !Number.isFinite(values[1])) return "—";
   return `[${values[0].toFixed(1)}, ${values[1].toFixed(1)}] s`;
 }
 
