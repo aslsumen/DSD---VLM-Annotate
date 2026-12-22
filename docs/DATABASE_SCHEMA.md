@@ -306,9 +306,12 @@ database that predates it remains an explicit `alembic upgrade head`.
 - Migration `c6e2a8f4b1d3_email_outbox` (after `b7f3e1a9c5d2`) adds `email_outbox`: `id` (AUTOINCREMENT), `kind`
   (`invitation`, `password_reset`), `recipient`, `subject`, `body_text`, `body_html`, `status` (`pending`,
   `sending`, `failed`), `attempts`, `next_attempt_at`, `expires_at`, `last_error`, `created_at`, `updated_at`; index
-  `ix_email_outbox_due (status, next_attempt_at)`. No foreign key: the row outlives a deleted account or invitation,
-  whose link then simply fails.
+  `ix_email_outbox_due (status, next_attempt_at)`. Migration `d81f4b52a7ce` adds nullable `token_hash` to match
+  the invitation or reset record. It recovers existing hashes from unambiguous links, marks unidentifiable
+  messages as failed and removes links from legacy subjects.
+- Accepting an invitation or revoking reset links removes outstanding messages in the same transaction.
+  The worker checks the matching record, account, recipient and expiry before delivery. Only the worker
+  holding the current attempt number may reschedule, fail or remove a claimed row.
 - A row is written in the same transaction as the invitation or reset token it announces, and only while
   `VLM_EMAIL_BACKEND` is set. The worker deletes it once delivered. A row given up (expired link, refused recipient,
-  attempts exhausted) keeps its metadata and `last_error` but loses both bodies, which hold a live link.
-
+  attempts exhausted) keeps its metadata and `last_error` but loses both bodies and the token hash.

@@ -95,15 +95,15 @@ class Settings(BaseSettings):
     mail_from: str | None = None
     smtp_host: str | None = None
     # Defaults to 587 (starttls), 465 (ssl) or 25 (none).
-    smtp_port: int | None = None
+    smtp_port: int | None = Field(default=None, ge=1, le=65535)
     smtp_security: Literal["starttls", "ssl", "none"] = "starttls"
     smtp_username: str | None = None
     smtp_password: SecretStr | None = None
-    smtp_timeout_seconds: float = 15.0
+    smtp_timeout_seconds: float = Field(default=15.0, gt=0, allow_inf_nan=False)
     # Folder whose files replace the built-in templates of the same name.
     email_template_dir: Path | None = None
     # Delivery attempts before a queued email is given up (backoff 30 s .. 1 h).
-    email_max_attempts: int = 6
+    email_max_attempts: int = Field(default=6, ge=1, le=24)
 
     # --- upload limits ------------------------------------------------
     max_upload_bytes: int = 2 * 1024**3  # 2 GiB

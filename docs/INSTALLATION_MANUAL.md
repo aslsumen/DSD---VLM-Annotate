@@ -290,7 +290,7 @@ everything works as before: invitation and reset links are shown once in the UI 
 
 With email configured:
 
-- **Invitations** are emailed to the invited address. The invite dialog says so and still shows the link once, as
+- **Invitations** are queued for delivery. The invite dialog confirms queuing and still shows the link once, as
   a fallback.
 - **Forgot password?** on the sign-in page becomes a form: a person enters their address and receives a
   single-use link (30 minutes). The answer is the same whether or not the account exists, and is sent before
@@ -300,7 +300,12 @@ With email configured:
   same transaction as the invitation or token, and **the worker sends it**: keep the worker running.
   A failed attempt is retried with backoff (30 s, 1 min, 2 min... up to 1 h, 6 attempts). An email whose link
   expired, whose recipient the server refused for good, or that ran out of attempts is given up: its row stays
-  for the operator, without the body and its link.
+  for the operator, without the body and its link. Using or revoking a link cancels queued deliveries.
+  SMTP cannot recall messages already handed to a relay. A worker interruption after acceptance by the
+  relay and before recording success can result in duplicate delivery.
+- When upgrading from `c6e2a8f4b1d3`, stop the API and workers and run `alembic upgrade head` in
+  `backend/` before restarting them. Migration `d81f4b52a7ce` preserves identifiable links. Check
+  `email-status` for custom messages whose original link could not be identified and issue fresh links.
 
 **1. Set the variables** in `.env` (or the file given to `--env-file`). The API and the worker must read the
 same values: the API writes the emails, the worker sends them.
@@ -312,11 +317,11 @@ same values: the API writes the emails, the worker sends them.
 | `VLM_MAIL_FROM` | *(empty)* | **Required** for `smtp`. Sender, e.g. `VLM Annotate <noreply@example.com>`. Use an address your server may send from (SPF/DKIM) |
 | `VLM_SMTP_HOST` | *(empty)* | **Required** for `smtp`. Server name |
 | `VLM_SMTP_SECURITY` | `starttls` | `starttls` (port 587), `ssl` (implicit TLS, port 465) or `none` (only for a relay on a trusted network, port 25). Certificates are verified |
-| `VLM_SMTP_PORT` | by security | Override the port |
+| `VLM_SMTP_PORT` | by security | Override the port (1–65535) |
 | `VLM_SMTP_USERNAME` / `VLM_SMTP_PASSWORD` | *(empty)* | Credentials, if your server requires them. Keep them in `.env`, never in git. They are never logged |
-| `VLM_SMTP_TIMEOUT_SECONDS` | `15` | Connection and command timeout |
+| `VLM_SMTP_TIMEOUT_SECONDS` | `15` | Positive, finite connection and command timeout in seconds |
 | `VLM_EMAIL_TEMPLATE_DIR` | *(empty)* | Folder of templates that replace the built-in ones (see below) |
-| `VLM_EMAIL_MAX_ATTEMPTS` | `6` | Attempts before an email is given up |
+| `VLM_EMAIL_MAX_ATTEMPTS` | `6` | Attempts before an email is given up (1–24) |
 
 Typical values (check your provider's documentation; most require an app password or dedicated SMTP
 credentials rather than a personal password):
@@ -360,7 +365,7 @@ or reset link.
 the language or the branding, copy the files you want to change into a folder, edit them, and point
 `VLM_EMAIL_TEMPLATE_DIR` at it; files you do not copy keep the built-in version. Placeholders use `$name`:
 `$app_name`, `$public_url` and `$recipient` everywhere; `$link`, `$role`, `$inviter` and `$expires` in
-`invitation`; `$link` and `$lifetime` in `password_reset`. Values are HTML-escaped in `.html` files. An unknown
+`invitation`; `$link` and `$lifetime` in `password_reset`. Use `$link` in message bodies only. The API rejects it in subjects. Values are HTML-escaped in `.html` files. An unknown
 placeholder stops the app at startup with its name.
 
 **Custom sender.** If your organisation sends mail through an HTTP API instead of SMTP, set
@@ -424,7 +429,7 @@ without `data/storage/` has no videos or clips. Restore by copying it back befor
 | Clips missing, candidates present | ffmpeg failure on that file | Check job `error_code=CLIP_EXTRACTION_PARTIAL`; source video still reviewable |
 | `ModuleNotFoundError: app` | Wrong working directory | Run commands from `backend/` |
 | API or worker stops at startup with `VLM_EMAIL_BACKEND=... also needs: ...` | Incomplete email settings | Set the variables the message names (§5.3) |
-| Invitations say "Invitation sent" but nothing arrives | Worker not running, or the mail server refuses the emails | Start the worker; run `python -m app.cli email-status` for the error, then `send-test-email` to check the settings |
+| The invitation is queued but nothing arrives | Worker not running, or the mail server refuses the emails | Start the worker; run `python -m app.cli email-status` for the error, then `send-test-email` to check the settings |
 | `send-test-email` fails with `SMTPAuthenticationError` | Wrong credentials, or the account may not use SMTP AUTH | Use the provider's app password or SMTP credentials |
 | `send-test-email` fails with a certificate or `SSL` error | Wrong security for the port | `starttls` on 587, `ssl` on 465 |
 | `table projects already exists` during migration | API started before migrations | Stop API/worker, delete `<data dir>/vlm_annotate.db` (dev), rerun `alembic upgrade head` |

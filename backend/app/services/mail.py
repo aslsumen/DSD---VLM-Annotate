@@ -35,7 +35,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from ..config import Settings
-from ..models import OutboxEmail, OutboxEmailStatus, utcnow
+from ..models import Invitation, OutboxEmail, OutboxEmailStatus, PasswordResetToken, User, utcnow
 
 logger = logging.getLogger(__name__)
 
@@ -164,7 +164,11 @@ def _template(settings: Settings, name: str) -> string.Template:
 def render(settings: Settings, kind: str, values: dict[str, str]) -> RenderedEmail:
     """Fill the three templates of ``kind``. HTML values are escaped; the subject is one line."""
     context = {"app_name": settings.app_name, "public_url": settings.public_url or "", **values}
-    subject = " ".join(_template(settings, f"{kind}.subject.txt").substitute(context).split())
+    # Subjects survive failed deliveries and can appear in notifications.
+    subject_template = _template(settings, f"{kind}.subject.txt")
+    if "link" in subject_template.get_identifiers():
+        raise ValueError(f"{kind}.subject.txt cannot contain $link")
+    subject = " ".join(subject_template.substitute(context).split())
     text = _template(settings, f"{kind}.txt").substitute(context)
     escaped = {key: html.escape(value) for key, value in context.items()}
     body_html = _template(settings, f"{kind}.html").substitute(escaped)
@@ -207,12 +211,14 @@ def queue_email(
     kind: str,
     recipient: str,
     values: dict[str, str],
+    token_hash: str,
     expires_at: datetime | None = None,
 ) -> OutboxEmail:
     """Add the email to the caller's transaction; the worker sends it after the commit."""
     rendered = render(settings, kind, {"recipient": recipient, **values})
     row = OutboxEmail(
         kind=kind,
+        token_hash=token_hash,
         recipient=recipient,
         subject=rendered.subject,
         body_text=rendered.text,
@@ -266,20 +272,63 @@ def _backoff(attempts: int) -> timedelta:
     return min(BACKOFF_FIRST * 2 ** max(attempts - 1, 0), BACKOFF_MAX)
 
 
-def _give_up(session: Session, email_id: int, reason: str, now: datetime) -> None:
-    """Keep the row for the operator, without the bodies and their live link."""
+def discard_link_emails(session: Session, kind: str, recipient: str) -> None:
+    """Cancel outstanding messages in the same transaction that burns the links."""
     session.execute(
+        delete(OutboxEmail).where(
+            OutboxEmail.kind == kind,
+            OutboxEmail.recipient == recipient,
+            OutboxEmail.status.in_([OutboxEmailStatus.pending, OutboxEmailStatus.sending]),
+        )
+    )
+
+
+def _link_valid(session: Session, row: OutboxEmail, now: datetime) -> bool:
+    if row.kind == "invitation":
+        query = select(Invitation.id).where(
+            Invitation.token_hash == row.token_hash,
+            Invitation.email == row.recipient,
+            Invitation.accepted_at.is_(None),
+            Invitation.expires_at > now,
+            ~select(User.id).where(User.email == row.recipient).exists(),
+        )
+    elif row.kind == "password_reset":
+        query = select(PasswordResetToken.id).join(User).where(
+            PasswordResetToken.token_hash == row.token_hash,
+            PasswordResetToken.used_at.is_(None),
+            PasswordResetToken.expires_at > now,
+            User.email == row.recipient,
+            User.is_active.is_(True),
+        )
+    else:
+        return True
+    return session.scalar(query) is not None
+
+
+def _owned(email_id: int, attempt: int):
+    # A worker returning from SMTP after recovery must not finish its successor's attempt.
+    return (
+        OutboxEmail.id == email_id,
+        OutboxEmail.status == OutboxEmailStatus.sending,
+        OutboxEmail.attempts == attempt,
+    )
+
+
+def _give_up(session: Session, email_id: int, attempt: int, reason: str, now: datetime) -> bool:
+    changed = session.execute(
         update(OutboxEmail)
-        .where(OutboxEmail.id == email_id)
+        .where(*_owned(email_id, attempt))
         .values(
             status=OutboxEmailStatus.failed,
             body_text=None,
             body_html=None,
+            token_hash=None,
             last_error=reason[:2000],
             updated_at=now,
         )
-    )
+    ).rowcount
     session.commit()
+    return changed == 1
 
 
 def _is_permanent(exc: Exception) -> bool:
@@ -289,15 +338,24 @@ def _is_permanent(exc: Exception) -> bool:
     return False
 
 
-def claim_email(session: Session, email_id: int, now: datetime) -> bool:
-    """Take a pending email for this worker. Two workers that both listed it: one wins."""
-    claimed = session.execute(
+def _due(now: datetime):
+    return (OutboxEmail.status == OutboxEmailStatus.pending, OutboxEmail.next_attempt_at <= now)
+
+
+def claim_email(session: Session, email_id: int, now: datetime) -> int | None:
+    """Return the attempt number reserved by this worker, or None if no longer due."""
+    attempt = session.scalar(
         update(OutboxEmail)
-        .where(OutboxEmail.id == email_id, OutboxEmail.status == OutboxEmailStatus.pending)
+        .where(OutboxEmail.id == email_id, *_due(now))
         .values(status=OutboxEmailStatus.sending, attempts=OutboxEmail.attempts + 1, updated_at=now)
-    ).rowcount
+        .returning(OutboxEmail.attempts)
+    )
     session.commit()
-    return claimed == 1
+    return attempt
+
+
+def has_due_email(session: Session) -> bool:
+    return session.scalar(select(OutboxEmail.id).where(*_due(utcnow())).limit(1)) is not None
 
 
 def deliver_pending_emails(
@@ -308,20 +366,23 @@ def deliver_pending_emails(
     limit: int = 20,
     now: datetime | None = None,
 ) -> int:
-    """Send the due emails, oldest first. Returns how many were delivered."""
-    now = now or utcnow()
+    """Send due emails oldest first. An explicit now freezes the clock for tests."""
+    def clock() -> datetime:
+        return now if now is not None else utcnow()
+
+    start = clock()
     session.execute(
         update(OutboxEmail)
         .where(
             OutboxEmail.status == OutboxEmailStatus.sending,
-            OutboxEmail.updated_at < now - SENDING_TIMEOUT,
+            OutboxEmail.updated_at < start - SENDING_TIMEOUT,
         )
-        .values(status=OutboxEmailStatus.pending, updated_at=now)
+        .values(status=OutboxEmailStatus.pending, updated_at=start)
     )
     session.commit()
     due = session.scalars(
         select(OutboxEmail.id)
-        .where(OutboxEmail.status == OutboxEmailStatus.pending, OutboxEmail.next_attempt_at <= now)
+        .where(*_due(start))
         .order_by(OutboxEmail.next_attempt_at, OutboxEmail.id)
         .limit(limit)
     ).all()
@@ -329,15 +390,24 @@ def deliver_pending_emails(
 
     delivered = 0
     for email_id in due:
-        if not claim_email(session, email_id, now):
+        attempt = claim_email(session, email_id, clock())
+        if attempt is None:
             continue
-        row = session.get(OutboxEmail, email_id, populate_existing=True)
-        session.commit()  # never hold a database transaction open while the mail server answers
+        row = session.scalar(
+            select(OutboxEmail).where(*_owned(email_id, attempt))
+            .execution_options(populate_existing=True)
+        )
         if row is None:
+            session.commit()
             continue
-        if row.expires_at is not None and row.expires_at <= now:
-            _give_up(session, email_id, "its link expired before it could be delivered", now)
-            logger.warning("email %s (%s) expired before delivery", email_id, row.kind)
+        valid = _link_valid(session, row, clock())
+        session.commit()  # never hold a transaction open while the mail server answers
+        checked = clock()
+        expired = row.expires_at is not None and row.expires_at <= checked
+        if expired or not valid:
+            reason = "its link expired before delivery" if expired else "its link is no longer valid"
+            if _give_up(session, email_id, attempt, reason, checked):
+                logger.warning("email %s (%s) skipped: %s", email_id, row.kind, reason)
             continue
         try:
             sender.send(
@@ -350,34 +420,37 @@ def deliver_pending_emails(
                 )
             )
         except Exception as exc:
+            failed_at = clock()
             reason = f"{type(exc).__name__}: {exc}"
-            if _is_permanent(exc) or row.attempts >= settings.email_max_attempts:
-                _give_up(session, email_id, reason, now)
-                logger.error(
-                    "email %s (%s) given up after %s attempt(s): %s",
-                    email_id, row.kind, row.attempts, reason,
-                )
+            if _is_permanent(exc) or attempt >= settings.email_max_attempts:
+                if _give_up(session, email_id, attempt, reason, failed_at):
+                    logger.error(
+                        "email %s (%s) given up after %s attempt(s): %s",
+                        email_id, row.kind, attempt, reason,
+                    )
             else:
-                session.execute(
+                changed = session.execute(
                     update(OutboxEmail)
-                    .where(OutboxEmail.id == email_id)
+                    .where(*_owned(email_id, attempt))
                     .values(
                         status=OutboxEmailStatus.pending,
-                        next_attempt_at=now + _backoff(row.attempts),
+                        next_attempt_at=failed_at + _backoff(attempt),
                         last_error=reason[:2000],
-                        updated_at=now,
+                        updated_at=failed_at,
                     )
-                )
+                ).rowcount
                 session.commit()
-                logger.warning(
-                    "email %s (%s) attempt %s failed, will retry: %s",
-                    email_id, row.kind, row.attempts, reason,
-                )
+                if changed:
+                    logger.warning(
+                        "email %s (%s) attempt %s failed, will retry: %s",
+                        email_id, row.kind, attempt, reason,
+                    )
             continue
-        session.execute(delete(OutboxEmail).where(OutboxEmail.id == email_id))
+        removed = session.execute(delete(OutboxEmail).where(*_owned(email_id, attempt))).rowcount
         session.commit()
-        delivered += 1
-        logger.info("email %s (%s) delivered", email_id, row.kind)
+        if removed:
+            delivered += 1
+            logger.info("email %s (%s) delivered", email_id, row.kind)
     return delivered
 
 

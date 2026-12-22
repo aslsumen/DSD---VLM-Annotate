@@ -36,7 +36,13 @@ from .config import Settings, get_settings
 from .db import SessionLocal
 from .errors import ApiError
 from .models import JobKind, ProcessingJob
-from .services.mail import EmailSender, deliver_pending_emails, describe_sender, get_sender
+from .services.mail import (
+    EmailSender,
+    deliver_pending_emails,
+    describe_sender,
+    get_sender,
+    has_due_email,
+)
 from .services.media import FFmpegClipExtractor, FFmpegMediaProbe
 from .services.pipeline import (
     claim_next_job,
@@ -191,6 +197,16 @@ class MailWorker:
         with SessionLocal() as session:
             return deliver_pending_emails(session, self.sender, self.settings)
 
+    def drain(self) -> None:
+        if self.sender is None:
+            return
+        while True:
+            self.run_once()
+            # A whole batch can expire or fail while later messages are still due.
+            with SessionLocal() as session:
+                if not has_due_email(session):
+                    return
+
     def run_forever(self, stop: threading.Event) -> None:
         if self.sender is None:
             return
@@ -256,9 +272,7 @@ def main(argv: list[str] | None = None) -> int:
         while worker.run_once():
             pass
         # Due emails only: one waiting for its retry backoff stays queued for --loop.
-        mail = MailWorker(settings)
-        while mail.run_once():
-            pass
+        MailWorker(settings).drain()
         return 0
 
     stop = threading.Event()

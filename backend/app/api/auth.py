@@ -45,7 +45,7 @@ from ..security import (
     new_session_token,
     verify_password,
 )
-from ..services.mail import app_link, format_utc, queue_email
+from ..services.mail import app_link, discard_link_emails, format_utc, queue_email
 
 public_router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -322,6 +322,8 @@ def accept_invitation(
     session.add(user)
     session.flush()
     invitation.accepted_at = now
+    # Creating the account also makes any other invites to this address unusable.
+    discard_link_emails(session, "invitation", invitation.email)
     token, expires_at = _issue_session(session, user, settings.auth_session_hours)
     session.refresh(user)
     return _login_response(user, token, expires_at)
@@ -437,6 +439,7 @@ def create_invitation(
             session,
             settings,
             kind="invitation",
+            token_hash=invitation.token_hash,
             recipient=email,
             values={
                 "link": app_link(settings, "invite", token),
@@ -529,11 +532,7 @@ def update_user(
             .where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None))
             .values(revoked_at=now)
         )
-        session.execute(
-            update(PasswordResetToken)
-            .where(PasswordResetToken.user_id == user.id, PasswordResetToken.used_at.is_(None))
-            .values(used_at=now)
-        )
+        _revoke_reset_links(session, user, now)
     if not user.is_active and is_active:
         # A fresh start: earlier failed attempts do not lock the reactivated account.
         user.failed_login_count = 0
@@ -556,6 +555,15 @@ PASSWORD_RESET_TOKEN_LIFETIME = timedelta(minutes=30)
 PASSWORD_RESET_RESPONSE = {"detail": "if this email is registered, a password reset link has been created"}
 
 
+def _revoke_reset_links(session: Session, user: User, now: datetime) -> None:
+    session.execute(
+        update(PasswordResetToken)
+        .where(PasswordResetToken.user_id == user.id, PasswordResetToken.used_at.is_(None))
+        .values(used_at=now)
+    )
+    discard_link_emails(session, "password_reset", user.email)
+
+
 def _new_reset_token(
     session: Session, user: User, *, revoke_older: bool
 ) -> tuple[str, PasswordResetToken]:
@@ -567,14 +575,7 @@ def _new_reset_token(
     """
     now = utcnow()
     if revoke_older:
-        session.execute(
-            update(PasswordResetToken)
-            .where(
-                PasswordResetToken.user_id == user.id,
-                PasswordResetToken.used_at.is_(None),
-            )
-            .values(used_at=now)
-        )
+        _revoke_reset_links(session, user, now)
     token = secrets.token_urlsafe(32)
     record = PasswordResetToken(
         user_id=user.id,
@@ -693,6 +694,7 @@ def _issue_requested_reset(settings: Settings, email: str) -> None:
                     session,
                     settings,
                     kind="password_reset",
+                    token_hash=record.token_hash,
                     recipient=user.email,
                     values={
                         "link": app_link(settings, "reset-password", token),
@@ -741,12 +743,7 @@ def confirm_password_reset(payload: PasswordResetConfirm, request: Request, sess
         raise ApiError(400, "INVALID_RESET_TOKEN", "the reset token is invalid, already used, or expired")
     # Then burn the account's other open links in the same transaction, so a
     # recovery after a compromise kills every outstanding reset URL.
-    session.execute(
-        update(PasswordResetToken)
-        .where(PasswordResetToken.user_id == record.user_id)
-        .where(PasswordResetToken.used_at.is_(None))
-        .values(used_at=now)
-    )
+    _revoke_reset_links(session, user, now)
     for user_session in session.scalars(
         select(UserSession).where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None))
     ):

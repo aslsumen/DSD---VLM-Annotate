@@ -721,6 +721,8 @@ class OutboxEmail(Base):
     # "invitation", "password_reset"; free text so a new kind needs no migration.
     kind: Mapped[str] = mapped_column(String(40), nullable=False)
     recipient: Mapped[str] = mapped_column(String(320), nullable=False)
+    # Matches the invitation or reset record without duplicating the raw token.
+    token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     subject: Mapped[str] = mapped_column(String(300), nullable=False)
     body_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     body_html: Mapped[str | None] = mapped_column(Text, nullable=True)

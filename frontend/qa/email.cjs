@@ -6,7 +6,7 @@ exports.publicUrl = 'http://qa.invalid';
 
 exports.runEmail = async function runEmail({server: s, context, open, login, head, password}) {
   const admin = await login(s);
-  // Setting up the accounts invited the annotator: that email goes out first, to someone else.
+  // Clear any setup mail before testing the new invitation.
   await s.worker('--drain');
   assert.equal((await s.json('get', '/health', 200)).email_delivery, true);
   const dialog = p => p.getByRole('dialog');
@@ -31,10 +31,10 @@ exports.runEmail = async function runEmail({server: s, context, open, login, hea
     await p.getByRole('button', {name: 'Invite user', exact: true}).click();
     await dialog(p).locator('#invite-email').fill(newcomer);
     await dialog(p).getByRole('button', {name: 'Create invitation'}).click();
-    await dialog(p).locator('.dialog-title').getByText('Invitation sent', {exact: true}).waitFor();
-    await dialog(p).getByText('An invitation email is on its way to', {exact: false}).waitFor();
+    await dialog(p).locator('.dialog-title').getByText('Invitation created', {exact: true}).waitFor();
+    await dialog(p).getByText('An invitation email has been queued for', {exact: false}).waitFor();
     assert.equal(await dialog(p).getByText('does not send emails', {exact: false}).count(), 0);
-    await shot(p, 'email-invitation-sent');
+    await shot(p, 'email-invitation-queued');
     const fallback = (await dialog(p).locator('.copy-box__text').innerText()).trim();
     await dialog(p).getByRole('button', {name: 'Done'}).click();
     [invitation] = await delivered(newcomer);

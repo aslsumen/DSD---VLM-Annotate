@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import secrets
 import smtplib
 from datetime import timedelta
 
@@ -12,7 +13,8 @@ from app import db
 from app.api import auth as auth_api
 from app.config import Settings
 from app.main import create_app
-from app.models import Base, OutboxEmail, OutboxEmailStatus, User, utcnow
+from app.models import Base, OutboxEmail, OutboxEmailStatus, PasswordResetToken, User, utcnow
+from app.security import hash_token
 from app.services import mail
 from app.services.mail import SmtpSender, deliver_pending_emails, queue_email
 from app.worker import MailWorker
@@ -175,8 +177,7 @@ def test_reset_request_emails_active_accounts_only(mail_client, mail_settings, s
     admin = bootstrap_admin(mail_client)
     invite = invite_user(mail_client, admin["access_token"], "former@example.com")
     former = accept_invitation(mail_client, invite["token"])
-    assert _deliver(mail_settings) == 1
-    smtp.messages.clear()
+    assert _outbox() == []  # The fallback link was used before delivery.
     deactivate = mail_client.patch(
         f"/api/v1/auth/users/{former['user']['id']}",
         json={"is_active": False},
@@ -252,12 +253,25 @@ class _FailingSender:
 
 def _queue(settings: Settings, **kwargs) -> int:
     with db.SessionLocal() as session:
+        user = session.scalar(select(User).where(User.email == "person@example.com"))
+        if user is None:
+            user = User(email="person@example.com", full_name="Person", password_hash="unused")
+            session.add(user)
+            session.flush()
+        token = secrets.token_urlsafe(32)
+        record = PasswordResetToken(
+            user_id=user.id,
+            token_hash=hash_token(token),
+            expires_at=kwargs.get("expires_at", utcnow() + timedelta(days=1)),
+        )
+        session.add(record)
         row = queue_email(
             session,
             settings,
+            token_hash=record.token_hash,
             kind="password_reset",
             recipient="person@example.com",
-            values={"link": "https://annotate.example.com/#/reset-password/t", "lifetime": "30 minutes"},
+            values={"link": f"https://annotate.example.com/#/reset-password/{token}", "lifetime": "30 minutes"},
             **kwargs,
         )
         session.commit()
@@ -344,8 +358,8 @@ def test_an_email_listed_by_two_workers_is_claimed_once(app, mail_settings) -> N
     email_id = _queue(mail_settings)
     now = utcnow()
     with db.SessionLocal() as first, db.SessionLocal() as second:
-        assert mail.claim_email(first, email_id, now) is True
-        assert mail.claim_email(second, email_id, now) is False
+        assert mail.claim_email(first, email_id, now) == 1
+        assert mail.claim_email(second, email_id, now) is None
     [row] = _outbox()
     assert (row.status, row.attempts) == (OutboxEmailStatus.sending, 1)
 
@@ -483,3 +497,191 @@ def test_cli_send_test_email_and_status(app, mail_settings, smtp, monkeypatch, c
     assert "password_reset, 1 attempt(s): OSError: timed out" in out
     with db.SessionLocal() as session:
         assert session.scalar(select(func.count()).select_from(OutboxEmail)) == 1
+
+
+@pytest.mark.parametrize("outcome", ["sent", "retry", "refused"])
+def test_late_worker_cannot_finish_a_reclaimed_attempt(app, settings, outcome):
+    config = _mail_settings(settings)
+    email_id = _queue(config)
+    start = utcnow()
+    recovered_at = start + mail.SENDING_TIMEOUT + timedelta(seconds=1)
+
+    class DelayedSender:
+        def send(self, message):
+            with db.SessionLocal() as peer:
+                # Recover the abandoned reservation, then pause the new sender.
+                deliver_pending_emails(peer, self, config, limit=0, now=recovered_at)
+                assert mail.claim_email(peer, email_id, recovered_at) == 2
+            if outcome == "retry":
+                raise OSError("timeout")
+            if outcome == "refused":
+                raise smtplib.SMTPRecipientsRefused({message["To"]: (550, b"refused")})
+
+    with db.SessionLocal() as session:
+        assert deliver_pending_emails(session, DelayedSender(), config, now=start) == 0
+    [row] = _outbox()
+    assert (row.status, row.attempts) == (OutboxEmailStatus.sending, 2)
+    assert row.updated_at == recovered_at and row.last_error is None and row.body_text
+
+
+def test_slow_failure_starts_backoff_at_failure_and_blocks_a_stale_claim(app, settings, monkeypatch):
+    config = _mail_settings(settings)
+    email_id = _queue(config)
+    start = utcnow()
+    failed = start + timedelta(seconds=45)
+    monkeypatch.setattr(mail, "utcnow", lambda: start)
+
+    class SlowFailure:
+        def send(self, message):
+            monkeypatch.setattr(mail, "utcnow", lambda: failed)
+            raise OSError("relay busy")
+
+    with db.SessionLocal() as session:
+        deliver_pending_emails(session, SlowFailure(), config)
+    retry_at = failed + mail.BACKOFF_FIRST
+    assert _outbox()[0].next_attempt_at == retry_at
+    with db.SessionLocal() as peer:
+        assert mail.claim_email(peer, email_id, failed) is None
+        assert mail.claim_email(peer, email_id, retry_at) == 2
+
+
+def test_expiry_and_claim_time_are_checked_for_each_email(app, settings, monkeypatch):
+    config = _mail_settings(settings)
+    _queue(config)
+    _queue(config, expires_at=utcnow() + timedelta(seconds=3))
+    _queue(config)
+    start = utcnow()
+    later = start + timedelta(seconds=6)
+    monkeypatch.setattr(mail, "utcnow", lambda: start)
+    claimed_at = []
+
+    class SlowSender:
+        def send(self, message):
+            claimed_at.extend(r.updated_at for r in _outbox() if r.status == OutboxEmailStatus.sending)
+            monkeypatch.setattr(mail, "utcnow", lambda: later)
+
+    with db.SessionLocal() as session:
+        assert deliver_pending_emails(session, SlowSender(), config) == 2
+    assert claimed_at == [start, later]
+    [expired] = _outbox()
+    assert expired.status == OutboxEmailStatus.failed and "expired" in expired.last_error
+
+
+@pytest.mark.parametrize("action", ["admin", "confirm", "deactivate"])
+def test_revoking_links_cancels_waiting_reset_emails(mail_client, mail_settings, smtp, action):
+    admin = bootstrap_admin(mail_client)
+    headers = auth_header(admin["access_token"])
+    email = "reset@example.com"
+    invite = invite_user(mail_client, admin["access_token"], email)
+    user = accept_invitation(mail_client, invite["token"])["user"]
+    assert _outbox() == []
+    for _ in range(2):
+        response = mail_client.post("/api/v1/auth/password-reset/request", json={"email": email})
+        assert response.status_code == 202
+    first, second = _outbox()
+    assert first.token_hash != second.token_hash
+    if action == "admin":
+        response = mail_client.post(
+            "/api/v1/auth/password-reset/links", json={"email": email}, headers=headers
+        )
+        assert response.status_code == 201
+    elif action == "confirm":
+        token = LINK.search(first.body_text)[2]
+        response = mail_client.post(
+            "/api/v1/auth/password-reset/confirm",
+            json={"token": token, "new_password": "a-new-password"},
+        )
+        assert response.status_code == 200
+    else:
+        response = mail_client.patch(
+            f"/api/v1/auth/users/{user['id']}", json={"is_active": False}, headers=headers
+        )
+        assert response.status_code == 200
+    assert _outbox() == []
+    assert _deliver(mail_settings) == 0 and not smtp.messages
+
+
+def test_worker_rechecks_the_specific_token_before_delivery(app, settings):
+    config = _mail_settings(settings)
+    _queue(config)
+    _queue(config)
+    first, second = _outbox()
+    with db.SessionLocal() as session:
+        record = session.scalar(select(PasswordResetToken).where(
+            PasswordResetToken.token_hash == first.token_hash
+        ))
+        record.used_at = utcnow()  # old API left an obsolete email behind
+        session.commit()
+    RecordingSender.sent.clear()
+    assert MailWorker(config, RecordingSender(config)).run_once() == 1
+    [message] = RecordingSender.sent
+    assert hash_token(_link(message)[1]) == second.token_hash
+    [obsolete] = _outbox()
+    assert obsolete.status == OutboxEmailStatus.failed
+    assert obsolete.body_text is obsolete.body_html is obsolete.token_hash is None
+
+
+def test_drain_continues_after_an_entire_expired_batch(app, settings, monkeypatch):
+    from app import worker
+
+    config = _mail_settings(settings)
+    for _ in range(20):
+        _queue(config, expires_at=utcnow() - timedelta(seconds=1))
+    _queue(config)
+    sender = _FailingSender(OSError("busy"))
+    monkeypatch.setattr(worker, "get_settings", lambda: config)
+    monkeypatch.setattr(worker, "get_sender", lambda _: sender)
+    assert worker.main(["--drain"]) == 0
+    assert sender.calls == 1  # attempted the 21st email once and respected its backoff
+    assert _outbox()[-1].status == OutboxEmailStatus.pending
+
+
+@pytest.mark.parametrize("kind", ["invitation", "password_reset"])
+def test_templates_cannot_put_links_in_subjects(settings, tmp_path, kind):
+    (tmp_path / f"{kind}.subject.txt").write_text("Open ${link}", encoding="utf-8")
+    config = _mail_settings(settings, email_template_dir=tmp_path)
+    with pytest.raises(ValueError, match=r"subject.*link"):
+        mail.check_email_settings(config)
+
+
+@pytest.mark.parametrize("invalid", [
+    {"smtp_port": 0}, {"smtp_port": 65536}, {"smtp_timeout_seconds": 0},
+    {"smtp_timeout_seconds": float("inf")}, {"email_max_attempts": 0}, {"email_max_attempts": 25},
+])
+def test_invalid_delivery_limits_are_rejected(settings, invalid):
+    with pytest.raises(ValidationError):
+        _mail_settings(settings, **invalid)
+
+
+def test_upgrade_recovers_identifiable_links_and_scrubs_old_subjects(tmp_path, settings, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+    from pathlib import Path
+
+    from alembic import command
+    from alembic.config import Config
+
+    config = Config()
+    config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
+    database = tmp_path / "outbox.sqlite"
+    monkeypatch.setattr(settings, "database_url", f"sqlite:///{database}")
+    command.upgrade(config, "c6e2a8f4b1d3")
+    token = secrets.token_urlsafe(32)
+    link = f"https://example.org/#/invite/{token}"
+    with closing(sqlite3.connect(database)) as conn:
+        conn.executemany(
+            "INSERT INTO email_outbox (kind,recipient,subject,body_text,status,attempts,"
+            "next_attempt_at,created_at,updated_at) VALUES "
+            "('invitation','person@example.org',?,?,?,0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+            [(link, link, "pending"), ("No link", "Unusable", "sending"), (link, None, "failed")],
+        )
+        conn.commit()
+        command.upgrade(config, "head")
+        kept, skipped, failed = conn.execute(
+            "SELECT status, token_hash, subject, body_text FROM email_outbox ORDER BY id"
+        )
+        assert kept == ("pending", hash_token(token), "Account notification", link)
+        assert skipped == ("failed", None, "No link", None)
+        assert failed == ("failed", None, "Account notification", None)
+        command.downgrade(config, "c6e2a8f4b1d3")
+        assert "token_hash" not in {row[1] for row in conn.execute("PRAGMA table_info(email_outbox)")}

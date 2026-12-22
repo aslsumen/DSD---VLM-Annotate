@@ -6,7 +6,7 @@ import {
   assignableUsers,
   canRemoveMember,
   invitableRoles,
-  invitationEmailed,
+  invitationEmailQueued,
   invitationLink,
   memberErrorMessage,
   needsMembership,
@@ -190,10 +190,10 @@ describe("removeMemberErrorMessage", () => {
   });
 });
 
-describe("invitationEmailed", () => {
+describe("invitationEmailQueued", () => {
   it("treats the link as a fallback only when the server queued an email", () => {
-    expect(invitationEmailed({ email_delivery: "queued" })).toBe(true);
-    expect(invitationEmailed({ email_delivery: "not_configured" })).toBe(false);
-    expect(invitationEmailed({})).toBe(false);
+    expect(invitationEmailQueued({ email_delivery: "queued" })).toBe(true);
+    expect(invitationEmailQueued({ email_delivery: "not_configured" })).toBe(false);
+    expect(invitationEmailQueued({})).toBe(false);
   });
 });

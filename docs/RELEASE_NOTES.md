@@ -4,18 +4,19 @@
 
 The release candidate on `main` (branch `fix/audit-remediation` merged after the Session-3 merge `1896816`) closes the
 independent audit findings and prepares the remaining course deliverables as Markdown. It is a **self-hosted/local
-MVP**: no managed cloud deployment, mail transport or full Verifier workflow is included.
+MVP**: no managed cloud deployment, bundled mail server or full Verifier workflow is included.
 
 ### Email delivery (USR-5, USR-6, 2026-12-22)
 
 - The app can now **email invitations and password-reset links** through the deploying organisation's own mail
   server (SMTP: Microsoft 365, Google Workspace, Amazon SES, Postfix...). It ships no mail server. Email is **off by
   default** (`VLM_EMAIL_BACKEND=disabled`), and nothing changes until it is configured (INSTALLATION_MANUAL §5.3).
-- With email on, an invitation is emailed and the dialog says so ("Invitation sent"), still showing the link once
+- With email on, the invitation dialog confirms queuing and still shows the link once
   as a fallback. **Forgot password?** becomes a form: people receive a 30-minute single-use link. The answer is
   the same for unknown addresses and is sent before the account is looked up, so its timing reveals nothing (#99).
 - Requests never wait for the mail server: emails are queued in the new `email_outbox` table (migration
-  `c6e2a8f4b1d3`) and sent by the worker, with retries and backoff. A delivered or given-up email keeps no link.
+  `c6e2a8f4b1d3`) and sent by the worker, with retries and backoff. Migration `d81f4b52a7ce` associates each
+  message with its link so the worker can skip expired or revoked links. See INSTALLATION_MANUAL §5.3.
 - Operators check their settings with `python -m app.cli send-test-email --to ...` and the queue with
   `python -m app.cli email-status`. `GET /api/v1/health` reports `email_delivery`. Wording and branding can be
   changed with `VLM_EMAIL_TEMPLATE_DIR`; an HTTP mail API can be plugged in as a custom sender class.

@@ -7,7 +7,7 @@ import { useState } from "react";
 
 import { api, toApiError, type ApiError } from "../lib/api";
 import { formatDateTime } from "../lib/format";
-import { invitableRoles, invitationEmailed, invitationLink, needsMembership } from "../lib/members";
+import { invitableRoles, invitationEmailQueued, invitationLink, needsMembership } from "../lib/members";
 import { ROLE_LABEL } from "../lib/search";
 import { useSession } from "../lib/session";
 import type { InvitationCreated, UserRole } from "../types";
@@ -63,10 +63,10 @@ export function InviteDialog({
   }
 
   if (created) {
-    const emailed = invitationEmailed(created);
+    const queued = invitationEmailQueued(created);
     return (
       <Dialog
-        title={emailed ? "Invitation sent" : "Invitation created"}
+        title="Invitation created"
         onClose={onClose}
         actions={
           <button type="button" className="btn btn-primary" onClick={onClose}>
@@ -75,9 +75,9 @@ export function InviteDialog({
         }
       >
         <div className="stack">
-          {emailed ? (
+          {queued ? (
             <p>
-              An invitation email is on its way to <strong>{created.email}</strong> ({ROLE_LABEL[created.role]}).
+              An invitation email has been queued for <strong>{created.email}</strong> ({ROLE_LABEL[created.role]}).
               If it does not arrive, send them this link instead. It works once and expires on{" "}
               {formatDateTime(created.expires_at)} (48 hours).
             </p>
@@ -94,7 +94,7 @@ export function InviteDialog({
               {copied ? "Copied" : "Copy"}
             </button>
           </div>
-          {emailed ? (
+          {queued ? (
             <p className="muted small">This link is shown only once.</p>
           ) : (
             <Notice tone="warning">

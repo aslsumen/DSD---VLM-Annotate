@@ -89,8 +89,8 @@ At start-up the app verifies the session or anonymously checks access to `GET /a
   workspace after successful verification. Other tabs show sign-in after a shared sign-out,
   including in development. Refreshing without a stored token repeats the anonymous access check.
 - **Invitations** (Users page): when the server sends emails (`VLM_EMAIL_BACKEND`), the
-  invitation is emailed and the dialog says "Invitation sent". Otherwise it says
-  "Invitation created" and the inviter shares the link. Either way the link is shown
+  "Invitation created" dialog confirms the email is queued for delivery. With email disabled,
+  it asks the inviter to share the link. Either way the link is shown
   once. `#/invite/:token` creates the account
   (full name + password, at least 8 characters); used or expired links show an
   explicit message (NFR-11, 48 h).

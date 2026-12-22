@@ -11,8 +11,8 @@ export function invitationLink(location: { origin: string; pathname: string }, t
   return `${location.origin}${location.pathname}#/invite/${encodeURIComponent(token)}`;
 }
 
-/** Whether the server emailed the invitation, so the shown link is only a fallback. */
-export function invitationEmailed(invitation: Pick<InvitationCreated, "email_delivery">): boolean {
+/** Whether the server queued the invitation email, so the shown link is only a fallback. */
+export function invitationEmailQueued(invitation: Pick<InvitationCreated, "email_delivery">): boolean {
   return invitation.email_delivery === "queued";
 }
 

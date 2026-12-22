@@ -148,7 +148,7 @@ Backups contain personal data/credentials; keep them local and gitignored (never
 
 ### 2.2 Alembic migrations
 
-Run from **`backend/`** (where `alembic.ini` lives). Alembic reads the active database URL from application settings (`VLM_DATA_DIR`, `VLM_DATABASE_URL` or `VLM_ENV_FILE`), not from the placeholder in `alembic.ini`. Default DB: `data/vlm_annotate.db`; single current head: **`c6e2a8f4b1d3`** (email outbox, after `b7f3e1a9c5d2`).
+Run from **`backend/`** (where `alembic.ini` lives). Alembic reads the active database URL from application settings (`VLM_DATA_DIR`, `VLM_DATABASE_URL` or `VLM_ENV_FILE`), not from the placeholder in `alembic.ini`. Default DB: `data/vlm_annotate.db`; single current head: **`d81f4b52a7ce`** (email link identity, after `c6e2a8f4b1d3`).
 
 Before upgrading an existing SQLite database to `b7f3e1a9c5d2`, stop the API and workers, back up the
 database and storage, and check free space for table copies and the transaction journal. The migration
@@ -186,7 +186,7 @@ cd <repo-root>/backend
 cd ..
 ```
 
-- `alembic heads` should show one head (`c6e2a8f4b1d3`). `alembic check` should report no new upgrade operations. CI additionally runs `alembic upgrade head`, `alembic current --check-heads` and `alembic check` on a clean DB.
+- `alembic heads` should show one head (`d81f4b52a7ce`). `alembic check` should report no new upgrade operations. CI additionally runs `alembic upgrade head`, `alembic current --check-heads` and `alembic check` on a clean DB.
 - `VLM_AUTO_CREATE_SCHEMA=false` is the default, `.env.example` baseline and launcher default; do not run the API before `upgrade head` on a real data dir. Never delete a real DB to recover from a migration-order mistake; stop services, restore the backup, fix, migrate.
 - `VLM_DATABASE_URL` example: `sqlite:///C:/path/to/vlm_annotate.db` (Windows, forward slashes) or `sqlite:////abs/path/vlm_annotate.db` (Linux). Prefer changing `VLM_DATA_DIR` for routine separate test data. PostgreSQL is not verified and its driver is not pinned.
 
@@ -740,4 +740,3 @@ node frontend/qa/record_demo_video.cjs && .venv/bin/python scripts/build_demo_vi
 ---
 
 *Source of truth for results and scope boundaries:* [`ACCEPTANCE_TEST_REPORT_2026-12.md`](ACCEPTANCE_TEST_REPORT_2026-12.md), [`KPI_AND_PIPELINE_SLIDES_JAN8.md`](KPI_AND_PIPELINE_SLIDES_JAN8.md), [`FINAL_MVP_SCOPE_AND_FUTURE_WORK.md`](FINAL_MVP_SCOPE_AND_FUTURE_WORK.md), [`FINAL_DEMO_VIDEO_SCRIPT.md`](FINAL_DEMO_VIDEO_SCRIPT.md), [`TEST_PLAN.md`](TEST_PLAN.md), [`INSTALLATION_MANUAL.md`](INSTALLATION_MANUAL.md), [`ACCEPTANCE_TEST_PLAN_2026-12.md`](ACCEPTANCE_TEST_PLAN_2026-12.md), [`MODEL_EVALUATION.md`](MODEL_EVALUATION.md), [`BENCHMARK_ADAPTER_CONTRACT.md`](BENCHMARK_ADAPTER_CONTRACT.md), [`video_grounding/docs/COMPATIBILITY.md`](../video_grounding/docs/COMPATIBILITY.md), [`video_grounding/docs/USAGE.md`](../video_grounding/docs/USAGE.md), [`video_grounding/docs/EVALUATION.md`](../video_grounding/docs/EVALUATION.md).
-

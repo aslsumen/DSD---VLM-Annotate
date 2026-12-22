@@ -307,7 +307,7 @@ export interface InvitationCreated {
   expires_at: string;
   /** Returned once. Without email delivery the inviter shares the link; with it, it is a fallback. */
   token: string;
-  /** `queued`: an invitation email is on its way. Absent on older servers, like `not_configured`. */
+  /** `queued`: an invitation email is waiting for delivery. Absent on older servers, like `not_configured`. */
   email_delivery?: "queued" | "not_configured";
 }
 
