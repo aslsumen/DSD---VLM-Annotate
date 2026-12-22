@@ -989,11 +989,14 @@ def test_cache_symlinked_launcher(cache_case, tmp_path, monkeypatch, safe_path):
             f"#!{sys.executable}\nimport video_grounding as engine\nprint(engine.count)\n", encoding="utf-8",
         )
     try:
-        launcher.symlink_to("real/video-grounding")
+        # Windows stores relative link targets verbatim, so use native separators.
+        launcher.symlink_to(Path("real") / launcher.name)
     except OSError as exc:
         if getattr(exc, "winerror", None) == 1314:
             pytest.skip("Windows runner lacks symbolic link privileges")
         raise
+
+    assert launcher.samefile(real / launcher.name)
 
     def imported_count():
         return int(subprocess.check_output([sys.executable, str(launcher)]))
@@ -1020,7 +1023,8 @@ def test_cache_symlinked_launcher(cache_case, tmp_path, monkeypatch, safe_path):
         bk.evaluate(**args)
     assert bk.evaluate(**args, force=True)[1][0]["predicted_events"] == 222
     launcher.unlink()
-    launcher.symlink_to("alternate/video-grounding")
+    launcher.symlink_to(Path("alternate") / launcher.name)
+    assert launcher.samefile(alternate / launcher.name)
     assert imported_count() == (2 if initial == 1 else 222)
     if initial == 1:
         with pytest.raises(RuntimeError, match="changed prediction inputs"):
