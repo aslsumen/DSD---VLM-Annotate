@@ -43,7 +43,9 @@ export interface EmailService {
   queue: { pending: number; sending: number; failed: number };
   /** The oldest email due now; null when none is due. */
   oldest_due_at: string | null;
-  /** Due emails have waited long enough to suggest the worker is not running. */
+  /** Start of the oldest sending attempt past the recovery timeout. */
+  stuck_since: string | null;
+  /** A pending email is late or a sending attempt may be stuck. */
   delivery_late: boolean;
   /** Emails that failed at least once, latest first. Their links are never returned. */
   issues: EmailIssue[];

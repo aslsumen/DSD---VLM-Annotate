@@ -14,7 +14,12 @@ from ..errors import ApiError
 from ..models import UserRole
 from ..schemas import EmailFailedCleared, EmailServiceOut, EmailTestOut, EmailTestRequest
 from ..services.benchmarks import BenchmarkSnapshotError, get_benchmarks_summary
-from ..services.mail import clear_failed_emails, email_service_status, send_test_email
+from ..services.mail import (
+    clear_failed_emails,
+    delivery_error,
+    email_service_status,
+    send_test_email,
+)
 from .auth import normalise_email
 
 logger = logging.getLogger(__name__)
@@ -62,7 +67,7 @@ def admin_email_test(
     request: Request,
     principal: Principal = Depends(require_roles(UserRole.administrator)),
 ) -> EmailTestOut:
-    """Send one email now, bypassing the queue, and report the mail server's answer."""
+    """Send one email now, bypassing the queue, and report a safe diagnostic."""
     settings = request.app.state.settings
     if not settings.email_enabled:
         raise ApiError(
@@ -72,10 +77,10 @@ def admin_email_test(
     try:
         sender = send_test_email(settings, to)
     except Exception as exc:
-        reason = f"{type(exc).__name__}: {exc}"[:500]
+        reason = delivery_error(exc)
         logger.warning("test email to %s failed: %s", to, reason)
-        raise ApiError(502, "EMAIL_TEST_FAILED", reason) from exc
-    logger.info("test email sent to %s through %s", to, sender)
+        raise ApiError(502, "EMAIL_TEST_FAILED", reason) from None
+    logger.info("test email processed for %s through %s", to, sender)
     return EmailTestOut(to=to, sender=sender)
 
 

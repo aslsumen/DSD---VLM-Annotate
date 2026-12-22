@@ -574,7 +574,7 @@ export const api = {
   getEmailService: (signal?: AbortSignal): Promise<EmailService> =>
     request<EmailService>("/admin/email", { signal }),
 
-  /** Sends one email now, bypassing the queue; errors carry the mail server's answer. */
+  /** Sends one email now, bypassing the queue; errors carry a safe diagnostic. */
   sendTestEmail: (to: string): Promise<EmailTestResult> =>
     request<EmailTestResult>("/admin/email/test", { method: "POST", body: { to } }),
 

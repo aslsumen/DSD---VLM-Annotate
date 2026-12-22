@@ -148,7 +148,7 @@ Backups contain personal data/credentials; keep them local and gitignored (never
 
 ### 2.2 Alembic migrations
 
-Run from **`backend/`** (where `alembic.ini` lives). Alembic reads the active database URL from application settings (`VLM_DATA_DIR`, `VLM_DATABASE_URL` or `VLM_ENV_FILE`), not from the placeholder in `alembic.ini`. Default DB: `data/vlm_annotate.db`; single current head: **`d81f4b52a7ce`** (email link identity, after `c6e2a8f4b1d3`).
+Run from **`backend/`** (where `alembic.ini` lives). Alembic reads the active database URL from application settings (`VLM_DATA_DIR`, `VLM_DATABASE_URL` or `VLM_ENV_FILE`), not from the placeholder in `alembic.ini`. Default DB: `data/vlm_annotate.db`; single current head: **`e92bc34a1f08`** (email diagnostic cleanup, after `d81f4b52a7ce`).
 
 Before upgrading an existing SQLite database to `b7f3e1a9c5d2`, stop the API and workers, back up the
 database and storage, and check free space for table copies and the transaction journal. The migration
@@ -186,7 +186,7 @@ cd <repo-root>/backend
 cd ..
 ```
 
-- `alembic heads` should show one head (`d81f4b52a7ce`). `alembic check` should report no new upgrade operations. CI additionally runs `alembic upgrade head`, `alembic current --check-heads` and `alembic check` on a clean DB.
+- `alembic heads` should show one head (`e92bc34a1f08`). `alembic check` should report no new upgrade operations. CI additionally runs `alembic upgrade head`, `alembic current --check-heads` and `alembic check` on a clean DB.
 - `VLM_AUTO_CREATE_SCHEMA=false` is the default, `.env.example` baseline and launcher default; do not run the API before `upgrade head` on a real data dir. Never delete a real DB to recover from a migration-order mistake; stop services, restore the backup, fix, migrate.
 - `VLM_DATABASE_URL` example: `sqlite:///C:/path/to/vlm_annotate.db` (Windows, forward slashes) or `sqlite:////abs/path/vlm_annotate.db` (Linux). Prefer changing `VLM_DATA_DIR` for routine separate test data. PostgreSQL is not verified and its driver is not pinned.
 
@@ -233,7 +233,7 @@ cd ..
 With `VLM_EMAIL_BACKEND` configured (INSTALLATION_MANUAL §5.3), from `backend/`:
 
 ```bash
-../.venv/bin/python -m app.cli send-test-email --to you@example.com   # sends now, prints the server's error if any
+../.venv/bin/python -m app.cli send-test-email --to you@example.com   # tests the sender and reports a safe diagnostic
 ../.venv/bin/python -m app.cli email-status                           # queued / sending / failed counts and latest errors
 ```
 

@@ -20,7 +20,9 @@ from __future__ import annotations
 import html
 import importlib
 import logging
+import re
 import smtplib
+import socket
 import ssl
 import string
 from dataclasses import dataclass
@@ -31,7 +33,7 @@ from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import case, delete, func, select, true, update
 from sqlalchemy.orm import Session
 
 from ..config import Settings
@@ -107,7 +109,7 @@ class ConsoleSender:
     """Write the email to the log instead of sending it. Local development only."""
 
     def describe(self) -> str:
-        return "console (worker log)"
+        return "console (local log)"
 
     def send(self, message: EmailMessage) -> None:
         body = message.get_body(preferencelist=("plain",))
@@ -139,8 +141,59 @@ def get_sender(settings: Settings) -> EmailSender | None:
 
 
 def describe_sender(sender: EmailSender) -> str:
-    describe = getattr(sender, "describe", None)
-    return describe() if callable(describe) else type(sender).__name__
+    # Custom senders may include credentials in a provider URL or description.
+    if type(sender) in (SmtpSender, ConsoleSender):
+        return sender.describe()
+    return "custom sender"
+
+
+# Never persist or display provider text. Exceptions may include a complete
+# payload, an SMTP transcript or the provider's authenticated request URL.
+_DELIVERY_ERRORS = {
+    smtplib.SMTPRecipientsRefused: "SMTPRecipientsRefused: recipient refused",
+    smtplib.SMTPAuthenticationError: "SMTPAuthenticationError: authentication failed",
+    smtplib.SMTPSenderRefused: "SMTPSenderRefused: sender refused",
+    smtplib.SMTPDataError: "SMTPDataError: message rejected",
+    smtplib.SMTPConnectError: "SMTPConnectError: connection failed",
+    smtplib.SMTPNotSupportedError: "SMTP feature unavailable",
+    smtplib.SMTPServerDisconnected: "SMTP server disconnected",
+    smtplib.SMTPException: "SMTP delivery failed",
+    ssl.SSLCertVerificationError: "TLS certificate verification failed",
+    ssl.SSLError: "TLS connection failed",
+    socket.gaierror: "Mail server address lookup failed",
+    TimeoutError: "Connection timed out",
+    ConnectionRefusedError: "Mail server connection refused",
+    OSError: "Mail transport unavailable",
+}
+_UNKNOWN_ERROR = "Email delivery failed"
+_LINK_EXPIRED = "its link expired before delivery"
+_LINK_INVALID = "its link is no longer valid"
+
+
+def delivery_error(exc: Exception) -> str:
+    """Keep only a known diagnostic and, where available, a numeric SMTP code."""
+    description = next(
+        (text for error, text in _DELIVERY_ERRORS.items() if isinstance(exc, error)),
+        _UNKNOWN_ERROR,
+    )
+    code = None
+    if isinstance(exc, smtplib.SMTPRecipientsRefused) and exc.recipients:
+        code = next(iter(exc.recipients.values()))[0]
+    elif isinstance(exc, smtplib.SMTPResponseException):
+        code = exc.smtp_code
+    if type(code) is int and 400 <= code <= 599:
+        return f"{description} (SMTP {code})"
+    return description
+
+
+def _stored_error(value: str) -> str:
+    """Also protect reads during an upgrade with older workers still writing."""
+    if value in (_LINK_EXPIRED, _LINK_INVALID, "Cannot identify the original link"):
+        return value
+    text, separator, code = value.partition(" (SMTP ")
+    if text in _DELIVERY_ERRORS.values() and (not separator or re.fullmatch(r"[45][0-9]{2}\)", code)):
+        return value
+    return _UNKNOWN_ERROR
 
 
 # --------------------------------------------------------------------------- #
@@ -325,7 +378,7 @@ def _give_up(session: Session, email_id: int, attempt: int, reason: str, now: da
             body_text=None,
             body_html=None,
             token_hash=None,
-            last_error=reason[:2000],
+            last_error=reason,
             updated_at=now,
         )
     ).rowcount
@@ -407,7 +460,7 @@ def deliver_pending_emails(
         checked = clock()
         expired = row.expires_at is not None and row.expires_at <= checked
         if expired or not valid:
-            reason = "its link expired before delivery" if expired else "its link is no longer valid"
+            reason = _LINK_EXPIRED if expired else _LINK_INVALID
             if _give_up(session, email_id, attempt, reason, checked):
                 logger.warning("email %s (%s) skipped: %s", email_id, row.kind, reason)
             continue
@@ -423,7 +476,7 @@ def deliver_pending_emails(
             )
         except Exception as exc:
             failed_at = clock()
-            reason = f"{type(exc).__name__}: {exc}"
+            reason = delivery_error(exc)
             if _is_permanent(exc) or attempt >= settings.email_max_attempts:
                 if _give_up(session, email_id, attempt, reason, failed_at):
                     logger.error(
@@ -437,7 +490,7 @@ def deliver_pending_emails(
                     .values(
                         status=OutboxEmailStatus.pending,
                         next_attempt_at=failed_at + _backoff(attempt),
-                        last_error=reason[:2000],
+                        last_error=reason,
                         updated_at=failed_at,
                     )
                 ).rowcount
@@ -456,14 +509,74 @@ def deliver_pending_emails(
     return delivered
 
 
-def outbox_summary(session: Session) -> dict[str, int]:
-    """Queued, in-flight and given-up counts, for the operator command."""
-    counts = dict(
-        session.execute(
-            select(OutboxEmail.status, func.count()).group_by(OutboxEmail.status)
-        ).all()
+def outbox_snapshot(session: Session, *, issues: int, now: datetime) -> dict[str, Any]:
+    """Read counts, delays and recent failures in a single database snapshot.
+
+    The aggregate produces one row even for an empty queue. The outer join
+    keeps it when there are no issues, without reading subjects or bodies.
+    """
+    email = OutboxEmail
+    counts = select(
+        *(
+            func.count(case((email.status == status, 1))).label(status.value)
+            for status in OutboxEmailStatus
+        ),
+        func.min(case((email.status == OutboxEmailStatus.pending, email.next_attempt_at))).label(
+            "due"
+        ),
+        func.min(case((email.status == OutboxEmailStatus.sending, email.updated_at))).label(
+            "sending_since"
+        ),
+    ).subquery()
+    recent = (
+        select(
+            email.id,
+            email.kind,
+            email.recipient,
+            email.status,
+            email.attempts,
+            email.last_error,
+            email.updated_at,
+            email.next_attempt_at,
+        )
+        .where(email.last_error.is_not(None))
+        .order_by(email.updated_at.desc(), email.id.desc())
+        .limit(issues)
+        .subquery()
     )
-    return {status.value: counts.get(status, 0) for status in OutboxEmailStatus}
+    rows = session.execute(
+        select(counts, recent)
+        .select_from(counts.outerjoin(recent, true()))
+        .order_by(recent.c.updated_at.desc(), recent.c.id.desc())
+    ).all()
+    summary = rows[0]
+    due = summary.due if summary.due is not None and summary.due <= now else None
+    stuck = summary.sending_since
+    if stuck is not None and stuck >= now - SENDING_TIMEOUT:
+        stuck = None
+    return {
+        "queue": {status.value: summary._mapping[status.value] for status in OutboxEmailStatus},
+        "oldest_due_at": due,
+        "stuck_since": stuck,
+        "delivery_late": stuck is not None
+        or (due is not None and due <= now - DELIVERY_LATE_AFTER),
+        "issues": [
+            {
+                "id": row.id,
+                "kind": row.kind,
+                "recipient": row.recipient,
+                "status": row.status,
+                "attempts": row.attempts,
+                "last_error": _stored_error(row.last_error),
+                "updated_at": row.updated_at,
+                "next_attempt_at": row.next_attempt_at
+                if row.status == OutboxEmailStatus.pending
+                else None,
+            }
+            for row in rows
+            if row.id is not None
+        ],
+    }
 
 
 def backend_kind(settings: Settings) -> str:
@@ -482,13 +595,6 @@ def email_service_status(
     """
     now = now or utcnow()
     kind = backend_kind(settings)
-    oldest_due = session.scalar(select(func.min(OutboxEmail.next_attempt_at)).where(*_due(now)))
-    rows = session.scalars(
-        select(OutboxEmail)
-        .where(OutboxEmail.last_error.is_not(None))
-        .order_by(OutboxEmail.updated_at.desc(), OutboxEmail.id.desc())
-        .limit(issues)
-    ).all()
     return {
         "enabled": settings.email_enabled,
         "backend": kind,
@@ -506,24 +612,7 @@ def email_service_status(
         else None,
         "max_attempts": settings.email_max_attempts,
         "templates_overridden": settings.email_template_dir is not None,
-        "queue": outbox_summary(session),
-        "oldest_due_at": oldest_due,
-        "delivery_late": oldest_due is not None and oldest_due <= now - DELIVERY_LATE_AFTER,
-        "issues": [
-            {
-                "id": row.id,
-                "kind": row.kind,
-                "recipient": row.recipient,
-                "status": row.status,
-                "attempts": row.attempts,
-                "last_error": row.last_error or "",
-                "updated_at": row.updated_at,
-                "next_attempt_at": row.next_attempt_at
-                if row.status == OutboxEmailStatus.pending
-                else None,
-            }
-            for row in rows
-        ],
+        **outbox_snapshot(session, issues=issues, now=now),
     }
 
 

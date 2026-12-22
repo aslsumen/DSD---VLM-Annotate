@@ -21,9 +21,9 @@ from .api.auth import create_user
 from .config import get_settings
 from .db import session_scope
 from .errors import ApiError
-from .models import OutboxEmail, OutboxEmailStatus, UserRole
+from .models import UserRole, utcnow
 from .schemas import BootstrapRequest
-from .services.mail import outbox_summary, send_test_email
+from .services.mail import delivery_error, outbox_snapshot, send_test_email
 
 
 def _password(args: argparse.Namespace) -> str:
@@ -66,33 +66,37 @@ def test_email(args: argparse.Namespace) -> int:
     """Send one email now, through the configured backend, to check the mail settings."""
     try:
         settings = get_settings()
-        route = send_test_email(settings, args.to.strip())
     except ValidationError as exc:
         print("error: " + "; ".join(e["msg"] for e in exc.errors()), file=sys.stderr)
         return 1
-    except Exception as exc:
-        print(f"error: the test email was not sent: {type(exc).__name__}: {exc}", file=sys.stderr)
+    if not settings.email_enabled:
+        print("error: email is disabled", file=sys.stderr)
         return 1
-    print(f"Sent a test email to {args.to.strip()} through {route}.")
+    try:
+        route = send_test_email(settings, args.to.strip())
+    except Exception as exc:
+        print(f"error: the test email was not sent: {delivery_error(exc)}", file=sys.stderr)
+        return 1
+    if settings.email_backend == "console":
+        print("Test email written to the CLI log. No email was sent.")
+    else:
+        print(f"Sent a test email to {args.to.strip()} through {route}.")
     return 0
 
 
 def email_status(_args: argparse.Namespace) -> int:
     """Print queue counts and the latest failures (never the bodies, which hold live links)."""
-    from sqlalchemy import select
-
     with session_scope() as session:
-        counts = outbox_summary(session)
+        snapshot = outbox_snapshot(session, issues=10, now=utcnow())
+        counts = snapshot["queue"]
         print(", ".join(f"{status}: {count}" for status, count in counts.items()))
-        failures = session.execute(
-            select(OutboxEmail.id, OutboxEmail.kind, OutboxEmail.attempts, OutboxEmail.last_error)
-            .where(OutboxEmail.last_error.is_not(None))
-            .order_by(OutboxEmail.updated_at.desc())
-            .limit(10)
-        ).all()
-        for email_id, kind, attempts, error in failures:
-            print(f"#{email_id} {kind}, {attempts} attempt(s): {error}")
-        if counts[OutboxEmailStatus.failed.value]:
+        if snapshot["stuck_since"] is not None:
+            print(f"Delivery may be stuck since {snapshot['stuck_since'].isoformat()}. Check the worker.")
+        elif snapshot["delivery_late"]:
+            print("Emails are overdue. Check the worker.")
+        for issue in snapshot["issues"]:
+            print(f"#{issue['id']} {issue['kind']}, {issue['attempts']} attempt(s): {issue['last_error']}")
+        if counts["failed"]:
             print("Given-up emails keep no link: create a new invitation or reset link instead.")
     return 0
 

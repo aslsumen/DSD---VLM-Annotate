@@ -315,3 +315,6 @@ database that predates it remains an explicit `alembic upgrade head`.
 - A row is written in the same transaction as the invitation or reset token it announces, and only while
   `VLM_EMAIL_BACKEND` is set. The worker deletes it once delivered. A row given up (expired link, refused recipient,
   attempts exhausted) keeps its metadata and `last_error` but loses both bodies and the token hash.
+- Migration `e92bc34a1f08` replaces legacy provider messages in `last_error` with a generic diagnostic.
+  It preserves reservation times, retry dates and all queue states. Downgrading cannot restore the original
+  messages. New failures store a predefined diagnostic and, when available, a numeric SMTP error code.

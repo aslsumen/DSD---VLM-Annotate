@@ -121,7 +121,7 @@ Dataset Administrators and Annotators see their memberships. The server checks e
 | `#/workspace/datasets/:id/searches/:searchId/review` | Read candidates from the selected search and save decisions through `PUT /candidates/{id}/annotation`. |
 | `#/export` | Managers see the dataset export availability notice. Project ZIP export remains available through the legacy project API. |
 | `#/users` | Manage invitations and list users. Administrators see every account and can change, deactivate or reset it. Dataset Administrators see Dataset Administrators and Annotators, read-only. Annotators have no Users page. |
-| `#/email` | Administrators only. Shows the email settings from `GET /admin/email` (read-only, never the SMTP password), the queue and latest failures, warns when emails wait for a stopped worker, sends a test email (`POST /admin/email/test`) and clears given-up emails (`DELETE /admin/email/failed`). Polls every 5 s while emails are waiting. |
+| `#/email` | Administrators only. Shows the email settings from `GET /admin/email` (read-only, never the SMTP password), the queue and latest failures, warns about overdue and stuck deliveries, tests the sender (`POST /admin/email/test`, API log only in console mode) and asks for confirmation before clearing all given-up emails (`DELETE /admin/email/failed`). Polls every 5 s while emails are waiting. |
 
 Legacy project links and pre-cutover dataset/search bookmarks open the dataset list. Project IDs, action IDs, dataset IDs and search IDs belong to separate namespaces. This change does not convert legacy records.
 

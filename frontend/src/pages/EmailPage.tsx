@@ -8,7 +8,7 @@
  */
 import { useState, type FormEvent } from "react";
 
-import { ErrorNotice, Frame, Icon, Loading, Notice, PageHeader } from "../components/ui";
+import { Dialog, ErrorNotice, Frame, Icon, Loading, Notice, PageHeader } from "../components/ui";
 import { api, toApiError, type ApiError } from "../lib/api";
 import {
   clearedMessage,
@@ -18,6 +18,7 @@ import {
   emailKindLabel,
   smtpSecurityLabel,
   testEmailErrorMessage,
+  testEmailSuccess,
 } from "../lib/email";
 import { formatDateTime } from "../lib/format";
 import { useApiData, useStatusPolling } from "../lib/hooks";
@@ -74,6 +75,7 @@ function Settings({ service }: { service: EmailService }) {
 }
 
 function Queue({ service, onChanged }: { service: EmailService; onChanged: () => void }) {
+  const [confirming, setConfirming] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [cleared, setCleared] = useState<string | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
@@ -90,6 +92,7 @@ function Queue({ service, onChanged }: { service: EmailService; onChanged: () =>
     } catch (failure) {
       setError(toApiError(failure));
     } finally {
+      setConfirming(false);
       setClearing(false);
       onChanged();
     }
@@ -117,7 +120,12 @@ function Queue({ service, onChanged }: { service: EmailService; onChanged: () =>
           <span className="muted small">Given up</span>
         </div>
       </div>
-      {service.delivery_late && service.oldest_due_at ? (
+      {service.stuck_since ? (
+        <Notice tone="warning" title="Delivery may be stuck">
+          An email has been marked as sending since {formatDateTime(service.stuck_since)}.
+          Check the worker and its logs. A running worker will retry abandoned deliveries.
+        </Notice>
+      ) : service.delivery_late && service.oldest_due_at ? (
         <Notice tone="warning" title="Emails are waiting">
           An email has been due since {formatDateTime(service.oldest_due_at)}. Check that the worker is running
           and can reach the mail server.
@@ -140,7 +148,7 @@ function Queue({ service, onChanged }: { service: EmailService; onChanged: () =>
                   <th>Email</th>
                   <th>Recipient</th>
                   <th>Status</th>
-                  <th>Mail server answer</th>
+                  <th>Delivery diagnostic</th>
                 </tr>
               </thead>
               <tbody>
@@ -165,7 +173,7 @@ function Queue({ service, onChanged }: { service: EmailService; onChanged: () =>
               A given-up email keeps no link. To try again, create a new invitation or reset link from the Users page.
             </p>
             {failed > 0 ? (
-              <button type="button" className="btn btn-secondary btn-sm" disabled={clearing} onClick={() => void clearFailed()}>
+              <button type="button" className="btn btn-secondary btn-sm" disabled={clearing} onClick={() => setConfirming(true)}>
                 <Icon name="trash" />
                 {clearing ? "Clearing…" : clearFailedLabel(failed)}
               </button>
@@ -175,11 +183,32 @@ function Queue({ service, onChanged }: { service: EmailService; onChanged: () =>
       ) : (
         <p className="muted small">No email has failed.</p>
       )}
+      {confirming ? (
+        <Dialog
+          title="Clear all given-up emails?"
+          busy={clearing}
+          onClose={() => setConfirming(false)}
+          actions={
+            <>
+              <button type="button" className="btn btn-ghost" disabled={clearing} onClick={() => setConfirming(false)}>
+                Cancel
+              </button>
+              <button type="button" className="btn btn-danger" disabled={clearing} onClick={() => void clearFailed()}>
+                {clearing ? "Clearing…" : "Clear all"}
+              </button>
+            </>
+          }
+        >
+          This permanently removes all given-up emails and their diagnostics, including any outside this list.
+          Waiting and sending emails are kept.
+        </Dialog>
+      ) : null}
     </section>
   );
 }
 
-function TestEmail({ enabled }: { enabled: boolean }) {
+function TestEmail({ service }: { service: EmailService }) {
+  const { enabled, backend } = service;
   const session = useSession();
   const [to, setTo] = useState(session.user?.email ?? "");
   const [sending, setSending] = useState(false);
@@ -207,7 +236,9 @@ function TestEmail({ enabled }: { enabled: boolean }) {
         <div>
           <h3 id="email-test-heading">Send a test email</h3>
           <p className="muted small">
-            Sent at once through the settings above, without the queue, to check that the mail server accepts it.
+            {backend === "console"
+              ? "This test writes to the API log. Queued invitations and reset links appear in the worker log."
+              : "Test the configured sender immediately, without adding a message to the queue."}
           </p>
         </div>
       </div>
@@ -231,9 +262,8 @@ function TestEmail({ enabled }: { enabled: boolean }) {
       </form>
       {!enabled ? <p className="muted small">Available once email is set up.</p> : null}
       {result ? (
-        <Notice tone="ok" title="Test email accepted">
-          The mail server accepted the email for {result.to} ({result.sender}). If it does not arrive, check that
-          inbox&apos;s spam folder, then the sender address and the mail server&apos;s own logs.
+        <Notice tone="ok" title={backend === "console" ? "Test email logged" : "Test email accepted"}>
+          {testEmailSuccess(backend, result.to)}
         </Notice>
       ) : null}
       {error ? (
@@ -279,7 +309,7 @@ export function EmailPage() {
           {data.enabled || data.issues.length > 0 || data.queue.pending + data.queue.sending + data.queue.failed > 0 ? (
             <Queue service={data} onChanged={service.reload} />
           ) : null}
-          <TestEmail enabled={data.enabled} />
+          <TestEmail service={data} />
         </div>
       ) : null}
     </div>

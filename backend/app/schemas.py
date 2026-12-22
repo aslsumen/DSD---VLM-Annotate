@@ -346,6 +346,8 @@ class EmailServiceOut(BaseModel):
     queue: EmailQueueOut
     #: The oldest due email; long-waiting ones suggest the worker is not running.
     oldest_due_at: datetime | None
+    #: Oldest sending attempt past the recovery timeout, if any.
+    stuck_since: datetime | None
     delivery_late: bool
     #: Latest failures first, at most 20.
     issues: list[EmailIssueOut]

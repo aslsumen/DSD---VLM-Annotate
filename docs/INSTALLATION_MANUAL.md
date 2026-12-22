@@ -303,9 +303,11 @@ With email configured:
   for the operator, without the body and its link. Using or revoking a link cancels queued deliveries.
   SMTP cannot recall messages already handed to a relay. A worker interruption after acceptance by the
   relay and before recording success can result in duplicate delivery.
-- When upgrading from `c6e2a8f4b1d3`, stop the API and workers and run `alembic upgrade head` in
+- When upgrading from `c6e2a8f4b1d3` or `d81f4b52a7ce`, stop the API and workers and run `alembic upgrade head` in
   `backend/` before restarting them. Migration `d81f4b52a7ce` preserves identifiable links. Check
   `email-status` for custom messages whose original link could not be identified and issue fresh links.
+  Migration `e92bc34a1f08` permanently replaces previous provider errors in the database with a generic
+  diagnostic because they may contain credentials or links. Existing logs and backups are unchanged.
 
 **1. Set the variables** in `.env` (or the file given to `--env-file`). The API and the worker must read the
 same values: the API writes the emails, the worker sends them.
@@ -355,15 +357,16 @@ failing at the first invitation.
 ../.venv/bin/python -m app.cli send-test-email --to you@example.com      # Windows: ..\.venv\Scripts\python.exe
 ```
 
-It sends right away, bypassing the queue, and prints the server's error if it fails (wrong host, port, security
-or credentials). `python -m app.cli email-status` shows how many emails are queued, being sent or given up, and
-the latest errors; it never prints a body or a link. A given-up email cannot be resent: create a new invitation
-or reset link.
+The test runs immediately, bypassing the queue. Failures report a predefined diagnostic and an SMTP
+error code when available. With the development `console` backend, the CLI prints the test locally, the
+web test writes to the API log, and queued messages go to the worker log. No email leaves the application.
 
-Administrators see the same information in the web app under **Email** (`#/email`): the settings the API runs
-with (never the password), the queue, the latest failures with the mail server's answer, a warning when emails wait
-more than 5 minutes (usually a stopped worker), a **Send test email** form and a button to clear given-up emails.
-The settings themselves are read-only there: change them in the environment and restart the API and the worker.
+Run `python -m app.cli email-status` to see queue counts and recent failures. Administrators can also open
+**Email** (`#/email`) to view read-only settings, inspect the queue and send a test. Check the worker if a
+message is overdue by at least five minutes or has been marked as sending for more than ten minutes.
+Only the worker recovers abandoned deliveries. Confirming **Clear all** permanently deletes all given-up
+messages and their diagnostics, including those outside the latest 20 issues. To retry a given-up email,
+create a new invitation or reset link. Change settings in the environment and restart the API and worker.
 
 **Templates.** Each email has three files in `backend/app/mail_templates/`: `<kind>.subject.txt`, `<kind>.txt`
 (plain text) and `<kind>.html`, for the kinds `invitation`, `password_reset` and `test`. To change the wording,

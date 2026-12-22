@@ -9,6 +9,7 @@ import {
   emailKindLabel,
   smtpSecurityLabel,
   testEmailErrorMessage,
+  testEmailSuccess,
 } from "./email";
 import type { EmailIssue } from "../types";
 
@@ -69,12 +70,17 @@ describe("clearing given-up emails", () => {
   });
 });
 
-describe("testEmailErrorMessage", () => {
-  it("shows the mail server's answer", () => {
-    const error = new ApiError(502, "EMAIL_TEST_FAILED", "SMTPAuthenticationError: (535, b'bad credentials')");
-    expect(testEmailErrorMessage(error)).toBe(
-      "The mail server did not accept the email. Its answer: SMTPAuthenticationError: (535, b'bad credentials')",
-    );
+describe("test email feedback", () => {
+  it("distinguishes local logging, SMTP acceptance and custom senders", () => {
+    const to = "ops@example.com";
+    expect(testEmailSuccess("console", to)).toBe("Test email written to the API log. No email was sent.");
+    expect(testEmailSuccess("smtp", to)).toContain("mail server accepted the email for " + to);
+    expect(testEmailSuccess("custom", to)).toContain("configured sender accepted");
+  });
+
+  it("uses the delivery diagnostic without assuming an SMTP rejection", () => {
+    const message = "SMTPAuthenticationError: authentication failed (SMTP 535)";
+    expect(testEmailErrorMessage(new ApiError(502, "EMAIL_TEST_FAILED", message))).toBe(message);
   });
 
   it("explains the other refusals", () => {

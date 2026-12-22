@@ -81,28 +81,37 @@ exports.runEmail = async function runEmail({server: s, context, open, login, hea
 
   // Administrator Email page: read-only settings, a test email, failures and clearing them.
   await dbEdit(s, "insert into email_outbox (kind, recipient, subject, status, attempts, next_attempt_at, last_error, created_at, updated_at) " +
-    "values ('invitation', 'bounced@example.test', 'You are invited', 'failed', 6, datetime('now'), 'SMTPRecipientsRefused: mailbox unavailable', datetime('now'), datetime('now'))");
+    "values ('invitation', 'bounced@example.test', 'You are invited', 'failed', 6, datetime('now'), 'SMTPRecipientsRefused: recipient refused (SMTP 550)', datetime('now'), datetime('now'))");
+  await dbEdit(s, "insert into email_outbox (kind, recipient, subject, status, attempts, next_attempt_at, created_at, updated_at) " +
+    "values ('invitation', 'stuck@example.test', 'Invitation', 'sending', 1, datetime('now'), datetime('now'), datetime('now', '-11 minutes'))");
   await context(async (_, p) => {
     await open(s, p, '#/', admin);
     await p.getByRole('link', {name: 'Email', exact: true}).click();
     await head(p, 'Email').waitFor();
     const facts = p.locator('dl.facts');
-    await facts.getByText('Worker log only (development, nothing is sent)').waitFor();
+    await facts.getByText('Console logs only (development, nothing is sent)').waitFor();
     await facts.getByText('http://qa.invalid').waitFor();
     assert.equal(await p.locator('input[type=password]').count(), 0, 'settings are read-only');
     await p.getByRole('cell', {name: 'bounced@example.test'}).waitFor();
     await p.getByText('Given up after 6 attempts').waitFor();
-    await p.getByText('SMTPRecipientsRefused: mailbox unavailable').waitFor();
+    await p.getByText('SMTPRecipientsRefused: recipient refused (SMTP 550)').waitFor();
+    await p.getByText('Delivery may be stuck').waitFor();
     await shot(p, 'email-page');
 
     const to = p.getByLabel('Send a test email to');
     assert.equal(await to.inputValue(), 'phase3b-admin@example.test', 'defaults to the signed-in Administrator');
     await to.fill('ops@example.test');
     await p.getByRole('button', {name: 'Send test email'}).click();
-    await p.getByText('Test email accepted').waitFor();
-    await p.getByText('console (worker log)', {exact: false}).waitFor();
+    await p.getByText('Test email logged').waitFor();
+    await p.getByText('Test email written to the API log. No email was sent.').waitFor();
+    assert.equal(await p.getByText('The mail server accepted', {exact: false}).count(), 0);
 
     await p.getByRole('button', {name: 'Clear 1 given-up email'}).click();
+    await dialog(p).getByRole('button', {name: 'Cancel'}).click();
+    assert.equal((await s.json('get', '/admin/email', 200, {headers: {authorization: 'Bearer ' + admin}})).queue.failed, 1);
+
+    await p.getByRole('button', {name: 'Clear 1 given-up email'}).click();
+    await dialog(p).getByRole('button', {name: 'Clear all'}).click();
     await p.getByRole('status').getByText('Cleared 1 given-up email.').waitFor();
     await p.getByText('No email has failed.').waitFor();
     assert.equal(await p.getByRole('cell', {name: 'bounced@example.test'}).count(), 0);

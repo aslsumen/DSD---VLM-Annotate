@@ -14,7 +14,7 @@ export function emailBackendLabel(service: Pick<EmailService, "backend" | "custo
     case "smtp":
       return "SMTP mail server";
     case "console":
-      return "Worker log only (development, nothing is sent)";
+      return "Console logs only (development, nothing is sent)";
     case "custom":
       return `Custom sender (${service.custom_backend ?? "unknown"})`;
     default:
@@ -55,11 +55,20 @@ export function clearedMessage(removed: number): string {
   return `Cleared ${removed} given-up ${removed === 1 ? "email" : "emails"}.`;
 }
 
+export function testEmailSuccess(backend: EmailService["backend"], to: string): string {
+  switch (backend) {
+    case "console":
+      return "Test email written to the API log. No email was sent.";
+    case "smtp":
+      return `The mail server accepted the email for ${to}. If it does not arrive, check the spam folder and server logs.`;
+    default:
+      return `The configured sender accepted the test email for ${to}.`;
+  }
+}
+
 /** Why the test email was not sent, in words an Administrator can act on. */
 export function testEmailErrorMessage(error: ApiError): string {
   switch (error.code) {
-    case "EMAIL_TEST_FAILED":
-      return `The mail server did not accept the email. Its answer: ${error.message}`;
     case "EMAIL_DISABLED":
       return "Email is off on this server, so no test email can be sent.";
     case "INVALID_EMAIL":

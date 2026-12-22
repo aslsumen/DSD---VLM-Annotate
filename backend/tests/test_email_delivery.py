@@ -281,7 +281,7 @@ def _queue(settings: Settings, **kwargs) -> int:
 def test_failures_back_off_then_give_up_without_the_link(app, mail_settings) -> None:
     settings = mail_settings.model_copy(update={"email_max_attempts": 3})
     email_id = _queue(settings)
-    sender = _FailingSender(OSError("connection refused"))
+    sender = _FailingSender(ConnectionRefusedError("relay unavailable"))
     now = utcnow()
     with db.SessionLocal() as session:
         assert deliver_pending_emails(session, sender, settings, now=now) == 0
@@ -426,7 +426,7 @@ def test_smtp_sender_authenticates_over_the_configured_security(settings, smtp, 
 def test_console_backend_writes_the_email_to_the_log(mail_settings, caplog) -> None:
     console = mail_settings.model_copy(update={"email_backend": "console"})
     with caplog.at_level(logging.WARNING, logger="app.services.mail"):
-        assert mail.send_test_email(console, "dev@example.com") == "console (worker log)"
+        assert mail.send_test_email(console, "dev@example.com") == "console (local log)"
     assert "To: dev@example.com" in caplog.text
     assert "This is a test email from VLM Annotate." in caplog.text
 
@@ -490,11 +490,11 @@ def test_cli_send_test_email_and_status(app, mail_settings, smtp, monkeypatch, c
 
     _queue(mail_settings)
     with db.SessionLocal() as session:
-        deliver_pending_emails(session, _FailingSender(OSError("timed out")), mail_settings)
+        deliver_pending_emails(session, _FailingSender(TimeoutError("no response")), mail_settings)
     assert cli.main(["email-status"]) == 0
     out = capsys.readouterr().out
     assert "pending: 1, sending: 0, failed: 0" in out
-    assert "password_reset, 1 attempt(s): OSError: timed out" in out
+    assert "password_reset, 1 attempt(s): Connection timed out" in out
     with db.SessionLocal() as session:
         assert session.scalar(select(func.count()).select_from(OutboxEmail)) == 1
 
@@ -675,8 +675,12 @@ def test_upgrade_recovers_identifiable_links_and_scrubs_old_subjects(tmp_path, s
             "('invitation','person@example.org',?,?,?,0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
             [(link, link, "pending"), ("No link", "Unusable", "sending"), (link, None, "failed")],
         )
+        conn.execute("UPDATE email_outbox SET last_error = ?", ("bad response " + link,))
         conn.commit()
         command.upgrade(config, "head")
+        assert conn.execute("SELECT last_error FROM email_outbox ORDER BY id").fetchall() == [
+            ("Email delivery failed",), ("Cannot identify the original link",), ("Email delivery failed",)
+        ]
         kept, skipped, failed = conn.execute(
             "SELECT status, token_hash, subject, body_text FROM email_outbox ORDER BY id"
         )
@@ -752,11 +756,11 @@ def test_email_page_lists_failures_without_links_and_clears_given_up_ones(mail_c
     given_up = _queue(settings)
     with db.SessionLocal() as session:
         # Its single attempt fails, so it is given up at once.
-        deliver_pending_emails(session, _FailingSender(OSError("connection refused")), settings)
+        deliver_pending_emails(session, _FailingSender(ConnectionRefusedError("relay unavailable")), settings)
     retrying = _queue(mail_settings)
     with db.SessionLocal() as session:
         token_hint = session.get(OutboxEmail, retrying).body_text.rsplit("/", 1)[1][:20]
-        deliver_pending_emails(session, _FailingSender(OSError("timed out")), mail_settings)
+        deliver_pending_emails(session, _FailingSender(TimeoutError("no response")), mail_settings)
 
     response = mail_client.get("/api/v1/admin/email", headers=headers)
     assert token_hint not in response.text and "reset-password/" not in response.text
@@ -842,3 +846,120 @@ def test_email_page_is_for_administrators_only(mail_client) -> None:
             assert getattr(mail_client, method)(path, headers=headers, **kwargs).status_code == 403
     # A test email reaches an outside server: it is rate-limited like sign-in.
     assert "/api/v1/admin/email/test" in LIMITED_PATHS
+
+
+@pytest.mark.parametrize("max_attempts", [1, 3])
+def test_transport_errors_never_expose_payload_or_secrets(
+    mail_client, mail_settings, monkeypatch, caplog, capsys, max_attempts
+):
+    from app import cli
+
+    headers = _admin_headers(mail_client)
+    config = mail_settings.model_copy(update={"email_max_attempts": max_attempts})
+    _queue(config)
+    secret = "PRIVATE-RELAY-CREDENTIAL"
+
+    class VerboseSender:
+        def send(self, message):
+            raise RuntimeError(secret + message.get_body(("plain",)).get_content())
+
+    monkeypatch.setattr(mail, "get_sender", lambda _: VerboseSender())
+    monkeypatch.setattr(cli, "get_settings", lambda: config)
+    with db.SessionLocal() as session:
+        assert deliver_pending_emails(session, VerboseSender(), config) == 0
+    [row] = _outbox()
+    assert row.last_error == "Email delivery failed"
+    if max_attempts == 1:
+        assert row.body_text is row.body_html is None
+    status = mail_client.get("/api/v1/admin/email", headers=headers)
+    assert status.json()["issues"][0]["last_error"] == row.last_error
+    response = mail_client.post(
+        "/api/v1/admin/email/test", headers=headers, json={"to": "ops@example.com"}
+    )
+    assert response.status_code == 502 and response.json()["message"] == row.last_error
+    assert cli.main(["email-status"]) == 0
+    assert cli.main(["send-test-email", "--to", "ops@example.com"]) == 1
+    output = capsys.readouterr()
+    for channel in (status.text, response.text, caplog.text, output.out, output.err):
+        assert secret not in channel and "/reset-password/" not in channel
+
+
+def test_smtp_diagnostics_keep_only_the_code_and_safe_description():
+    error = smtplib.SMTPAuthenticationError(535, b"secret https://example.com/#/invite/token")
+    assert mail.delivery_error(error) == "SMTPAuthenticationError: authentication failed (SMTP 535)"
+    refused = smtplib.SMTPRecipientsRefused({"user@example.com": (550, b"private response")})
+    assert mail.delivery_error(refused) == "SMTPRecipientsRefused: recipient refused (SMTP 550)"
+
+
+def test_legacy_errors_are_filtered_on_read(mail_client, mail_settings, capsys):
+    from app import cli
+
+    headers = _admin_headers(mail_client)
+    email_id = _queue(mail_settings)
+    with db.SessionLocal() as session:
+        row = session.get(OutboxEmail, email_id)
+        row.last_error = "Connection timed out (SMTP 550) https://example.com/#/invite/secret"
+        session.commit()
+    status = mail_client.get("/api/v1/admin/email", headers=headers)
+    assert status.json()["issues"][0]["last_error"] == "Email delivery failed"
+    assert cli.main(["email-status"]) == 0
+    assert "secret" not in capsys.readouterr().out
+
+
+def test_queue_read_stays_coherent_when_a_peer_delivers(app, settings):
+    from sqlalchemy import delete, event
+
+    config = _mail_settings(settings)
+    email_id = _queue(config)
+    with db.SessionLocal() as session:
+        session.get(OutboxEmail, email_id).last_error = "Connection timed out"
+        session.commit()
+        reads = []
+
+        def deliver_after_select(conn, cursor, statement, params, context, many):
+            if "email_outbox" in statement and statement.lstrip().upper().startswith("SELECT"):
+                reads.append(statement)
+                if len(reads) == 1:
+                    with db.SessionLocal() as peer:
+                        peer.execute(delete(OutboxEmail).where(OutboxEmail.id == email_id))
+                        peer.commit()
+
+        connection = session.connection()
+        event.listen(connection, "after_cursor_execute", deliver_after_select)
+        try:
+            snapshot = mail.email_service_status(session, config)
+        finally:
+            event.remove(connection, "after_cursor_execute", deliver_after_select)
+        assert len(reads) == 1 and "body_text" not in reads[0] and "body_html" not in reads[0]
+        assert snapshot["queue"]["pending"] == len(snapshot["issues"]) == 1
+        assert snapshot["oldest_due_at"] is not None
+        after = mail.email_service_status(session, config)
+        assert after["queue"]["pending"] == 0 and not after["issues"]
+        assert after["oldest_due_at"] is None
+
+
+def test_queue_counts_include_messages_outside_the_issue_limit(app, settings):
+    config = _mail_settings(settings)
+    ids = [_queue(config) for _ in range(3)]
+    with db.SessionLocal() as session:
+        for email_id in ids[:2]:
+            session.get(OutboxEmail, email_id).last_error = "Connection timed out"
+        session.commit()
+        status = mail.email_service_status(session, config, issues=1)
+    assert status["queue"]["pending"] == 3
+    assert [issue["id"] for issue in status["issues"]] == [ids[1]]
+
+
+def test_stale_sending_warns_without_recovering_the_reservation(app, settings):
+    config = _mail_settings(settings)
+    email_id = _queue(config)
+    now = utcnow()
+    with db.SessionLocal() as session:
+        assert mail.claim_email(session, email_id, now) == 1
+        deadline = now + mail.SENDING_TIMEOUT
+        live = mail.email_service_status(session, config, now=deadline)
+        assert live["stuck_since"] is None and not live["delivery_late"]
+        stale = mail.email_service_status(session, config, now=deadline + timedelta(seconds=1))
+        assert stale["stuck_since"] == now and stale["delivery_late"]
+        assert stale["oldest_due_at"] is None and stale["queue"]["sending"] == 1
+        assert session.get(OutboxEmail, email_id).status == OutboxEmailStatus.sending
