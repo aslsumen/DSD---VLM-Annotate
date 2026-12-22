@@ -136,7 +136,7 @@ Status column: **I** implemented in the current repository · **P** partial · *
 
 | ID | Requirement | Priority | Source | Status |
 |---|---|---|---|---|
-| USR-1 | Personal account; **sign in with email** (no username, CE-2) | Must | CE/T | **I** (login/session API and the SPA's sign-in / invitation-acceptance / forgot-password screens; no mail transport, so an administrator hands the invitation link over manually) |
+| USR-1 | Personal account; **sign in with email** (no username, CE-2) | Must | CE/T | **I** (login/session API and the SPA's sign-in / invitation-acceptance / forgot-password screens; invitations are emailed when `VLM_EMAIL_BACKEND` is set, otherwise the inviter shares the link) |
 | USR-2 | Two base roles with the permissions in §2; **roles are global** | Must | CM/CE | **I** (global `administrator`/`dataset_admin`/`annotator` enforced on the auth, dataset, search and — since 2026-11-25 — shared legacy video/job/candidate routes; the SPA hides actions by role but the server is the authority) |
 | USR-3 | Administrator assigns datasets to any user; users see only assigned datasets | Must | CM/CE | **P** (assign and remove from the dataset page; annotators filtered) |
 | USR-4 | Dataset Administrator: almost all rights within own datasets; sees all annotators; assigns only within own datasets; **may invite users (CE-2)** | Should | CE-2 | **P** (create dataset, invite, add and remove annotators in the UI) |

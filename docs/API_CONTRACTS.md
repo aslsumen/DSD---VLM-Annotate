@@ -154,7 +154,7 @@ remains open): when enabled, the **auth, dataset and search** routes reject anon
 The legacy project/action routes are manager-gated under auth-required since 2026-12-19 (anonymous 401, annotator 403); the static `VLM_API_TOKEN` remains an API-only administrator escape hatch, but since 2026-11-25
 they also resolve a session principal and enforce the dataset boundary (see "Dataset authorization on the shared
 routes" below); media playback uses the session cookie described under "Media" above; the legacy `VLM_API_TOKEN` mode still cannot play media (R-18). Session refresh (rotation, 24 h Beta grace) and password reset
-(single-use tokens; dev-only: logged when VLM_AUTH_DEV_LOG_RESET_TOKENS is enabled until a delivery channel exists, tracked in #99) are implemented under `/api/v1` since 2026-12-11. Paging is `limit`/`offset` on the search list and
+(single-use tokens, emailed when `VLM_EMAIL_BACKEND` is set; see "Email delivery (2026-12-22)") are implemented under `/api/v1` since 2026-12-11. Paging is `limit`/`offset` on the search list and
 both candidate listings; no other collection is paged. Dataset
 assignment uses `dataset_memberships`. Adding a deactivated account by email or user ID returns
 `409 ACCOUNT_DISABLED`. Existing memberships survive deactivation. Dataset videos are uploaded through `POST /api/v1/datasets/{id}/videos`;
