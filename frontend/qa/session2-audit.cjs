@@ -216,7 +216,7 @@ async function main() {
         assert.doesNotMatch(anaText, /read-only for your account/);
         await overflow(anaCtx.page, `${viewport.label} review Ana`);
         if (mobile) {
-          const controls = ['Previous Frame', 'Next Frame', 'Set Start = Current Frame', 'Set End = Current Frame', 'Play selected interval', 'Play full context'];
+          const controls = ['Previous frame (-1f)', 'Next frame (+1f)', 'Set Start to the current frame', 'Set End (last included frame) to the current frame', 'Play selected interval', 'Play full context'];
           const heights = {};
           for (const name of controls) {
             const box = await anaCtx.page.getByRole('button', { name, exact: true }).boundingBox();
@@ -228,12 +228,12 @@ async function main() {
             assert.ok(box && box.height >= 43.5, `${name} touch target ${box?.height}`);
             heights[name] = Math.round(box.height);
           }
-          // Real frame stepping + Set Start = Current Frame on the 40 s real clip.
+          // Real frame stepping + Set Start on the 40 s real clip.
           const before = await anaCtx.page.locator('#bound-start').inputValue();
-          await anaCtx.page.getByRole('button', { name: 'Next Frame', exact: true }).click();
-          await anaCtx.page.getByRole('button', { name: 'Set Start = Current Frame', exact: true }).click();
+          await anaCtx.page.getByRole('button', { name: 'Next frame (+1f)', exact: true }).click();
+          await anaCtx.page.getByRole('button', { name: 'Set Start to the current frame', exact: true }).click();
           const after = await anaCtx.page.locator('#bound-start').inputValue();
-          assert.notEqual(after, before, 'Next Frame + Set Start changes the start bound');
+          assert.notEqual(after, before, 'Next frame + Set Start changes the start bound');
           assert.equal(await anaCtx.page.getByRole('group', { name: 'Bounds unit' }).getByRole('button', { name: 'Frames', exact: true }).count(), 1);
           await anaCtx.page.getByRole('group', { name: 'Bounds unit' }).getByRole('button', { name: 'Seconds', exact: true }).click();
           await anaCtx.page.waitForFunction(() => document.querySelector('#unit-seconds')?.getAttribute('aria-pressed') === 'true');
@@ -241,7 +241,7 @@ async function main() {
           await anaCtx.page.waitForFunction(() => document.querySelector('#unit-frames')?.getAttribute('aria-pressed') === 'true');
           ok('mobile review: frame stepping/Set Start, Frames|Seconds toggle, all touch targets >=44px, no overflow', heights);
         } else {
-          for (const name of ['Previous Frame', 'Next Frame', 'Set Start = Current Frame', 'Set End = Current Frame', 'Play selected interval', 'Play full context']) {
+          for (const name of ['Previous frame (-1f)', 'Next frame (+1f)', 'Set Start to the current frame', 'Set End (last included frame) to the current frame', 'Play selected interval', 'Play full context']) {
             assert.ok(await anaCtx.page.getByRole('button', { name, exact: true }).isVisible(), name);
           }
           ok('desktop review: Frames controls and Play selected interval/full context visible');

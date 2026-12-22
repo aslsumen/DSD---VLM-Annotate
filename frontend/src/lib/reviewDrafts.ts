@@ -55,7 +55,7 @@ export class ReviewDrafts {
   observe(key: string, etag: string | null) {
     const draft = this.get(key);
     if (draft && draft.base !== etag && !draft.conflict) {
-      this.drafts.set(key, { ...draft, conflict: "The decision changed since you started editing." });
+      this.drafts.set(key, { ...draft, conflict: "This decision changed since you started editing. Your edits are still here." });
     }
   }
 

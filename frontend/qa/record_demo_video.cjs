@@ -412,16 +412,16 @@ async function main() {
         // instead of collapsing both bounds onto one frame.
         await page.evaluate(() => { const v = document.querySelector('video'); if (v) v.currentTime = 4.67; });
         await sleep(700);
-        await page.getByRole('button', { name: 'Next Frame', exact: true }).click();
+        await page.getByRole('button', { name: 'Next frame (+1f)', exact: true }).click();
         await sleep(450);
-        await page.getByRole('button', { name: 'Next Frame', exact: true }).click();
+        await page.getByRole('button', { name: 'Next frame (+1f)', exact: true }).click();
         await sleep(450);
-        await page.getByRole('button', { name: 'Set Start = Current Frame', exact: true }).click();
+        await page.getByRole('button', { name: 'Set Start to the current frame', exact: true }).click();
         await sleep(500);
         mark('frame_step_set_start');
         await page.evaluate(() => { const v = document.querySelector('video'); if (v) v.currentTime = 7.1; });
         await sleep(800);
-        await page.getByRole('button', { name: 'Set End = Current Frame', exact: true }).click();
+        await page.getByRole('button', { name: 'Set End (last included frame) to the current frame', exact: true }).click();
         await sleep(500);
         mark('set_end');
         await page.locator('#review-note').click();
@@ -519,7 +519,7 @@ async function main() {
         mark('mobile_play');
         await page.evaluate(() => document.querySelector('video')?.pause());
         await sleep(500);
-        await page.getByRole('button', { name: 'Next Frame', exact: true }).click();
+        await page.getByRole('button', { name: 'Next frame (+1f)', exact: true }).click();
         await sleep(900);
         mark('mobile_step');
         await sleep(1000);

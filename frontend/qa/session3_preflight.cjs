@@ -439,7 +439,7 @@ async function main() {
       await t.page.locator('ol.cand-list button').first().click();
       await t.page.waitForFunction(() => document.querySelector('#review-note')?.value.includes('Boundaries match'));
       const text = await t.page.locator('body').innerText();
-      for (const required of ['Play selected interval', 'Play full context', 'Set Start = Current Frame', 'Set End = Current Frame']) {
+      for (const required of ['Play selected interval', 'Play full context', 'Set Start', 'Set End']) {
         assert.ok(text.includes(required), `review missing: ${required}`);
       }
       assert.equal(await t.page.getByRole('group', { name: 'Frame tools' }).count(), 1);
@@ -529,7 +529,7 @@ async function main() {
       await overflowCheck(m.page, 'review mobile');
       await imageCheck(m.page, 'review mobile');
       const heights = {};
-      for (const name of ['Previous Frame', 'Next Frame', 'Set Start = Current Frame', 'Set End = Current Frame', 'Play selected interval', 'Play full context', 'Reject candidate (R)', 'Accept candidate (A)']) {
+      for (const name of ['Previous frame (-1f)', 'Next frame (+1f)', 'Set Start to the current frame', 'Set End (last included frame) to the current frame', 'Play selected interval', 'Play full context', 'Reject candidate (R)', 'Accept candidate (A)']) {
         const box = await m.page.getByRole('button', { name, exact: true }).boundingBox();
         assert.ok(box && box.height >= 43.5, `${name} touch target height ${box?.height}`);
         heights[name] = Math.round(box.height);

@@ -60,6 +60,7 @@ import {
   type FrameAction, type FrameRange,
 } from "../lib/frames";
 import { moveReviewBound, reviewInterval, reviewSeconds } from "../lib/reviewBounds";
+import { friendlyReviewError, reviewErrorMessage } from "../lib/reviewErrors";
 import { useSession } from "../lib/session";
 import type { ReviewDraft } from "../lib/reviewDrafts";
 import { createThumbnailStore } from "../lib/thumbnails";
@@ -86,10 +87,10 @@ const SHORTCUTS = [
 
 // Frame-accurate videos only. Matched by physical key (event.code), so they work on any layout.
 const FRAME_SHORTCUTS = [
-  [", / .", "Previous / next frame (Shift: 10 frames)"],
-  ["← / →", "Previous / next frame while the video has focus (Shift: 10 frames)"],
-  ["[", "Set start to the current frame"],
-  ["]", "Set end (last included frame) to the current frame"],
+  [", / .", "-1f / +1f (Shift: 10 frames)"],
+  ["← / →", "-1f / +1f while the video has focus (Shift: 10 frames)"],
+  ["[", "Set Start to the current frame"],
+  ["]", "Set End (last included frame) to the current frame"],
 ] as const;
 
 
@@ -300,7 +301,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   const draft = selected ? drafts.get(draftKey(selected.id)) : undefined;
   const missingTag = Boolean(snapshot?.candidate.annotation && !snapshot.etag);
   const conflict = draft?.conflict || (snapshot && !missingTag && draft && draft.base !== snapshot.etag
-    ? "The saved decision changed since you started editing." : "");
+    ? "This decision changed since you started editing. Your edits are still here." : "");
   const unavailable = !snapshot || missingTag || Boolean(detailError);
 
   const bounds = selected ? finalBounds(selected) : { start: 0, end: 0 };
@@ -535,7 +536,9 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
     const ownershipConflict = error.status === 403 && error.code === "REVIEW_FORBIDDEN"
       && (attempted.base !== null || typeof owner === "string");
     if (ownershipConflict || error.code === "REVIEW_CONFLICT" || error.code === "REVIEW_STALE_WRITE") {
-      const conflict = ownershipConflict && owner ? `${error.message} (reviewer: ${owner})` : error.message;
+      const conflict = ownershipConflict && owner
+        ? `${reviewErrorMessage(error)} (reviewer: ${owner})`
+        : reviewErrorMessage(error);
       drafts.set(draftKey(candidate.id), { ...attempted, conflict });
       refreshDraft();
       // Refetch the representation and validator together. Only the user may rebase a draft.
@@ -794,7 +797,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
     return (
       <div className="page">
         {data.error ? (
-          <ErrorNotice error={data.error} onRetry={data.reload} />
+          <ErrorNotice error={friendlyReviewError(data.error)} onRetry={data.reload} />
         ) : (
           <Notice tone="warning">This search does not exist anymore.</Notice>
         )}
@@ -867,7 +870,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
           </button>
         </Notice>
       )}
-      {data.error ? <ErrorNotice error={data.error} onRetry={data.reload} title="Refresh failed" /> : null}
+      {data.error ? <ErrorNotice error={friendlyReviewError(data.error)} onRetry={data.reload} title="Refresh failed" /> : null}
       {active ? (
         <Notice tone="info" title="More candidates are still processing">
           Videos that are still running add their candidates here automatically every few seconds.
@@ -996,11 +999,11 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
               <div className="player">
                 <div className="player__bar">
                   <span className="small">
-                    {selectedVideo.original_filename} · {view === "full" ? "Full video" :
+                    {selectedVideo.original_filename} · {view === "full" ? "Source video" :
                       `Stored preview ${formatTimestamp(selected.preview_start_seconds)}–${formatTimestamp(selected.preview_end_seconds)}`}
                   </span>
                   {view === "full" ? (
-                    <div className="playback-scope" role="group" aria-label="Playback scope">
+                    <div className="playback-scope" role="group" aria-label="Playback range">
                       <button
                         type="button"
                         id="play-selected-interval"
@@ -1021,14 +1024,14 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                       </button>
                     </div>
                   ) : null}
-                  <div className="seg-mini" role="group" aria-label="Player view">
+                  <div className="seg-mini" role="group" aria-label="Video source">
                     <button
                       type="button"
                       className={view === "full" ? "is-on" : ""}
                       aria-pressed={view === "full"}
                       onClick={() => setView("full")}
                     >
-                      Full video
+                      Source video
                     </button>
                     <button
                       type="button"
@@ -1042,7 +1045,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                     </button>
                   </div>
                 </div>
-                {mediaError && <ErrorNotice error={mediaError} title="Could not load media" onRetry={retryMedia} />}
+                {mediaError && <ErrorNotice error={friendlyReviewError(mediaError)} title="Could not load media" onRetry={retryMedia} />}
                 {mediaPath && !mediaSrc && !mediaError && <Loading label="Loading video…" />}
                 <video
                   key={`${view === "full" ? `v-${selected.video_id}` : `c-${selected.id}`}-${mediaAttempt}`}
@@ -1092,20 +1095,20 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"
-                        aria-label="Previous Frame"
-                        title="Previous frame (,) — Shift-click: 10 frames"
+                        aria-label="Previous frame (-1f)"
+                        title="Previous frame (-1f) — keyboard , — Shift-click: 10 frames"
                         onClick={(event) => frameAction.current("step", event.shiftKey ? -10 : -1)}
                       >
-                        Previous Frame
+                        -1f
                       </button>
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm"
-                        aria-label="Next Frame"
-                        title="Next frame (.) — Shift-click: 10 frames"
+                        aria-label="Next frame (+1f)"
+                        title="Next frame (+1f) — keyboard . — Shift-click: 10 frames"
                         onClick={(event) => frameAction.current("step", event.shiftKey ? 10 : 1)}
                       >
-                        Next Frame
+                        +1f
                       </button>
                       {!readOnly ? (
                         <>
@@ -1113,21 +1116,23 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                             type="button"
                             id="set-start-frame"
                             className="btn btn-secondary btn-sm"
+                            aria-label="Set Start to the current frame"
                             disabled={editingDisabled}
-                            title="Set start to the current frame ([)"
+                            title="Set Start to the current frame ([)"
                             onClick={() => frameAction.current("setStart", 0)}
                           >
-                            Set Start = Current Frame
+                            Set Start
                           </button>
                           <button
                             type="button"
                             id="set-end-frame"
                             className="btn btn-secondary btn-sm"
+                            aria-label="Set End (last included frame) to the current frame"
                             disabled={editingDisabled}
-                            title="Set end (last included frame) to the current frame (])"
+                            title="Set End (last included frame) to the current frame (])"
                             onClick={() => frameAction.current("setEnd", 0)}
                           >
-                            Set End = Current Frame
+                            Set End
                           </button>
                         </>
                       ) : null}
@@ -1143,7 +1148,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
 
               <div className="timeline">
                 <div className="row-between small muted">
-                  <span>{selectedVideo.original_filename} · full video</span>
+                  <span>{selectedVideo.original_filename} · source video</span>
                   <span className="tabular">{formatClock(duration)}</span>
                 </div>
                 <div className="timeline__full" aria-hidden="true">
@@ -1272,7 +1277,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                       <label htmlFor={`bound-${which}`}>
                         {fm
                           ? (which === "start" ? "Start (frame)" : "End (last frame)")
-                          : (which === "start" ? "Start (s)" : "End (s)")}
+                          : (which === "start" ? "Start (seconds)" : "End (seconds)")}
                       </label>
                       <div className="stepper">
                         <button
@@ -1321,7 +1326,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                     </div>
                   ))}
                   <div className="bounds__len muted small tabular">
-                    {!inputError && <>{dirty ? "Unsaved annotation" : decided ? "Saved annotation" : "Annotation bounds"} · {formatTimestamp(startValue)}–{formatTimestamp(endValue)} · {fm && curRange ? frameCountLabel(curRange, fm) : `length ${(endValue - startValue).toFixed(1)} s`}</>}
+                    {!inputError && <>{dirty ? "Unsaved bounds" : decided ? "Saved bounds" : "Bounds"} · {formatTimestamp(startValue)}–{formatTimestamp(endValue)} · {fm && curRange ? frameCountLabel(curRange, fm) : `length ${(endValue - startValue).toFixed(1)} s`}</>}
                   </div>
                 </div>
                 {inputError ? <div id="review-interval-error" role="alert" className="field-error">{inputError}</div> : null}
@@ -1346,10 +1351,12 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
+                      aria-label="Clear decision and mark this candidate unreviewed"
+                      title="Mark this candidate as unreviewed"
                       disabled={editingDisabled || writing}
                       onClick={() => void resetDecision()}
                     >
-                      Clear decision (mark unreviewed)
+                      Clear decision
                     </button>
                   ) : null}
                 </div>
@@ -1381,13 +1388,14 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                   </button>
                 </div>
               ) : null}
-              {detailError && <ErrorNotice error={detailError} title="Could not reload the saved decision" onRetry={reloadDetail} />}
+              {detailError && <ErrorNotice error={friendlyReviewError(detailError)} title="Could not reload the saved decision" onRetry={reloadDetail} />}
               {missingTag && <Notice tone="warning" title="Saved version unavailable">
                 <button type="button" className="btn btn-secondary btn-sm" onClick={reloadDetail}>Reload decision</button>
               </Notice>}
               {pending && !conflict && <div role="status">Saving decision…</div>}
               {conflict && draft && <Notice tone="warning" title={pending ? "Waiting for save confirmation" : "Your draft is preserved"}>
-                <p>{!pending && conflict} {draft.action && `Attempted action: ${draft.action === "true_positive" ? "Accept" : draft.action === "false_positive" ? "Reject" : "Clear"}.`}</p>
+                <p>{!pending && conflict}</p>
+                {!pending && draft.action ? <p>Attempted action: {draft.action === "true_positive" ? "Accept" : draft.action === "false_positive" ? "Reject" : "Clear"}.</p> : null}
                 {snapshot && <p>Current saved decision: {snapshot.candidate.annotation
                   ? `${snapshot.candidate.annotation.verdict === "true_positive" ? "Accepted" : "Rejected"} by ${snapshot.candidate.annotation.reviewer} · ${finalBounds(snapshot.candidate).start}–${finalBounds(snapshot.candidate).end}s${snapshot.candidate.annotation.note ? ` · ${snapshot.candidate.annotation.note}` : ""}`
                   : "Unreviewed"}.</p>}
@@ -1399,7 +1407,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                   setSaveError(null); refreshDraft();
                 }}>Use my draft with this version</button>}
               </Notice>}
-              {saveError?.id === selected.id ? <ErrorNotice error={saveError.error} title="The decision was not saved" /> : null}
+              {saveError?.id === selected.id ? <ErrorNotice error={friendlyReviewError(saveError.error)} title="The decision was not saved" /> : null}
 
               <div className="review__nav">
                 <button type="button" className="btn btn-secondary" onClick={() => step(-1)}>
@@ -1417,7 +1425,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                     checked={autoAdvance}
                     onChange={(event) => setAutoAdvance(event.target.checked)}
                   />
-                  Go to the next unreviewed after a decision
+                  Auto-advance to next unreviewed
                 </label>
                 <span className="push-right muted small tabular">
                   {position} of {visible.length}
@@ -1433,12 +1441,16 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                     value={note}
                     disabled={editingDisabled && !allowEarlyNote}
                     maxLength={2000}
+                    aria-describedby="review-note-hint"
                     onChange={(event) => {
                       const value = event.target.value;
                       editDraft({ note: value });
                     }}
                     placeholder="Optional — e.g. forklift partly hidden by a shelf"
                   />
+                  <p id="review-note-hint" className="small muted">
+                    Notes are saved when you click Accept or Reject. On a version conflict your edits stay in this tab.
+                  </p>
                   {!session.user ? (
                     <>
                       <label htmlFor="review-reviewer" className="spaced">
