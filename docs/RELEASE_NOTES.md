@@ -14,7 +14,9 @@ MVP**: no managed cloud deployment, mail transport or full Verifier workflow is 
 - API: `POST /api/v1/datasets/{id}/exports` takes `include_rejected` (default `false`); exports report it, and so
   does `manifest.json` (README.txt says whether rejected candidates are included). **API clients that need the
   negatives must now send `include_rejected: true`.** An export that would be empty because every reviewed
-  candidate was rejected answers `409 NO_ACCEPTED_CANDIDATES`.
+  candidate was rejected answers `409 NO_ACCEPTED_CANDIDATES`, even when `include_unreviewed` is set.
+  Concurrent identical requests share a pending export. If reviews change before processing and no
+  candidates qualify, the export fails with an explanation and no empty ZIP is published.
 - **Database migration `f4c7a2e9d1b6` (run `alembic upgrade head`):** adds `dataset_exports.include_rejected`;
   exports built earlier are marked as including the rejected candidates, which they did.
 

@@ -51,7 +51,7 @@ export function exportContents(item: Pick<DatasetExport, "include_rejected" | "i
 export function exportCreateError(error: ApiError): ApiError {
   const message: Record<string, string> = {
     NO_ACCEPTED_CANDIDATES:
-      "Every reviewed candidate of this dataset was rejected, so the export would be empty. Tick “Include rejected candidates as negatives” to export them, or accept some first.",
+      "No candidates match the selected options. Tick “Include rejected candidates as negatives” to export rejected candidates, or accept a candidate first.",
     NO_REVIEWED_CANDIDATES:
       "No candidate of this dataset has been reviewed yet. Review some first, or tick “Include unreviewed candidates”.",
   };

@@ -134,3 +134,148 @@ def test_export_requests_record_the_option(client, worker, include_rejected) -> 
     assert created.json()["export"]["include_rejected"] is include_rejected
     listed = client.get(f"/api/v1/datasets/{dataset['id']}/exports").json()
     assert listed[0]["include_rejected"] is include_rejected
+
+
+def _decide(client, candidate, verdict):
+    response = client.put(
+        f"/api/v1/candidates/{candidate['id']}/annotation", json={"verdict": verdict}
+    )
+    assert response.status_code == 200, response.text
+
+
+def test_all_rejected_cannot_be_exported_as_unreviewed(client, worker):
+    dataset, _, candidates = _search_with_candidates(client, worker)
+    url = f"/api/v1/datasets/{dataset['id']}/exports"
+    for candidate in candidates:
+        _decide(client, candidate, "false_positive")
+    for unreviewed in (False, True):
+        response = client.post(url, json={"include_unreviewed": unreviewed})
+        assert response.status_code == 409
+        assert response.json()["code"] == "NO_ACCEPTED_CANDIDATES"
+    assert client.get(url).json() == []
+    assert not worker.run_once()
+    _, archive, _ = _export(client, worker, dataset["id"], format="zip", include_rejected=True)
+    items = _manifest(archive)["items"]
+    assert len(items) == len(candidates)
+    assert all(item["label_polarity"] == "negative" for item in items)
+
+
+def test_rejected_option_cannot_export_an_unreviewed_dataset(client, worker):
+    dataset, _, _ = _search_with_candidates(client, worker)
+    response = client.post(
+        f"/api/v1/datasets/{dataset['id']}/exports", json={"include_rejected": True}
+    )
+    assert response.status_code == 409
+    assert response.json()["code"] == "NO_REVIEWED_CANDIDATES"
+
+
+@pytest.mark.parametrize("rejected", [False, True])
+@pytest.mark.parametrize("unreviewed", [False, True])
+def test_export_flags_select_exactly_the_matching_candidates(client, worker, rejected, unreviewed):
+    dataset, _, candidates = _search_with_candidates(client, worker)
+    assert len(candidates) >= 3
+    _decide(client, candidates[0], "true_positive")
+    _decide(client, candidates[1], "false_positive")
+    expected = {candidates[0]["id"]: "positive"}
+    if rejected:
+        expected[candidates[1]["id"]] = "negative"
+    if unreviewed:
+        expected.update({c["id"]: "unreviewed" for c in candidates[2:]})
+    _, archive, _ = _export(
+        client,
+        worker,
+        dataset["id"],
+        format="zip",
+        include_rejected=rejected,
+        include_unreviewed=unreviewed,
+    )
+    items = _manifest(archive)["items"]
+    assert {item["candidate_id"]: item["label_polarity"] for item in items} == expected
+    assert len([name for name in archive.namelist() if name.startswith("clips/")]) == len(expected)
+
+
+def test_last_acceptance_reversed_before_worker_never_publishes_empty_zip(client, worker):
+    dataset, _, candidates = _search_with_candidates(client, worker)
+    _decide(client, candidates[0], "true_positive")
+    created = client.post(f"/api/v1/datasets/{dataset['id']}/exports", json={})
+    assert created.status_code == 202
+    export_url = f"/api/v1/exports/{created.json()['export']['id']}"
+    job_url = f"/api/v1/jobs/{created.json()['job']['id']}"
+    _decide(client, candidates[0], "false_positive")
+
+    directory = client.app.state.storage.path_for("exports")
+    existing = set(directory.rglob("*.zip"))
+    assert worker.run_once()
+    job = client.get(job_url).json()
+    assert (job["status"], job["attempts"], job["error_code"]) == (
+        "failed",
+        1,
+        "NO_EXPORTABLE_CANDIDATES",
+    )
+    export = client.get(export_url).json()
+    assert export["status"] == "failed" and export["error_message"] == job["error_message"]
+    assert not export["has_file"] and export["size_bytes"] is None
+    assert client.get(export_url + "/download").json()["code"] == "EXPORT_NOT_READY"
+    assert set(directory.rglob("*.zip")) == existing
+    assert not worker.run_once()
+
+
+def test_simultaneous_requests_share_one_export_and_job(client, worker, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import closing
+    from threading import Event
+
+    from app import db
+    from app.api import exports
+    from app.models import Dataset
+    from sqlalchemy import select
+    from sqlalchemy.exc import OperationalError
+
+    dataset, _, candidates = _search_with_candidates(client, worker)
+    _decide(client, candidates[0], "false_positive")
+    url = f"/api/v1/datasets/{dataset['id']}/exports"
+    paused, resume, second_started = Event(), Event(), Event()
+    enqueue, lock = exports.enqueue_export_job, exports.lock_dataset
+
+    def before_insert(*args, **kwargs):
+        paused.set()
+        assert resume.wait(10)
+        return enqueue(*args, **kwargs)
+
+    def signal_lock(*args, **kwargs):
+        if paused.is_set():
+            second_started.set()
+        return lock(*args, **kwargs)
+
+    monkeypatch.setattr(exports, "enqueue_export_job", before_insert)
+    monkeypatch.setattr(exports, "lock_dataset", signal_lock)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(client.post, url, json={"include_rejected": True})
+        try:
+            assert paused.wait(10)
+            # Verify actual contention before resuming the first request. Two
+            # PostgreSQL KEY SHARE locks would allow concurrent inserts.
+            if db.engine.dialect.name == "postgresql":
+                with db.SessionLocal() as peer, pytest.raises(OperationalError) as error:
+                    peer.execute(
+                        select(Dataset.id)
+                        .where(Dataset.id == dataset["id"])
+                        .with_for_update(read=True, key_share=True, nowait=True)
+                    )
+                cause = error.value.orig
+                assert (getattr(cause, "sqlstate", None) or cause.pgcode) == "55P03"
+            elif db.engine.dialect.name == "sqlite":
+                with (
+                    closing(sqlite3.connect(db.engine.url.database, timeout=0)) as peer,
+                    pytest.raises(sqlite3.OperationalError, match="database is locked"),
+                ):
+                    peer.execute("BEGIN IMMEDIATE")
+            second = pool.submit(client.post, url, json={"include_rejected": True})
+            assert second_started.wait(10)
+        finally:
+            resume.set()
+        a, b = first.result(timeout=10), second.result(timeout=10)
+    assert a.status_code == b.status_code == 202
+    for key in ("export", "job"):
+        assert a.json()[key]["id"] == b.json()[key]["id"]
+    assert len(client.get(url).json()) == 1

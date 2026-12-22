@@ -885,6 +885,26 @@ c.commit()
   assert.deepEqual([withRejected.include_rejected, withRejected.item_count], [true, 2]);
   console.log('PASS exports leave rejected candidates out unless "Include rejected candidates as negatives" is ticked');
 
+  // Reviews can change between the request and the worker's snapshot.
+  const changed = await freshFixture();
+  const changedBase = '/datasets/' + changed.id + '/exports';
+  await s.call('post', changedBase, 202, {...admin, data: {include_unreviewed: true}});
+  const changedCandidates = await s.json('get', '/searches/' + changed.searchId + '/candidates', 200, admin);
+  for (const row of changedCandidates) {
+    await s.call('put', '/candidates/' + row.id + '/annotation', 200, {...admin, data: {verdict: 'false_positive'}});
+  }
+  await s.worker('--drain');
+  await context(async (_, p) => {
+    await open(s, p, '#/export?dataset=' + changed.id, await login(s));
+    await p.getByText('No candidates match the export options anymore', {exact: false}).waitFor();
+    assert.equal(await p.getByRole('button', {name: 'Download'}).count(), 0);
+    await p.getByRole('checkbox', {name: 'Include unreviewed candidates'}).check();
+    await p.getByRole('button', {name: 'Create export', exact: true}).click();
+    await p.getByText('No candidates match the selected options.', {exact: false}).waitFor();
+  });
+  assert.equal((await s.json('get', changedBase, 200, admin)).length, 1);
+  console.log('PASS empty exports show a reason both at creation and after reviews change');
+
   // Deleting a dataset: refused while a search runs, then removes videos, searches, decisions and exports.
   const doomed = await freshFixture();
   const doomedBase = '/datasets/' + doomed.id;

@@ -230,9 +230,12 @@ export function ExportPage({ initialDatasetId }: { initialDatasetId: number | nu
                           ))}
                         </td>
                         <td>
-                          <span className={`chip chip--export-${item.status}`} title={item.error_message ?? undefined}>
+                          <span className={`chip chip--export-${item.status}`}>
                             {EXPORT_LABEL[item.status]}
                           </span>
+                          {item.status === "failed" && item.error_message && (
+                            <div className="export-error small">{item.error_message}</div>
+                          )}
                         </td>
                         <td className="right tabular">{item.item_count}</td>
                         <td className="right tabular">{formatBytes(item.size_bytes)}</td>

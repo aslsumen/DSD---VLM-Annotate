@@ -190,7 +190,7 @@ def delete_dataset(
     search or wait for it, then delete.  Members other than Administrators must
     have access to the dataset; Annotators never delete one.
     """
-    dataset = lock_dataset(session, dataset_id, deleting=True)
+    dataset = lock_dataset(session, dataset_id, exclusive=True)
     _require_access(session, principal, dataset)
     if if_match is None:
         raise ApiError(428, "DATASET_PRECONDITION_REQUIRED", "Send the dataset deletion_etag in If-Match.")

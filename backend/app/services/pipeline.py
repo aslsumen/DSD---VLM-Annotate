@@ -55,7 +55,7 @@ from ..models import (
 )
 from ..validation import clamp_to_duration, preview_window
 from .media import ClipExtractor, MediaError, MediaProbe
-from .review import latest_annotations_by_candidate
+from .review import latest_annotation_id
 from .storage import LocalStorage, StorageError
 from .storage_gc import flush_pending_deletions, record_deletions
 
@@ -122,6 +122,16 @@ def enqueue_candidate_job(
     return job
 
 
+def _export_verdicts(*, include_rejected: bool, include_unreviewed: bool) -> set[Verdict | None]:
+    """None represents a candidate with no saved reviewer decision."""
+    allowed: set[Verdict | None] = {Verdict.true_positive}
+    if include_rejected:
+        allowed.add(Verdict.false_positive)
+    if include_unreviewed:
+        allowed.add(None)
+    return allowed
+
+
 def enqueue_export_job(
     session: Session,
     *,
@@ -143,47 +153,38 @@ def enqueue_export_job(
         raise ValueError("pass exactly one of project or dataset")
     scope = Video.dataset_id == dataset.id if dataset else Video.project_id == project.id
     noun = "dataset" if dataset else "project"
-    candidate_count = (
-        session.scalar(
-            select(func.count(Candidate.id))
+    # At most three values cross the database boundary. A missing annotation
+    # counts as unreviewed only when there really is a candidate for it.
+    available = set(
+        session.scalars(
+            select(Annotation.verdict)
+            .select_from(Candidate)
             .join(Video, Candidate.video_id == Video.id)
+            .outerjoin(Annotation, Annotation.id == latest_annotation_id())
             .where(scope)
+            .distinct()
         )
-        or 0
     )
-    if candidate_count == 0:
+    if not available:
         raise ApiError(409, f"EMPTY_{noun.upper()}", f"this {noun} has no candidates to export")
 
-    reviewed_count = (
-        session.scalar(
-            select(func.count(func.distinct(Annotation.candidate_id)))
-            .join(Candidate, Annotation.candidate_id == Candidate.id)
-            .join(Video, Candidate.video_id == Video.id)
-            .where(scope)
-        )
-        or 0
+    allowed = _export_verdicts(
+        include_rejected=include_rejected, include_unreviewed=include_unreviewed
     )
-    if reviewed_count == 0 and not include_unreviewed:
-        raise ApiError(
-            409,
-            "NO_REVIEWED_CANDIDATES",
-            "no reviewed candidates yet; review some or set include_unreviewed=true "
-            "to export an explicitly unlabelled snapshot",
-        )
-    if not include_unreviewed and not include_rejected:
-        candidate_ids = session.scalars(
-            select(Candidate.id).join(Video, Candidate.video_id == Video.id).where(scope)
-        )
-        if not any(
-            annotation is not None and annotation.verdict == Verdict.true_positive
-            for annotation, _count in latest_annotations_by_candidate(session, candidate_ids).values()
-        ):
+    if available.isdisjoint(allowed):
+        if available == {None}:
             raise ApiError(
                 409,
-                "NO_ACCEPTED_CANDIDATES",
-                "every reviewed candidate was rejected; set include_rejected=true to export "
-                "them as negatives, or accept some first",
+                "NO_REVIEWED_CANDIDATES",
+                "no reviewed candidates yet; review some or set include_unreviewed=true "
+                "to export an explicitly unlabelled snapshot",
             )
+        raise ApiError(
+            409,
+            "NO_ACCEPTED_CANDIDATES",
+            "no candidates match the selected options; set include_rejected=true to export "
+            "rejections as negatives, or accept some candidates first",
+        )
 
     export = DatasetExport(
         project_id=project.id if project else None,
@@ -892,48 +893,33 @@ def _run_export_job(
     export.status = ExportStatus.running
     _set_progress(session, job, 0.1)
 
+    # Decisions can change after enqueueing. Select the latest saved row and
+    # reviewer count in the same snapshot as the candidates. A future verifier
+    # should replace latest_annotation_id in both preflight and execution.
+    review_count = (
+        select(func.count(Annotation.id))
+        .where(Annotation.candidate_id == Candidate.id)
+        .correlate(Candidate)
+        .scalar_subquery()
+    )
     candidate_rows = session.execute(
-        select(Candidate, Video, ActionDefinition, ProcessingJob, Search)
+        select(Candidate, Video, ActionDefinition, ProcessingJob, Search, Annotation, review_count)
+        .select_from(Candidate)
         .join(Video, Candidate.video_id == Video.id)
         .join(ProcessingJob, Candidate.job_id == ProcessingJob.id)
         .outerjoin(ActionDefinition, Candidate.action_id == ActionDefinition.id)
         .outerjoin(Search, Candidate.search_id == Search.id)
+        .outerjoin(Annotation, Annotation.id == latest_annotation_id())
         .where(scope_filter)
         .order_by(Video.id, Candidate.start_seconds, Candidate.rank, Candidate.id)
     ).all()
-    # Independent reviewers may each have a row for one candidate.  Consolidate
-    # once: latest saved decision (reviewed_at = Annotation.updated_at), ties on
-    # highest annotation id; carry the count without any reviewer identity.
-    #
-    # FUTURE EXTENSION POINT - Verifier / adjudication (deliberately deferred).
-    # The MVP has no verifier role or conflict-resolution workflow: one strategy,
-    # `latest_annotations_by_candidate`, maps each candidate to the latest saved
-    # reviewer row. A future `verifier` strategy plugs in *here*, before items
-    # are assembled: it receives the independent rows for each
-    # (candidate_id, reviewer_user_id) and may return an adjudicated verdict,
-    # corrected bounds and provenance (e.g. an adjudication table) without
-    # changing the independent-annotation storage or the export formats.
-    # Keep the selected `annotation` object shaped like Annotation so every
-    # downstream field in `items` (verdict, corrected bounds, polarity,
-    # annotation_count, notes) remains compatible. See
-    # docs/FINAL_MVP_SCOPE_AND_FUTURE_WORK.md and the Admin note in the UI.
-    # MVP only: the selected strategy is latest_reviewed_at (verifier hook not
-    # implemented). A future strategy must keep the Annotation-shaped output.
-    annotation_summary = latest_annotations_by_candidate(
-        session, (row[0].id for row in candidate_rows)
+    allowed = _export_verdicts(
+        include_rejected=export.include_rejected, include_unreviewed=export.include_unreviewed
     )
-
     source_keys: dict[int, str] = {}
     items: list[dict[str, Any]] = []
-    for candidate, video, action, source_job, search in candidate_rows:
-        annotation, annotation_count = annotation_summary.get(candidate.id, (None, 0))
-        if annotation is None and not export.include_unreviewed:
-            continue
-        if (
-            annotation is not None
-            and annotation.verdict == Verdict.false_positive
-            and not export.include_rejected
-        ):
+    for candidate, video, action, source_job, search, annotation, annotation_count in candidate_rows:
+        if (annotation.verdict if annotation else None) not in allowed:
             continue
         corrected = None
         final_start, final_end = candidate.start_seconds, candidate.end_seconds
@@ -1036,6 +1022,15 @@ def _run_export_job(
                     "proposal_clamped": "clamped from" in candidate.model_notes,
                 },
             }
+        )
+
+    if not items:
+        # ApiError is terminal: no automatic retry and no empty ZIP on disk.
+        raise ApiError(
+            409,
+            "NO_EXPORTABLE_CANDIDATES",
+            "No candidates match the export options anymore. Check the latest reviews "
+            "and create a new export.",
         )
 
     with tempfile.TemporaryDirectory(dir=storage.root) as tmp:

@@ -22,10 +22,9 @@ email · **CM3** meeting 2026-12-04 (as recorded in `REVIEW_API_CONTRACT.md` §9
 > **What v1.4 changes.** The status column is re-baselined after the 2026-12-19 independent audit and remediation:
 > fail-closed session auth/RBAC, rate limiting, hashed passwords, lockout, inactivity, invitations and
 > admin-generated reset links are implemented and tested; email transport remains deferred. `USR-7`
-> (existing-user role changes/deactivation) was added on 2026-12-21. Export behaviour includes every reviewed candidate (rejected →
-> `label_polarity: negative`) rather than an accepted-only literal reading; that product decision is recorded as
-> partial against the original wording for customer sign-off. No product-footage/full 53-video/20–30-minute
-> validation is claimed.
+> (existing-user role changes/deactivation) was added on 2026-12-21. Exports include accepted candidates by default.
+> As agreed for EXP-2, rejected candidates and unreviewed candidates each have a separate opt-in.
+> No product-footage/full 53-video/20–30-minute validation is claimed.
 
 > **As-built detail for the implemented prototype:** [docs/as-built/IMPLEMENTED_BASELINE_2026-11-05.md](as-built/IMPLEMENTED_BASELINE_2026-11-05.md).
 
@@ -120,7 +119,7 @@ Status column: **I** implemented in the current repository · **P** partial · *
 
 | ID | Requirement | Priority | Source | Status |
 |---|---|---|---|---|
-| EXP-1 | Export annotations of a dataset as **JSON** (dataset, video, prompt, start/end), based on the customer's OpenLABEL example; one action may have several intervals; only Admin/Dataset Admin; only the latest saved decision is exported, with no review history (CM3) | Must | CM/CE | **P** (dataset-scoped export in OpenLABEL 1.0.0 primary, ActivityNet-style JSON and THUMOS CSV implemented and passing tests; latest decision per candidate by `reviewed_at`, tie-break highest annotation id, no reviewer history; export includes **all reviewed candidates**, with rejected ones kept as `label_polarity: negative`, and `include_unreviewed=true` optionally adds unreviewed rows — this differs from the earlier literal “accepted-only” wording and needs customer sign-off; per-search export scope remains future) |
+| EXP-1 | Export annotations of a dataset as **JSON** (dataset, video, prompt, start/end), based on the customer's OpenLABEL example; one action may have several intervals; only Admin/Dataset Admin; only the latest saved decision is exported, with no review history (CM3) | Must | CM/CE | **P** (dataset-scoped export in OpenLABEL 1.0.0 primary, ActivityNet-style JSON and THUMOS CSV implemented and passing tests; latest decision per candidate by `reviewed_at`, tie-break highest annotation id, no reviewer history; accepted candidates only by default. EXP-2 covers optional negatives and unreviewed rows. Per-search export scope remains future work) |
 | EXP-2 | Optionally include rejected candidates as negatives | Could | T | **I** (since 2026-12-22, as decided by the Product Owner: exports hold the accepted candidates; **Include rejected candidates as negatives** (`include_rejected`, default off) adds the rejected ones as `negative` with their clips, and `include_unreviewed` adds unreviewed ones; `test_export_rejected_optional.py`, export format tests, browser QA `--dataset-ui`) |
 | EXP-3 | Automatic video summary and keyword tags for search/filter; may be included in export | Could (not MVP) | CM/CE | **N** |
 | EXP-4 | Review/edit summary and tags | Could (lowest) | CE-2 | **N** |
