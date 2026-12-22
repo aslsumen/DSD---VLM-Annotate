@@ -148,7 +148,7 @@ Backups contain personal data/credentials; keep them local and gitignored (never
 
 ### 2.2 Alembic migrations
 
-Run from **`backend/`** (where `alembic.ini` lives). Alembic reads the active database URL from application settings (`VLM_DATA_DIR`, `VLM_DATABASE_URL` or `VLM_ENV_FILE`), not from the placeholder in `alembic.ini`. Default DB: `data/vlm_annotate.db`; single current head: **`a3d5c7e9b1f2`**.
+Run from **`backend/`** (where `alembic.ini` lives). Alembic reads the active database URL from application settings (`VLM_DATA_DIR`, `VLM_DATABASE_URL` or `VLM_ENV_FILE`), not from the placeholder in `alembic.ini`. Default DB: `data/vlm_annotate.db`; single current head: **`c6e2a8f4b1d3`** (email outbox).
 
 **Windows:**
 ```powershell
@@ -222,6 +222,17 @@ cd ..
 - Only options: `--email`, `--name`, `--password-stdin`. There is no inline `--password` or role option; the CLI always creates a global **Administrator**. Run it per data source (use `-EnvFile`/`--env-file` or `VLM_DATA_DIR`). It writes directly to the configured DB and does not need a bootstrap token. Duplicate email returns `EMAIL_ALREADY_EXISTS`. Use a password that meets the shared policy (minimum 8 characters by default); prompts are the safest form. On Windows PowerShell pipeline input is `... | .\scripts\vlm.ps1 admin ... -PasswordStdin`; bash uses `< <password-file>`.
 - **HTTP bootstrap alternative:** set `VLM_BOOTSTRAP_TOKEN` in the server environment/env file, then `POST /api/v1/auth/bootstrap` with header `X-Bootstrap-Token: <token>` and JSON `{ "email": "...", "full_name": "...", "password": "..." }`. It works only while **no user exists**; with the token unset it returns 403 `BOOTSTRAP_DISABLED`. Not needed for launcher/CLI setup.
 - WSL2 fresh data dir: run the direct CLI from `backend/` with the §3.5 exports and the engine venv, e.g. `../video_grounding/.venv/bin/python -m app.cli create-admin`. Otherwise sign-in against an account-less DB is impossible.
+
+### 2.4 Email delivery checks
+
+With `VLM_EMAIL_BACKEND` configured (INSTALLATION_MANUAL §5.3), from `backend/`:
+
+```bash
+../.venv/bin/python -m app.cli send-test-email --to you@example.com   # sends now, prints the server's error if any
+../.venv/bin/python -m app.cli email-status                           # queued / sending / failed counts and latest errors
+```
+
+Windows: `..\.venv\Scripts\python.exe -m app.cli ...`. The worker sends queued emails; `email-status` never prints a body or a link.
 
 ---
 

@@ -180,7 +180,8 @@ Environment variables (prefix `VLM_`) or a `.env` file at the repository root. T
 |---|---|---|
 | `VLM_DATA_DIR` | `./data` | The one data-source knob: database, `storage/videos`, `storage/clips`, `storage/exports`, `logs/` and `run/` live under it. Relative paths resolve against the repository root, not the working directory |
 | `VLM_DATABASE_URL` | *(empty)* | Optional override. Empty = `sqlite:///<VLM_DATA_DIR>/vlm_annotate.db`; a relative SQLite path resolves against the repository root. SQLite is the verified runtime. A PostgreSQL URL is a documented extension point, but no PostgreSQL driver is pinned in `requirements.lock.txt` and it was not exercised in acceptance; install the matching driver before using one |
-| `VLM_AUTH_DEV_LOG_RESET_TOKENS` | `false` | **Local development only.** When `true`, the public `POST /auth/password-reset/request` mints a token and logs it to the API console for email-less testing. Never enable on a real deployment. With the default `false`, that endpoint returns **501 `EMAIL_DELIVERY_UNAVAILABLE`** and creates no token; administrators instead generate a single-use link from **Users → Reset password** (`POST /auth/users/{id}/password-reset-link`), shown once in the UI (30 min, revokes sessions) and handed over out of band. There is no mail transport yet (tracked in #99) |
+| `VLM_EMAIL_BACKEND` | `disabled` | How invitations and password-reset links reach people: `disabled` (links are shown once and shared by hand), `smtp` (your mail server), `console` (worker log, development) or a custom class. See §5.3 |
+| `VLM_AUTH_DEV_LOG_RESET_TOKENS` | `false` | **Local development only.** When `true`, a self-service reset request (`POST /auth/password-reset/request`) also writes its token to the API console. Never enable on a real deployment; prefer `VLM_EMAIL_BACKEND=console`. With email disabled and this flag `false`, that endpoint returns **501 `EMAIL_DELIVERY_UNAVAILABLE`** and creates no token; administrators then generate a single-use link from **Users → Reset password** (`POST /auth/users/{id}/password-reset-link`), shown once in the UI (30 min, revokes sessions) |
 | `VLM_ENV_FILE` | *(empty)* | Env file to load instead of the repository `.env` (what `--env-file` sets); read by the app, Alembic and the worker |
 | `VLM_API_TOKEN` | *(empty)* | Optional API-only static administrator bearer. When set, `/api/v1` requests with this bearer pass the token guard and role checks as a synthetic administrator (not a user session); requests without it still follow the session rules below. **Known limitation:** browsers cannot send this header to `<video>`, so stream/clip requests 401 if only the static token is supplied — keep it empty for browser demos. Session sign-in plays media via the cookie |
 | `VLM_AUTH_REQUIRED` | `true` (code, launchers and `.env.example`); open mode only by explicit opt-out | Fail-closed session auth. When true: dataset/search/review/export routes, `/adapters`, `/system/media`, and **legacy `/projects*` plus project-owned `/videos`, `/jobs`, `/candidates` and project exports** require a signed-in manager (anonymous → 401, annotator → 403, non-member → 404 for dataset rows). API docs are off unless `VLM_EXPOSE_API_DOCS=true`. Set false only for explicit local development (`-OpenLocal` / `--open-local`), which yields the synthetic administrator profile; never expose it |
@@ -281,6 +282,92 @@ python scripts/smoke_videojev.py --base-url http://127.0.0.1:8000 --action "pers
 The verified 40 s real-GPU smoke and matched-clip KPI artifacts are in `docs/evidence/smoke-videojev-real-20261218.log`
 and `eval_results/`; they are **not** rerun by the automated suite.
 
+### 5.3 Email delivery (invitations and password resets)
+
+VLM Annotate does not include a mail server. It connects to the one your organisation already uses
+(Microsoft 365, Google Workspace, Amazon SES, SendGrid, Postfix...) over **SMTP**. Until you configure it,
+everything works as before: invitation and reset links are shown once in the UI and shared by hand.
+
+With email configured:
+
+- **Invitations** are emailed to the invited address. The invite dialog says so and still shows the link once, as
+  a fallback.
+- **Forgot password?** on the sign-in page becomes a form: a person enters their address and receives a
+  single-use link (30 minutes). The answer is the same whether or not the account exists, and is sent before
+  the account is looked up, so its timing reveals nothing either. Administrators can still generate links
+  from **Users → Reset password**.
+- Requests never wait for the mail server. The API queues each email in the database (`email_outbox`), in the
+  same transaction as the invitation or token, and **the worker sends it**: keep the worker running.
+  A failed attempt is retried with backoff (30 s, 1 min, 2 min... up to 1 h, 6 attempts). An email whose link
+  expired, whose recipient the server refused for good, or that ran out of attempts is given up: its row stays
+  for the operator, without the body and its link.
+
+**1. Set the variables** in `.env` (or the file given to `--env-file`). The API and the worker must read the
+same values: the API writes the emails, the worker sends them.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `VLM_EMAIL_BACKEND` | `disabled` | `smtp` to send through your server; `console` to write each email to the worker log (development); `package.module:ClassName` for a custom sender (see below) |
+| `VLM_PUBLIC_URL` | *(empty)* | **Required.** The address people open in their browser, e.g. `https://annotate.example.com`. Links in emails start with it. It is never taken from the request, which a client controls |
+| `VLM_MAIL_FROM` | *(empty)* | **Required** for `smtp`. Sender, e.g. `VLM Annotate <noreply@example.com>`. Use an address your server may send from (SPF/DKIM) |
+| `VLM_SMTP_HOST` | *(empty)* | **Required** for `smtp`. Server name |
+| `VLM_SMTP_SECURITY` | `starttls` | `starttls` (port 587), `ssl` (implicit TLS, port 465) or `none` (only for a relay on a trusted network, port 25). Certificates are verified |
+| `VLM_SMTP_PORT` | by security | Override the port |
+| `VLM_SMTP_USERNAME` / `VLM_SMTP_PASSWORD` | *(empty)* | Credentials, if your server requires them. Keep them in `.env`, never in git. They are never logged |
+| `VLM_SMTP_TIMEOUT_SECONDS` | `15` | Connection and command timeout |
+| `VLM_EMAIL_TEMPLATE_DIR` | *(empty)* | Folder of templates that replace the built-in ones (see below) |
+| `VLM_EMAIL_MAX_ATTEMPTS` | `6` | Attempts before an email is given up |
+
+Typical values (check your provider's documentation; most require an app password or dedicated SMTP
+credentials rather than a personal password):
+
+| Provider | `VLM_SMTP_HOST` | `VLM_SMTP_SECURITY` |
+|---|---|---|
+| Microsoft 365 (SMTP AUTH enabled for the mailbox) | `smtp.office365.com` | `starttls` |
+| Google Workspace / Gmail (app password) | `smtp.gmail.com` | `starttls` |
+| Amazon SES (SMTP credentials) | `email-smtp.<region>.amazonaws.com` | `starttls` |
+| SendGrid (user `apikey`, password = API key) | `smtp.sendgrid.net` | `starttls` |
+| Internal relay (Postfix, Exchange connector) without login | your relay | `none` or `starttls` |
+
+```dotenv
+VLM_EMAIL_BACKEND=smtp
+VLM_PUBLIC_URL=https://annotate.example.com
+VLM_MAIL_FROM=VLM Annotate <noreply@example.com>
+VLM_SMTP_HOST=smtp.example.com
+VLM_SMTP_USERNAME=noreply@example.com
+VLM_SMTP_PASSWORD=change-me
+```
+
+A missing or inconsistent value stops the API and the worker at startup with a message naming it, instead of
+failing at the first invitation.
+
+**2. Restart** the API and the worker (`scripts/vlm.sh stop` then `start`). `GET /api/v1/health` then reports
+`"email_delivery": true`.
+
+**3. Send a test email** from `backend/`:
+
+```bash
+../.venv/bin/python -m app.cli send-test-email --to you@example.com      # Windows: ..\.venv\Scripts\python.exe
+```
+
+It sends right away, bypassing the queue, and prints the server's error if it fails (wrong host, port, security
+or credentials). `python -m app.cli email-status` shows how many emails are queued, being sent or given up, and
+the latest errors; it never prints a body or a link. A given-up email cannot be resent: create a new invitation
+or reset link.
+
+**Templates.** Each email has three files in `backend/app/mail_templates/`: `<kind>.subject.txt`, `<kind>.txt`
+(plain text) and `<kind>.html`, for the kinds `invitation`, `password_reset` and `test`. To change the wording,
+the language or the branding, copy the files you want to change into a folder, edit them, and point
+`VLM_EMAIL_TEMPLATE_DIR` at it; files you do not copy keep the built-in version. Placeholders use `$name`:
+`$app_name`, `$public_url` and `$recipient` everywhere; `$link`, `$role`, `$inviter` and `$expires` in
+`invitation`; `$link` and `$lifetime` in `password_reset`. Values are HTML-escaped in `.html` files. An unknown
+placeholder stops the app at startup with its name.
+
+**Custom sender.** If your organisation sends mail through an HTTP API instead of SMTP, set
+`VLM_EMAIL_BACKEND=your_package.module:YourSender`. The class is built with the app settings and needs one method,
+`send(message)`, which receives a standard `email.message.EmailMessage` and raises an exception on failure. The
+queue, retries and templates stay the same.
+
 ## 6. Verify the installation
 
 ```powershell
@@ -336,6 +423,10 @@ without `data/storage/` has no videos or clips. Restore by copying it back befor
 | Port 8000 busy | Another process | `--port 8001` and update the Vite proxy |
 | Clips missing, candidates present | ffmpeg failure on that file | Check job `error_code=CLIP_EXTRACTION_PARTIAL`; source video still reviewable |
 | `ModuleNotFoundError: app` | Wrong working directory | Run commands from `backend/` |
+| API or worker stops at startup with `VLM_EMAIL_BACKEND=... also needs: ...` | Incomplete email settings | Set the variables the message names (§5.3) |
+| Invitations say "Invitation sent" but nothing arrives | Worker not running, or the mail server refuses the emails | Start the worker; run `python -m app.cli email-status` for the error, then `send-test-email` to check the settings |
+| `send-test-email` fails with `SMTPAuthenticationError` | Wrong credentials, or the account may not use SMTP AUTH | Use the provider's app password or SMTP credentials |
+| `send-test-email` fails with a certificate or `SSL` error | Wrong security for the port | `starttls` on 587, `ssl` on 465 |
 | `table projects already exists` during migration | API started before migrations | Stop API/worker, delete `<data dir>/vlm_annotate.db` (dev), rerun `alembic upgrade head` |
 | `npm ci` or Vite fails with an engine/version error | Node older than 20.19 | Install Node 22 LTS and delete `frontend/node_modules` |
 | Engine install fails on Windows | GPU engine is Linux/WSL2 only | Use WSL2; the app works without the engine |

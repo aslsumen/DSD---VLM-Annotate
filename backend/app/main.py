@@ -29,6 +29,7 @@ from .deps import Principal, get_current_principal, require_token
 from .errors import error_body, register_error_handlers
 from .models import Base
 from .rate_limit import install_rate_limit_middleware
+from .services.mail import check_email_settings
 from .services.media import FFmpegClipExtractor, FFmpegMediaProbe, media_info_json
 from .services.storage import LocalStorage
 
@@ -47,6 +48,8 @@ def create_app(
 ) -> FastAPI:
     settings = settings or get_settings()
     settings.ensure_directories()
+    # A broken template or email backend fails here, not at the first invitation.
+    check_email_settings(settings)
     docs_enabled = settings.expose_api_docs or not settings.auth_required
 
     app = FastAPI(

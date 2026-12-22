@@ -8,10 +8,13 @@ committed: see ``.env.example``.
 from __future__ import annotations
 
 import os
+from email.utils import parseaddr
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import AliasChoices, Field, field_validator, model_validator
+from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
@@ -77,6 +80,30 @@ class Settings(BaseSettings):
             "http://localhost:4173",
         ]
     )
+
+    # --- email delivery (invitations, password resets) -----------------
+    # The deployment brings its own mail server; the app only connects to it.
+    #   disabled  no email (default): links are shown once and shared by hand
+    #   smtp      send through VLM_SMTP_* (Microsoft 365, Gmail, Postfix, SES...)
+    #   console   write each email to the worker log (local development only)
+    #   pkg.module:ClassName  a custom sender class, built with the Settings
+    email_backend: str = "disabled"
+    # Public address of the web app, used to build the links in emails. Never
+    # derived from a request Host header, which a client controls.
+    public_url: str | None = None
+    # RFC 5322 sender, e.g. "VLM Annotate <noreply@example.com>".
+    mail_from: str | None = None
+    smtp_host: str | None = None
+    # Defaults to 587 (starttls), 465 (ssl) or 25 (none).
+    smtp_port: int | None = None
+    smtp_security: Literal["starttls", "ssl", "none"] = "starttls"
+    smtp_username: str | None = None
+    smtp_password: SecretStr | None = None
+    smtp_timeout_seconds: float = 15.0
+    # Folder whose files replace the built-in templates of the same name.
+    email_template_dir: Path | None = None
+    # Delivery attempts before a queued email is given up (backoff 30 s .. 1 h).
+    email_max_attempts: int = 6
 
     # --- upload limits ------------------------------------------------
     max_upload_bytes: int = 2 * 1024**3  # 2 GiB
@@ -174,6 +201,56 @@ class Settings(BaseSettings):
                 )
                 self.database_url = rendered.replace("%3A", ":")
         return self
+
+    @model_validator(mode="after")
+    def _check_email(self) -> Settings:
+        """Refuse to start with a half-configured mail setup instead of failing per email."""
+        self.email_backend = self.email_backend.strip()
+        backend = self.email_backend.lower()
+        if backend in {"", "disabled", "none", "off"}:
+            self.email_backend = "disabled"
+            return self
+        if backend in {"smtp", "console"}:
+            self.email_backend = backend
+        elif ":" not in self.email_backend:
+            raise ValueError(
+                "VLM_EMAIL_BACKEND must be disabled, smtp, console or package.module:ClassName"
+            )
+        problems = []
+        if not self.public_url:
+            problems.append("VLM_PUBLIC_URL (the address people open, e.g. https://annotate.example.com)")
+        else:
+            parts = urlsplit(self.public_url.strip())
+            if parts.scheme not in {"http", "https"} or not parts.netloc or parts.query or parts.fragment:
+                raise ValueError("VLM_PUBLIC_URL must be an http(s) address without ?query or #fragment")
+            self.public_url = self.public_url.strip().rstrip("/")
+        if self.email_backend == "console":
+            self.mail_from = self.mail_from or f"{self.app_name} <noreply@localhost>"
+        if not self.mail_from or "@" not in parseaddr(self.mail_from)[1]:
+            problems.append('VLM_MAIL_FROM (e.g. "VLM Annotate <noreply@example.com>")')
+        if self.email_backend == "smtp" and not self.smtp_host:
+            problems.append("VLM_SMTP_HOST")
+        if self.smtp_username and self.smtp_password is None:
+            problems.append("VLM_SMTP_PASSWORD (VLM_SMTP_USERNAME is set)")
+        if problems:
+            raise ValueError(
+                f"VLM_EMAIL_BACKEND={self.email_backend} also needs: " + "; ".join(problems)
+            )
+        if self.email_template_dir is not None:
+            self.email_template_dir = Path(self.email_template_dir).expanduser()
+            if not self.email_template_dir.is_absolute():
+                self.email_template_dir = REPO_ROOT / self.email_template_dir
+        return self
+
+    @property
+    def email_enabled(self) -> bool:
+        return self.email_backend != "disabled"
+
+    @property
+    def resolved_smtp_port(self) -> int:
+        if self.smtp_port:
+            return self.smtp_port
+        return {"starttls": 587, "ssl": 465, "none": 25}[self.smtp_security]
 
     @field_validator("allowed_video_extensions")
     @classmethod

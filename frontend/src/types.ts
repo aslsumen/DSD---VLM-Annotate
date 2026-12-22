@@ -19,6 +19,8 @@ export interface Health {
   environment: string;
   database: string;
   adapter: string;
+  /** Whether this server emails invitations and password-reset links (absent on older servers). */
+  email_delivery?: boolean;
 }
 
 /** `GET /api/v1/adapters`. */
@@ -292,8 +294,10 @@ export interface InvitationCreated {
   email: string;
   role: UserRole;
   expires_at: string;
-  /** Returned once: no mail transport exists yet, so the inviter shares the link. */
+  /** Returned once. Without email delivery the inviter shares the link; with it, it is a fallback. */
   token: string;
+  /** `queued`: an invitation email is on its way. Absent on older servers, like `not_configured`. */
+  email_delivery?: "queued" | "not_configured";
 }
 
 /** `POST /auth/password-reset/links` (Administrator only; shown once). */

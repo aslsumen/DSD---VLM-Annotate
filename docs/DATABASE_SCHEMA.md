@@ -292,3 +292,15 @@ database that predates it remains an explicit `alembic upgrade head`.
   `finished_at`; no new search columns are required.
 - `dataset_exports.format` now accepts `zip`, `openlabel`, `activitynet`, `thumos` (stored in the existing
   non-native enum/varchar column). Existing `zip` rows remain the OpenLABEL bundle.
+
+## 2026-12-22 update — email outbox
+
+- Migration `c6e2a8f4b1d3_email_outbox` (after `a3d5c7e9b1f2`) adds `email_outbox`: `id` (AUTOINCREMENT), `kind`
+  (`invitation`, `password_reset`), `recipient`, `subject`, `body_text`, `body_html`, `status` (`pending`,
+  `sending`, `failed`), `attempts`, `next_attempt_at`, `expires_at`, `last_error`, `created_at`, `updated_at`; index
+  `ix_email_outbox_due (status, next_attempt_at)`. No foreign key: the row outlives a deleted account or invitation,
+  whose link then simply fails.
+- A row is written in the same transaction as the invitation or reset token it announces, and only while
+  `VLM_EMAIL_BACKEND` is set. The worker deletes it once delivered. A row given up (expired link, refused recipient,
+  attempts exhausted) keeps its metadata and `last_error` but loses both bodies, which hold a live link.
+

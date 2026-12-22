@@ -349,6 +349,10 @@ export const api = {
   getHealth: (signal?: AbortSignal): Promise<Health> =>
     request<Health>("/health", { signal }),
 
+  /** The same public route for signed-out pages: sends no session token. */
+  getPublicHealth: (signal?: AbortSignal): Promise<Health> =>
+    request<Health>("/health", { signal, token: "", expectedStatus: 200 }),
+
   listAdapters: (signal?: AbortSignal): Promise<AdaptersResponse> =>
     request<AdaptersResponse>("/adapters", { signal }),
 

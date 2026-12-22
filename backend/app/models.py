@@ -688,3 +688,48 @@ class PasswordResetToken(Base):
     expires_at: Mapped[datetime] = mapped_column(UTCDateTime)
     used_at: Mapped[datetime | None] = mapped_column(UTCDateTime, default=None)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class OutboxEmailStatus(enum.StrEnum):
+    pending = "pending"
+    sending = "sending"
+    failed = "failed"
+
+
+class OutboxEmail(Base):
+    """An email waiting for the worker to hand it to the configured mail server.
+
+    The row is written in the same transaction as the invitation or reset token
+    it announces, so a committed token always has its email queued, and a slow or
+    unreachable mail server never fails the request. A delivered row is deleted.
+    A row that runs out of attempts, or whose link expired first, keeps its
+    metadata for the operator but loses its bodies, which hold a live link.
+    """
+
+    __tablename__ = "email_outbox"
+    __table_args__ = (
+        Index("ix_email_outbox_due", "status", "next_attempt_at"),
+        {"sqlite_autoincrement": True},
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # "invitation", "password_reset"; free text so a new kind needs no migration.
+    kind: Mapped[str] = mapped_column(String(40), nullable=False)
+    recipient: Mapped[str] = mapped_column(String(320), nullable=False)
+    subject: Mapped[str] = mapped_column(String(300), nullable=False)
+    body_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    body_html: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[OutboxEmailStatus] = mapped_column(
+        _enum(OutboxEmailStatus, "outbox_email_status"),
+        nullable=False,
+        default=OutboxEmailStatus.pending,
+    )
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    next_attempt_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    # The link inside stops working at this time, so sending later is pointless.
+    expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=utcnow, onupdate=utcnow, nullable=False
+    )

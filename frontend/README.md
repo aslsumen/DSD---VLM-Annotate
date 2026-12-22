@@ -88,10 +88,15 @@ At start-up the app verifies the session or anonymously checks access to `GET /a
 - **Tabs.** A tab closes its workspace when the shared token is removed. A new token opens a
   workspace after successful verification. Other tabs show sign-in after a shared sign-out,
   including in development. Refreshing without a stored token repeats the anonymous access check.
-- **Invitations** (Users page): no mail transport exists yet, so the invitation
-  link is shown once to the inviter. `#/invite/:token` creates the account
+- **Invitations** (Users page): when the server sends emails (`VLM_EMAIL_BACKEND`), the
+  invitation is emailed and the dialog says "Invitation sent". Otherwise it says
+  "Invitation created" and the inviter shares the link. Either way the link is shown
+  once. `#/invite/:token` creates the account
   (full name + password, at least 8 characters); used or expired links show an
   explicit message (NFR-11, 48 h).
+- **Forgot password** (`#/forgot-password`): reads `email_delivery` from the public
+  `GET /health`. With email it shows a form, then "Check your email" (same answer for
+  unknown addresses). Without email it explains that an Administrator shares the link.
 - **First administrator**: created with `POST /auth/bootstrap` and
   `VLM_BOOTSTRAP_TOKEN` (see the installation manual); there is no UI for it.
 - **Roles**: Administrators and Dataset Administrators see Export and Users,

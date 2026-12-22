@@ -299,6 +299,8 @@ class HealthOut(BaseModel):
     environment: str
     database: str
     adapter: str
+    #: Whether the server emails invitations and password-reset links.
+    email_delivery: bool = False
 
 
 class ErrorOut(BaseModel):
@@ -366,8 +368,12 @@ class InvitationCreated(BaseModel):
     email: str
     role: UserRole
     expires_at: datetime
-    # Returned once because no mail transport exists yet; the client must deliver it.
+    # Returned once. Without email delivery the inviter shares the link; with it,
+    # the link is also emailed and this copy is a fallback.
     token: str
+    #: ``queued``: an invitation email is waiting for the worker; ``not_configured``:
+    #: this server sends no email (``VLM_EMAIL_BACKEND=disabled``).
+    email_delivery: Literal["queued", "not_configured"] = "not_configured"
 
 
 class InvitationAccept(BaseModel):

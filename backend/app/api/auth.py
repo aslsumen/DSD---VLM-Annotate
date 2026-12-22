@@ -6,10 +6,11 @@ import logging
 import secrets
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, Header, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request, Response, status
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from .. import db as db_module
 from ..config import Settings
 from ..db import reserve_sqlite_writer
 from ..deps import (
@@ -44,6 +45,7 @@ from ..security import (
     new_session_token,
     verify_password,
 )
+from ..services.mail import app_link, format_utc, queue_email
 
 public_router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -389,6 +391,13 @@ def logout(
     return response
 
 
+_ROLE_WITH_ARTICLE = {
+    UserRole.administrator: "an Administrator",
+    UserRole.dataset_admin: "a Dataset Administrator",
+    UserRole.annotator: "an Annotator",
+}
+
+
 @router.post(
     "/invitations", response_model=InvitationCreated, status_code=status.HTTP_201_CREATED
 )
@@ -421,6 +430,22 @@ def create_invitation(
         expires_at=utcnow() + timedelta(hours=settings.auth_invitation_hours),
     )
     session.add(invitation)
+    if settings.email_enabled:
+        # Queued in the invitation's transaction: no committed invitation without its email.
+        inviter = principal.user.full_name if principal.user is not None else ""
+        queue_email(
+            session,
+            settings,
+            kind="invitation",
+            recipient=email,
+            values={
+                "link": app_link(settings, "invite", token),
+                "role": _ROLE_WITH_ARTICLE[payload.role],
+                "inviter": inviter.strip() or "An administrator",
+                "expires": format_utc(invitation.expires_at),
+            },
+            expires_at=invitation.expires_at,
+        )
     session.commit()
     session.refresh(invitation)
     return InvitationCreated(
@@ -429,6 +454,7 @@ def create_invitation(
         role=invitation.role,
         expires_at=invitation.expires_at,
         token=token,
+        email_delivery="queued" if settings.email_enabled else "not_configured",
     )
 
 
@@ -530,6 +556,36 @@ PASSWORD_RESET_TOKEN_LIFETIME = timedelta(minutes=30)
 PASSWORD_RESET_RESPONSE = {"detail": "if this email is registered, a password reset link has been created"}
 
 
+def _new_reset_token(
+    session: Session, user: User, *, revoke_older: bool
+) -> tuple[str, PasswordResetToken]:
+    """Add a fresh single-use reset token, optionally invalidating the older open links.
+
+    An Administrator's new link replaces the previous one. A self-service request
+    keeps the earlier emails working until one is used: confirming any link burns
+    them all.
+    """
+    now = utcnow()
+    if revoke_older:
+        session.execute(
+            update(PasswordResetToken)
+            .where(
+                PasswordResetToken.user_id == user.id,
+                PasswordResetToken.used_at.is_(None),
+            )
+            .values(used_at=now)
+        )
+    token = secrets.token_urlsafe(32)
+    record = PasswordResetToken(
+        user_id=user.id,
+        token_hash=hash_token(token),
+        expires_at=now + PASSWORD_RESET_TOKEN_LIFETIME,
+        created_at=now,
+    )
+    session.add(record)
+    return token, record
+
+
 def _mint_password_reset_link(
     session: Session, request: Request, user: User
 ) -> PasswordResetLinkOut:
@@ -540,24 +596,7 @@ def _mint_password_reset_link(
     if not user.is_active:
         raise ApiError(409, "ACCOUNT_DISABLED", "this account is disabled")
     settings = request.app.state.settings
-    now = utcnow()
-    # Only the newest link stays valid; old links are single-use and time-limited.
-    session.execute(
-        update(PasswordResetToken)
-        .where(
-            PasswordResetToken.user_id == user.id,
-            PasswordResetToken.used_at.is_(None),
-        )
-        .values(used_at=now)
-    )
-    token = secrets.token_urlsafe(32)
-    record = PasswordResetToken(
-        user_id=user.id,
-        token_hash=hash_token(token),
-        expires_at=now + PASSWORD_RESET_TOKEN_LIFETIME,
-        created_at=now,
-    )
-    session.add(record)
+    token, record = _new_reset_token(session, user, revoke_older=True)
     session.commit()
     session.refresh(record)
     if settings.auth_dev_log_reset_tokens:
@@ -615,17 +654,18 @@ def create_password_reset_link_for_user(
 
 @public_router.post("/password-reset/request", status_code=status.HTTP_202_ACCEPTED)
 def request_password_reset(
-    payload: PasswordResetRequest, request: Request, session: Session = Depends(get_db)
+    payload: PasswordResetRequest, request: Request, background: BackgroundTasks
 ) -> dict:
-    """Dev-only email-less reset request; no transport means no orphaned tokens.
+    """Email a reset link to the account, if it exists and is active.
 
-    The product has no mail transport. An Administrator generates a single-use
-    link from Users -> Reset password and hands it over out of band. The
-    self-service endpoint only exists when the explicit local dev logging flag
-    is on (never on a real deployment).
+    The answer is the same for every well-formed address and is sent before any
+    database work, so neither its content nor its timing reveals whether an
+    account exists. Without an email backend there is no way to deliver the
+    link: the request is refused and no token is minted. An Administrator then
+    generates a link from Users -> Reset password and hands it over.
     """
     settings = request.app.state.settings
-    if not settings.auth_dev_log_reset_tokens:
+    if not (settings.email_enabled or settings.auth_dev_log_reset_tokens):
         raise ApiError(
             501,
             "EMAIL_DELIVERY_UNAVAILABLE",
@@ -633,24 +673,40 @@ def request_password_reset(
             "to generate a single-use reset link from Users -> Reset password",
         )
     email = normalise_email(payload.email)
-    user = session.scalar(select(User).where(User.email == email))
-    if user is not None:
-        user = _lock_account(session, user.id)
-    if user is not None and user.is_active:
-        token = secrets.token_urlsafe(32)
-        session.add(
-            PasswordResetToken(
-                user_id=user.id,
-                token_hash=hash_token(token),
-                expires_at=utcnow() + PASSWORD_RESET_TOKEN_LIFETIME,
-            )
-        )
-        session.commit()
-        if settings.auth_dev_log_reset_tokens:
-            # Local-dev delivery: no email service exists, so the token goes to
-            # the server log. Off by default; enable only on throwaway dev installs.
-            logger.warning("DEV password reset token for %s: %s", user.email, token)
+    background.add_task(_issue_requested_reset, settings, email)
     return PASSWORD_RESET_RESPONSE
+
+
+def _issue_requested_reset(settings: Settings, email: str) -> None:
+    """Runs after the response: mint the token and queue its email in one commit."""
+    try:
+        with db_module.SessionLocal() as session:
+            user = session.scalar(select(User).where(User.email == email))
+            if user is not None:
+                user = _lock_account(session, user.id)
+            if user is None or not user.is_active:
+                session.rollback()
+                return
+            token, record = _new_reset_token(session, user, revoke_older=False)
+            if settings.email_enabled:
+                queue_email(
+                    session,
+                    settings,
+                    kind="password_reset",
+                    recipient=user.email,
+                    values={
+                        "link": app_link(settings, "reset-password", token),
+                        "lifetime": f"{int(PASSWORD_RESET_TOKEN_LIFETIME.total_seconds() // 60)} minutes",
+                    },
+                    expires_at=record.expires_at,
+                )
+            session.commit()
+            if settings.auth_dev_log_reset_tokens:
+                # Local-dev delivery: the token goes to the server log. Off by
+                # default; enable only on throwaway dev installs.
+                logger.warning("DEV password reset token for %s: %s", user.email, token)
+    except Exception:
+        logger.exception("a password reset request could not be processed")
 
 
 @public_router.post("/password-reset/confirm")
