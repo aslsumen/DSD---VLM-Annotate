@@ -167,8 +167,64 @@ def test_lockout_after_failed_logins(auth_client) -> None:
         "/api/v1/auth/login",
         json={"email": "admin@example.com", "password": "admin-password"},
     )
-    assert locked.status_code == 429
-    assert locked.json()["code"] == "ACCOUNT_LOCKED"
+    assert locked.status_code == 401
+    assert locked.json()["code"] == "INVALID_CREDENTIALS"
+
+
+def _sign_in(client, email: str, password: str) -> tuple[int, dict]:
+    response = client.post("/api/v1/auth/login", json={"email": email, "password": password})
+    return response.status_code, response.json()
+
+
+def test_lockout_does_not_reveal_whether_the_email_exists(auth_client, monkeypatch) -> None:
+    """NFR-14 / AT-09: the same answer, after the same password check, for every failure."""
+    from app.api import auth as auth_api
+
+    bootstrap_admin(auth_client)
+    checked: list[str] = []
+    real_verify = auth_api.verify_password
+
+    def counting_verify(password: str, password_hash: str) -> bool:
+        checked.append(password_hash)
+        return real_verify(password, password_hash)
+
+    monkeypatch.setattr(auth_api, "verify_password", counting_verify)
+    unknown, existing = [], []
+    for _ in range(6):  # more than auth_max_failed_logins in the test settings
+        unknown.append(_sign_in(auth_client, "nobody@example.com", "wrong-password"))
+        existing.append(_sign_in(auth_client, "admin@example.com", "wrong-password"))
+    # Locked now: even the right password gets the same answer.
+    existing.append(_sign_in(auth_client, "admin@example.com", "admin-password"))
+    unknown.append(_sign_in(auth_client, "nobody@example.com", "admin-password"))
+    assert len(set(map(str, unknown + existing))) == 1
+    status, body = unknown[0]
+    assert (status, body["code"]) == (401, "INVALID_CREDENTIALS")
+    # Every attempt pays for one password check, locked or not, known or not.
+    assert len(checked) == len(unknown) + len(existing)
+
+
+def test_attempts_during_the_block_do_not_extend_it(auth_client) -> None:
+    from datetime import timedelta
+
+    from app import db
+    from app.models import User, utcnow
+    from sqlalchemy import select
+
+    bootstrap_admin(auth_client)
+    for _ in range(3):
+        _sign_in(auth_client, "admin@example.com", "wrong-password")
+    with db.SessionLocal() as session:
+        locked_until = session.scalar(select(User.locked_until).where(User.email == "admin@example.com"))
+    assert locked_until is not None
+    for _ in range(4):
+        assert _sign_in(auth_client, "admin@example.com", "wrong-password")[0] == 401
+    with db.SessionLocal() as session:
+        user = session.scalar(select(User).where(User.email == "admin@example.com"))
+        assert (user.locked_until, user.failed_login_count) == (locked_until, 0)
+        # Once the block is over, the right password works again.
+        user.locked_until = utcnow() - timedelta(seconds=1)
+        session.commit()
+    assert _sign_in(auth_client, "admin@example.com", "admin-password")[0] == 200
 
 
 def test_invalid_and_duplicate_invitations(auth_client) -> None:

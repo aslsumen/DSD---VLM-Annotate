@@ -117,6 +117,15 @@ def _lock_account(session: Session, user_id: int) -> User | None:
     return session.get(User, user_id, populate_existing=True, with_for_update=True)
 
 
+def _invalid_credentials() -> ApiError:
+    """The one sign-in failure for unknown emails, wrong passwords and locked accounts."""
+    return ApiError(
+        401,
+        "INVALID_CREDENTIALS",
+        "invalid email or password, or sign-in is blocked for a while after too many failed attempts",
+    )
+
+
 def _issue_session(session: Session, user: User, hours: int) -> tuple[str, datetime]:
     token = new_session_token()
     expires_at = utcnow() + timedelta(hours=hours)
@@ -194,33 +203,29 @@ def login(
     user = session.scalar(select(User).where(User.email == email))
     now = utcnow()
 
+    # NFR-14: an unknown email, a wrong password and a locked account get the same
+    # answer, after the same password check, so neither the status, the message
+    # nor the timing tells whether the account exists.
     if user is None:
-        # Keep the failure path roughly constant-time.
         verify_password(payload.password, DUMMY_PASSWORD_HASH)
-        raise ApiError(401, "INVALID_CREDENTIALS", "invalid email or password")
-
-    if user.locked_until is not None and user.locked_until > now:
-        raise ApiError(
-            429,
-            "ACCOUNT_LOCKED",
-            "too many failed sign-in attempts; try again later",
-        )
+        raise _invalid_credentials()
 
     # Keep the expensive password check outside the SQLite write lock.
     checked_hash = user.password_hash
     valid = verify_password(payload.password, checked_hash)
     user = _lock_account(session, user.id)
     if user is None or user.password_hash != checked_hash:
-        raise ApiError(401, "INVALID_CREDENTIALS", "invalid email or password")
+        raise _invalid_credentials()
     if user.locked_until is not None and user.locked_until > utcnow():
-        raise ApiError(429, "ACCOUNT_LOCKED", "too many failed sign-in attempts; try again later")
+        # Attempts during the block are not counted, so it cannot be extended.
+        raise _invalid_credentials()
     if not valid:
         user.failed_login_count += 1
         if user.failed_login_count >= settings.auth_max_failed_logins:
             user.locked_until = now + timedelta(minutes=settings.auth_lockout_minutes)
             user.failed_login_count = 0
         session.commit()
-        raise ApiError(401, "INVALID_CREDENTIALS", "invalid email or password")
+        raise _invalid_credentials()
 
     if not user.is_active:
         raise ApiError(403, "ACCOUNT_DISABLED", "this account is disabled")

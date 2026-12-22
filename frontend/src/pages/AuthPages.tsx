@@ -40,15 +40,16 @@ function FieldError({ message }: { message: string }) {
   );
 }
 
-/** NFR-14: one neutral message, whether or not the email exists. */
+/**
+ * NFR-14: one neutral message, whether or not the email exists. A locked account
+ * gets the same answer from the server, so the message mentions the block too.
+ */
 function signInMessage(code: string, fallback: string): string {
   switch (code) {
     case "INVALID_CREDENTIALS":
     case "INVALID_EMAIL":
     case "VALIDATION_ERROR":
-      return "Email or password is not correct.";
-    case "ACCOUNT_LOCKED":
-      return "Too many failed attempts. Sign-in is blocked for 15 minutes.";
+      return "Email or password is not correct. After 5 failed attempts, sign-in is blocked for 15 minutes.";
     case "ACCOUNT_DISABLED":
       return "This account has been deactivated. Contact your administrator.";
     default:

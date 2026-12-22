@@ -6,6 +6,15 @@ The release candidate on `main` (branch `fix/audit-remediation` merged after the
 independent audit findings and prepares the remaining course deliverables as Markdown. It is a **self-hosted/local
 MVP**: no managed cloud deployment, mail transport or full Verifier workflow is included.
 
+### Sign-in lockout no longer reveals which accounts exist (NFR-14, AT-09, 2026-12-23)
+
+- A locked account used to answer `429 ACCOUNT_LOCKED` while an unknown email always answered `401`, so six
+  wrong attempts showed whether an account existed. A locked account now gets the same `401 INVALID_CREDENTIALS`
+  as an unknown email or a wrong password, with the same body, after the same password check. The
+  `ACCOUNT_LOCKED` code is gone. Attempts during the block are not counted, so they cannot extend it.
+- The sign-in page shows one message for all three: "Email or password is not correct. After 5 failed attempts,
+  sign-in is blocked for 15 minutes." No migration.
+
 ### Datasets: search by name and deletion (2026-12-21)
 
 - The datasets list has a **Search datasets by name** box (case and accents ignored, every word must match).
@@ -31,7 +40,7 @@ MVP**: no managed cloud deployment, mail transport or full Verifier workflow is 
   page (`PATCH /api/v1/auth/users/{id}`, Administrator only). Deactivation revokes every open session and reset link
   at once; sign-in then answers `403 ACCOUNT_DISABLED` ("This account has been deactivated…"). A role change applies
   on the person's next request; an already-open workspace shows it within about 30 seconds. A deactivated account
-  inside a lockout window still answers `429 ACCOUNT_LOCKED` first; reactivation clears the lockout. Dataset memberships and review decisions are kept. An Administrator cannot change
+  inside a lockout window still gets the neutral sign-in failure first; reactivation clears the lockout. Dataset memberships and review decisions are kept. An Administrator cannot change
   their own account (`409 CANNOT_CHANGE_OWN_ACCOUNT`) and the last active Administrator cannot be demoted or
   deactivated (`409 LAST_ADMINISTRATOR`). No database migration is needed (`users.is_active` already existed).
 - Dataset Administrators can now **see the Users list**, read-only and limited to Dataset Administrators and
