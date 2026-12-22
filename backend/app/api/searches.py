@@ -20,6 +20,7 @@ from ..deps import (
     Principal,
     get_current_principal,
     get_db,
+    get_video_or_404,
     require_roles,
     settings_dep,
 )
@@ -639,10 +640,6 @@ def retry_search(
             continue
         if job is not None and job.status not in (JobStatus.failed, JobStatus.canceled):
             continue
-        video = session.get(Video, row.video_id)
-        if video is None:
-            # The video is gone; the row would only be re-created as a failure.
-            continue
         adapter_name = (
             job.adapter_name
             if job is not None and job.adapter_name
@@ -658,10 +655,16 @@ def retry_search(
         # race reuse the winner's job, but two concurrent inserts of the same key
         # fail the unique constraint at flush time and poison the transaction.
         # The compare-and-swap below already guarantees one surviving job.
-        eligible = True
+        if not eligible:
+            # Retry inserts jobs referencing videos, not the parent dataset.
+            # Serialize with dataset deletion before installing any replacements.
+            dataset = lock_dataset(session, dataset_id)
+            _require_access(session, principal, dataset)
+            eligible = True
         new_job = enqueue_candidate_job(
             session,
-            video=video,
+            # A deletion may have won before we acquired the dataset lock.
+            video=get_video_or_404(session, row.video_id),
             action=None,
             adapter_name=adapter_name,
             params=params,
@@ -705,14 +708,11 @@ def retry_search(
             "this search has no failed or canceled videos to retry",
         )
 
-    # Everything that was failed has been restarted -- by this request or by a
-    # concurrent one that won every swap.  Losing the race is not an error: the
-    # caller asked for "make this run again", which is true, so both cases answer
-    # 202 with the search as it is now.
+    # Publish the reopened parent in the same commit as the conditional swaps.
+    # This also handles a competing retry that won every swap.
+    settle_searches(session, [search_id], commit=False)
     session.commit()
-    # Derive the aggregate from the committed rows: the row statuses moved, and
-    # in the lost-race case the sibling may not have settled the search yet, so
-    # the stored column would still say ``partial``.
+    # Reconcile a worker completion that raced the retry.
     settle_searches(session, [search_id])
     session.expire_all()
     search = _search_or_404(session, search_id)
@@ -814,7 +814,6 @@ def extend_search(
                 status=SearchVideoStatus.queued,
             )
         )
-    session.flush()
     # Readers must never see queued jobs under a finished search. Reconcile
     # again after commit in case a worker finished another video concurrently.
     settle_searches(session, [search_id], commit=False)

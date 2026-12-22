@@ -228,10 +228,9 @@ the search, or `409 SEARCH_UP_TO_DATE` when nothing is new (also the answer to a
 The API reads the search status, video rows, counts and eligibility in a single query so an extension cannot split
 a detail response across two states. Extensions take the dataset lock before locking the search. Removing a video
 takes the exclusive dataset lock before collecting affected searches, preventing new links during removal.
-The API commits the queued jobs and reopened search status together. Every derivation of a search status holds the
-search row from the read of its videos to the commit, as the extension does (row lock on PostgreSQL, writer
-reservation on SQLite), so a worker that finishes the last old video cannot publish `done` over a just-queued video:
-a committed terminal status never sits next to a queued or running video. Extension leaves the stored creation scope
+An extension commits the queued jobs and reopened search status together. The worker and extension serialize
+status updates using a PostgreSQL row lock or a SQLite writer reservation. A worker finishing the last old video
+therefore cannot overwrite the extension with a stale `done` status. Extension leaves the stored creation scope
 unchanged so that a replay with the original `Idempotency-Key` still matches.
 
 Older searches without a recorded scope only accept uploads made after search creation. This protects videos that
@@ -245,9 +244,11 @@ The `new_videos` count measures video eligibility independently of model availab
 connection returns the already-settled search unchanged instead of failing. `POST .../searches/{search_id}/retry`
 re-queues **only** the videos whose job failed **or was canceled**, leaving finished videos alone, and returns
 `202`; it answers `409 SEARCH_NOT_RETRYABLE` when no video is eligible. An all-canceled search (status
-`failed` from "Job canceled") is therefore restartable through the same endpoint. Both go through `cancel_job` /
-`enqueue_candidate_job` so there is still exactly one writer per state, and both require the `dataset_admin` role on
-a dataset the caller can access.
+`failed` from "Job canceled") is therefore restartable through the same endpoint. Both actions require an
+Administrator or a Dataset Administrator with access. Search retries and direct job retries publish the queued
+video and the reopened parent together, clearing `finished_at` and the previous search error in that commit.
+If a video disappears before the search retry locks the dataset, it returns `404 VIDEO_NOT_FOUND` and rolls
+back the replacement jobs. Reload the search before retrying.
 
 Restart is idempotent under concurrency. Two retries released together both queue a replacement job, but each one
 installs it on the `SearchVideo` with a conditional update on the current link
@@ -263,20 +264,21 @@ the transaction, while the conditional update already guarantees a single surviv
 running, or a mix of queued with done/failed), `done` (all done — or no rows left, i.e. every video was deleted),
 `failed` (all failed), `partial` (no queued/running left, at least one done and one failed). `finished_at` is
 stamped once on entering a terminal state and is not bumped by later re-derivations; `error_message` carries the
-first failed video's reason when the search is `failed`. The aggregate is always derived **after** the
-`SearchVideo` row is committed, and re-derived until stable, so two workers finishing the last two videos of one
-search concurrently cannot both write `running` and strand it.
+first failed video's reason when the search is `failed`. Workers recompute the aggregate after committing their
+video changes so a worker finishing the last video can see a peer's completion. Each recalculation releases
+its own lock even if the search no longer exists. When the caller supplies the transaction, it retains the lock
+until commit or rollback.
 
-**Job / SearchVideo / Search write atomicity.** Every write path commits the job row and its `SearchVideo` mirror in
-**one transaction** and only then derives the aggregate — success (`_finish` + `done`), failure (`_record_failure` +
-`failed`/`queued`), pre-execution failure (`fail_job_now`), retry (`retry_job`), the stale-worker reaper
-(`reap_stale_jobs`) and cancel (`cancel_job`). The first child write, which paints the `SearchVideo` `running` in
+**Job / SearchVideo / Search write atomicity.** Job state changes and their `SearchVideo` updates commit together.
+Extensions, retries and video deletions also derive the parent inside that transaction, then reconcile it after
+commit. Worker completions and cancellations derive the parent after the job and video commit.
+The first child write, which paints the `SearchVideo` `running` in
 `execute_job`, is fenced against the job's ownership first: a cancel or reclaim landing between the claim and the
 start of execution aborts with `JobInterrupted` and leaves the canceled row alone instead of resurrecting it.
 The worker additionally runs `reconcile_search_state` on every tick: it repaints any `SearchVideo` row that disagrees
 with its job (job is the source of truth), and re-derives any `Search` still `queued`/`running`/`partial` whose videos
-have all settled — plus any terminal `done`, `failed`, or `partial` Search that still has a `queued`/`running` video, which is what an
-interruption between the retry commit and the aggregate leaves behind. It is idempotent and a no-op on a consistent
+have all settled — plus any terminal `done`, `failed`, or `partial` Search that still has a `queued`/`running` video.
+It is idempotent and a no-op on a consistent
 database, so it repairs rows written by older builds or torn by a hard kill without masking a live write path. Its
 return value counts both kinds of repair — repainted `SearchVideo` rows and `Search` aggregates that actually moved — so
 `0` means the database was consistent.

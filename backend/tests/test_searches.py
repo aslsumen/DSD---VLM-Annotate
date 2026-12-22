@@ -11,7 +11,9 @@ the video it was running on is deleted.
 
 from __future__ import annotations
 
+import sqlite3
 import uuid
+from contextlib import closing
 from datetime import timedelta
 
 import pytest
@@ -942,6 +944,38 @@ def test_deleting_every_video_settles_a_running_search_as_done(client) -> None:
     assert detail["error_message"] is None
 
 
+@pytest.mark.parametrize("failure", ["missing", "error"])
+def test_settle_releases_its_transaction_on_early_exit(client, monkeypatch, failure):
+    """Keep the original session open: closing it would hide a leaked writer."""
+    with db.SessionLocal() as session:
+        if failure == "error":
+            def fail(*args):
+                raise RuntimeError("interrupted derivation")
+
+            monkeypatch.setattr(pipeline, "_recompute_search_status", fail)
+            with pytest.raises(RuntimeError, match="interrupted derivation"):
+                pipeline._settle_search_status(session, 123456)
+        else:
+            assert pipeline._settle_search_status(session, 123456) is None
+        if db.engine.dialect.name == "sqlite":
+            # Use a private connection so a zero timeout cannot leak into the pool.
+            with closing(sqlite3.connect(db.engine.url.database, timeout=0)) as peer:
+                peer.execute("BEGIN IMMEDIATE")
+        assert not session.in_transaction()
+
+
+def test_missing_search_does_not_end_the_callers_transaction(client):
+    dataset = _create_dev_dataset(client)["id"]
+    search = _launch_search(client, dataset)["id"]
+    with db.SessionLocal() as session:
+        session.execute(update(Search).where(Search.id == search).values(title="uncommitted"))
+        assert pipeline._settle_search_status(session, 123456, commit=False) is None
+        assert session.in_transaction()
+        assert session.get(Search, search).title == "uncommitted"
+        session.rollback()
+    assert _search_detail(client, search)["title"] != "uncommitted"
+
+
 def test_concurrent_completion_settles_the_search(client, monkeypatch) -> None:
     """The aggregate must be derived from committed rows, not a pre-write snapshot.
 
@@ -1255,8 +1289,8 @@ def test_reconcile_does_not_overwrite_a_newer_result(client, monkeypatch) -> Non
 def test_reconcile_settles_a_terminal_parent_after_interrupted_retry(client, terminal) -> None:
     """A terminal Search with a restarted video is drift, even if the child is fine.
 
-    ``retry_search`` commits the replacement job and its row before it settles the
-    aggregate, so a kill in between leaves ``failed`` on a Search whose only video is
+    Older builds committed the replacement job and its row before settling the
+    aggregate, so an interruption could leave a terminal Search with a video
     ``queued`` again.  The child already matches its job, so nothing else in the sweep
     sees it -- and a caller would be told the database was consistent.
     """
@@ -1891,7 +1925,7 @@ def test_concurrent_search_retry_queues_one_replacement_per_video(
     )
     video_id = search["videos"][0]["video_id"]
 
-    real_enqueue = searches_api.enqueue_candidate_job
+    real_lock = searches_api.lock_dataset
     state = {"peer_finished": False}
 
     def a_peer_installs_its_replacement_first(*args, **kwargs):
@@ -1918,10 +1952,10 @@ def test_concurrent_search_retry_queues_one_replacement_per_video(
                 row.error_message = None
                 peer.commit()
                 pipeline.settle_searches(peer, [search["id"]])
-        return real_enqueue(*args, **kwargs)
+        return real_lock(*args, **kwargs)
 
     monkeypatch.setattr(
-        searches_api, "enqueue_candidate_job", a_peer_installs_its_replacement_first
+        searches_api, "lock_dataset", a_peer_installs_its_replacement_first
     )
     loser = client.post(f"/api/v1/datasets/{dataset['id']}/searches/{search['id']}/retry")
     assert state["peer_finished"] is True
@@ -1996,7 +2030,7 @@ def test_search_retry_after_a_lost_race_returns_the_restarted_search(
     assert detail["status"] == "partial"
     assert detail["failed_videos"] == 1
 
-    real_enqueue = searches_api.enqueue_candidate_job
+    real_lock = searches_api.lock_dataset
     state = {"peer_finished": False}
 
     def a_peer_restarts_it_first(*args, **kwargs):
@@ -2024,10 +2058,10 @@ def test_search_retry_after_a_lost_race_returns_the_restarted_search(
                 row.status = SearchVideoStatus.queued
                 row.error_message = None
                 peer.commit()
-        return real_enqueue(*args, **kwargs)
+        return real_lock(*args, **kwargs)
 
     monkeypatch.setattr(
-        searches_api, "enqueue_candidate_job", a_peer_restarts_it_first
+        searches_api, "lock_dataset", a_peer_restarts_it_first
     )
     response = client.post(
         f"/api/v1/datasets/{dataset['id']}/searches/{search['id']}/retry"
@@ -2106,6 +2140,102 @@ def test_preflight_failure_does_not_resurrect_a_canceled_job(client) -> None:
     assert detail["error_message"] == "Job canceled"
     assert detail["videos"][0]["error_message"] == "Job canceled"
 
+
+
+@pytest.mark.parametrize("endpoint", ["search", "job"])
+def test_retry_reopens_parent_in_first_visible_commit(client, monkeypatch, endpoint):
+    """Observe the committed state before any post-commit reconciliation."""
+    from sqlalchemy.orm import Session
+
+    dataset = _create_dev_dataset(client)["id"]
+    _upload_dataset_video(client, dataset)
+    search = _launch_search(client, dataset)
+    search_id = search["id"]
+    url = f"/api/v1/datasets/{dataset}/searches/{search_id}"
+    assert client.post(url + "/cancel").status_code == 200
+    job_id = search["videos"][0]["job_id"]
+    retry = url + "/retry" if endpoint == "search" else f"/api/v1/jobs/{job_id}/retry"
+    original = Session.commit
+    observed = []
+
+    def observe(session):
+        original(session)
+        with db.SessionLocal() as peer:
+            parent = peer.get(Search, search_id)
+            video = peer.scalar(select(SearchVideo).where(SearchVideo.search_id == search_id))
+            if video.status == SearchVideoStatus.queued:
+                observed.append((parent.status, parent.finished_at, parent.error_message))
+
+    monkeypatch.setattr(Session, "commit", observe)
+    assert client.post(retry).status_code == 202
+    assert observed and all(state == (SearchStatus.queued, None, None) for state in observed)
+
+
+@pytest.mark.parametrize("endpoint", ["search", "job"])
+def test_retry_rolls_back_job_and_link_if_parent_update_fails(client, monkeypatch, endpoint):
+    dataset = _create_dev_dataset(client)["id"]
+    _upload_dataset_video(client, dataset)
+    search = _launch_search(client, dataset)
+    url = f"/api/v1/datasets/{dataset}/searches/{search['id']}"
+    assert client.post(url + "/cancel").status_code == 200
+    job_id = search["videos"][0]["job_id"]
+    retry = url + "/retry" if endpoint == "search" else f"/api/v1/jobs/{job_id}/retry"
+
+    def interrupt(*args):
+        raise RuntimeError("interrupted parent update")
+
+    monkeypatch.setattr(pipeline, "_recompute_search_status", interrupt)
+    with pytest.raises(RuntimeError, match="interrupted parent update"):
+        client.post(retry)
+    detail = _search_detail(client, search["id"])
+    assert detail["status"] == "failed" and detail["finished_at"] is not None
+    assert detail["canceled_videos"] == 1
+    assert detail["videos"][0]["job_id"] == job_id
+    assert _job_row(job_id).status == JobStatus.canceled
+    assert _count_rows(ProcessingJob) == 1
+
+
+def test_stale_job_retry_cannot_overwrite_a_new_worker_claim(client):
+    from app.errors import ApiError
+
+    dataset = _create_dev_dataset(client)["id"]
+    _upload_dataset_video(client, dataset)
+    search = _launch_search(client, dataset)
+    job_id = search["videos"][0]["job_id"]
+    assert client.post(f"/api/v1/datasets/{dataset}/searches/{search['id']}/cancel").status_code == 200
+
+    with db.SessionLocal() as delayed:
+        stale = delayed.get(ProcessingJob, job_id)
+        assert stale.status == JobStatus.canceled
+        assert client.post(f"/api/v1/jobs/{job_id}/retry").status_code == 202
+        with db.SessionLocal() as worker:
+            assert claim_next_job(worker).id == job_id
+        with pytest.raises(ApiError) as error:
+            pipeline.retry_job(delayed, stale)
+        assert error.value.code == "JOB_NOT_RETRYABLE"
+    job = _job_row(job_id)
+    assert (job.status, job.attempts) == (JobStatus.running, 1)
+
+
+def test_retry_rechecks_video_after_waiting_for_dataset(client, monkeypatch):
+    from app.api import searches
+
+    dataset = _create_dev_dataset(client)["id"]
+    video = _upload_dataset_video(client, dataset)["id"]
+    search = _launch_search(client, dataset)["id"]
+    url = f"/api/v1/datasets/{dataset}/searches/{search}"
+    assert client.post(url + "/cancel").status_code == 200
+    lock = searches.lock_dataset
+
+    def delete_before_lock(*args, **kwargs):
+        assert client.delete(f"/api/v1/videos/{video}").status_code == 204
+        return lock(*args, **kwargs)
+
+    monkeypatch.setattr(searches, "lock_dataset", delete_before_lock)
+    response = client.post(url + "/retry")
+    assert response.status_code == 404 and response.json()["code"] == "VIDEO_NOT_FOUND"
+    assert _count_rows(ProcessingJob) == 0
+    assert _search_detail(client, search)["status"] == "done"
 
 
 def test_canceled_search_retry_requeues_a_replacement_job(client):
@@ -2546,7 +2676,11 @@ def test_worker_cannot_publish_a_stale_terminal_status_over_an_extension(
     checked from an independent session: a committed terminal search must never sit
     next to a queued video, or clients stop polling before the new video runs.
     """
-    from threading import Event, Thread
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from app.api import searches
+    from sqlalchemy.exc import OperationalError
 
     dataset = _create_dev_dataset(client, "Stale aggregate")["id"]
     _upload_dataset_video(client, dataset, "first.mp4")
@@ -2554,7 +2688,7 @@ def test_worker_cannot_publish_a_stale_terminal_status_over_an_extension(
     _upload_dataset_video(client, dataset, "later.mp4")
 
     original = pipeline._recompute_search_status
-    paused, resume, extended = Event(), Event(), Event()
+    paused, resume, attempting = Event(), Event(), Event()
     violations: list[tuple[str, list[str]]] = []
 
     def committed_state() -> tuple[str, list[str]]:
@@ -2576,27 +2710,40 @@ def test_worker_cannot_publish_a_stale_terminal_status_over_an_extension(
             assert resume.wait(10), "the test never resumed the worker"
         return derived
 
+    lock_dataset = searches.lock_dataset
+
+    def signal_extension(*args, **kwargs):
+        attempting.set()
+        return lock_dataset(*args, **kwargs)
+
     monkeypatch.setattr(pipeline, "_recompute_search_status", gated)
-    responses = []
-
-    def extend() -> None:
-        responses.append(_extend(client, dataset, search))
-        extended.set()
-
-    run = Thread(target=worker.run_once)
-    run.start()
-    assert paused.wait(10), "the worker never derived done"
-    extension = Thread(target=extend)
-    extension.start()
-    # With serialized aggregates the extension waits for the worker's write lock.
-    extended.wait(1)
-    resume.set()
-    run.join(15)
-    extension.join(15)
-    assert not run.is_alive() and not extension.is_alive()
+    monkeypatch.setattr(searches, "lock_dataset", signal_extension)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        run = pool.submit(worker.run_once)
+        try:
+            assert paused.wait(10), "the worker never derived done"
+            # Check the worker's actual lock without guessing how fast the
+            # request thread runs. No lock is taken by the extension yet.
+            if db.engine.dialect.name == "sqlite":
+                with (
+                    closing(sqlite3.connect(db.engine.url.database, timeout=0)) as peer,
+                    pytest.raises(sqlite3.OperationalError, match="database is locked"),
+                ):
+                    peer.execute("BEGIN IMMEDIATE")
+            elif db.engine.dialect.name == "postgresql":
+                with db.SessionLocal() as peer, pytest.raises(OperationalError) as error:
+                    peer.execute(select(Search.id).where(Search.id == search).with_for_update(nowait=True))
+                cause = error.value.orig
+                assert (getattr(cause, "sqlstate", None) or cause.pgcode) == "55P03"  # lock_not_available
+            extension = pool.submit(_extend, client, dataset, search)
+            assert attempting.wait(10), "extension never reached the lock"
+            assert not extension.done()
+        finally:
+            resume.set()
+        assert run.result(timeout=15)
+        assert extension.result(timeout=15).status_code == 202
     check()
 
-    assert [response.status_code for response in responses] == [202]
     assert violations == []
     detail = _search_detail(client, search)
     assert (detail["status"], detail["queued_videos"], detail["finished_at"]) == ("running", 1, None)
