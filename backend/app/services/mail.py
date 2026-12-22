@@ -12,7 +12,9 @@ worker hands it to whatever ``VLM_EMAIL_BACKEND`` names:
 
 Requests never wait for the mail server. A failed attempt is retried with
 backoff; a delivered row is deleted, and a row given up loses its bodies,
-because they hold a live link.
+because they hold a live link. A worker renews its reservation while it sends,
+so only a worker that died, or a send hung for an hour, lets another worker
+retry; a retry never exceeds ``VLM_EMAIL_MAX_ATTEMPTS``.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ import smtplib
 import socket
 import ssl
 import string
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from email.message import EmailMessage
@@ -61,6 +64,12 @@ TEMPLATE_VARIABLES: dict[str, dict[str, str]] = {
 
 #: A claimed row whose worker died mid-send goes back to the queue after this.
 SENDING_TIMEOUT = timedelta(minutes=10)
+#: A worker renews its reservation this often while the transport runs, so a slow
+#: send is never taken over by another worker.
+RESERVATION_RENEWAL = timedelta(minutes=1)
+#: A send still running after this is presumed hung: renewal stops and the
+#: reservation lapses like a crashed worker's.
+SENDING_MAX_DURATION = timedelta(hours=1)
 #: A due email still waiting after this suggests the worker is stopped or stuck.
 DELIVERY_LATE_AFTER = timedelta(minutes=5)
 BACKOFF_FIRST = timedelta(seconds=30)
@@ -168,6 +177,8 @@ _DELIVERY_ERRORS = {
 _UNKNOWN_ERROR = "Email delivery failed"
 _LINK_EXPIRED = "its link expired before delivery"
 _LINK_INVALID = "its link is no longer valid"
+_INTERRUPTED = "delivery was interrupted on its last attempt"
+_NO_ATTEMPTS_LEFT = "no delivery attempts left"
 
 
 def delivery_error(exc: Exception) -> str:
@@ -188,7 +199,9 @@ def delivery_error(exc: Exception) -> str:
 
 def _stored_error(value: str) -> str:
     """Also protect reads during an upgrade with older workers still writing."""
-    if value in (_LINK_EXPIRED, _LINK_INVALID, "Cannot identify the original link"):
+    if value in (
+        _LINK_EXPIRED, _LINK_INVALID, _INTERRUPTED, _NO_ATTEMPTS_LEFT, "Cannot identify the original link"
+    ):
         return value
     text, separator, code = value.partition(" (SMTP ")
     if text in _DELIVERY_ERRORS.values() and (not separator or re.fullmatch(r"[45][0-9]{2}\)", code)):
@@ -397,16 +410,110 @@ def _due(now: datetime):
     return (OutboxEmail.status == OutboxEmailStatus.pending, OutboxEmail.next_attempt_at <= now)
 
 
-def claim_email(session: Session, email_id: int, now: datetime) -> int | None:
-    """Return the attempt number reserved by this worker, or None if no longer due."""
+def claim_email(session: Session, email_id: int, now: datetime, *, max_attempts: int) -> int | None:
+    """Return the attempt number reserved by this worker, or None if not due or out of attempts."""
     attempt = session.scalar(
         update(OutboxEmail)
-        .where(OutboxEmail.id == email_id, *_due(now))
+        .where(OutboxEmail.id == email_id, *_due(now), OutboxEmail.attempts < max_attempts)
         .values(status=OutboxEmailStatus.sending, attempts=OutboxEmail.attempts + 1, updated_at=now)
         .returning(OutboxEmail.attempts)
     )
     session.commit()
     return attempt
+
+
+def recover_reservations(session: Session, settings: Settings, now: datetime) -> None:
+    """Requeue abandoned sends, and give up every email that has used all its attempts.
+
+    An abandoned reservation counts as an attempt: the worker may have reached the
+    mail server before it died. A queued email over the ceiling (the setting was
+    lowered) is closed too, so no row can be claimed past ``VLM_EMAIL_MAX_ATTEMPTS``.
+    """
+    stale = (
+        OutboxEmail.status == OutboxEmailStatus.sending,
+        OutboxEmail.updated_at < now - SENDING_TIMEOUT,
+    )
+    exhausted = OutboxEmail.attempts >= settings.email_max_attempts
+    closed = {
+        "status": OutboxEmailStatus.failed,
+        "body_text": None,
+        "body_html": None,
+        "token_hash": None,
+        "updated_at": now,
+    }
+    interrupted = session.execute(
+        update(OutboxEmail).where(*stale, exhausted).values(**closed, last_error=_INTERRUPTED)
+    ).rowcount
+    session.execute(
+        update(OutboxEmail).where(*stale).values(status=OutboxEmailStatus.pending, updated_at=now)
+    )
+    over_limit = session.execute(
+        update(OutboxEmail)
+        .where(OutboxEmail.status == OutboxEmailStatus.pending, exhausted)
+        .values(**closed, last_error=func.coalesce(OutboxEmail.last_error, _NO_ATTEMPTS_LEFT))
+    ).rowcount
+    session.commit()
+    if interrupted or over_limit:
+        logger.error(
+            "%s email(s) given up with no attempts left (%s interrupted on their last attempt)",
+            interrupted + over_limit, interrupted,
+        )
+
+
+class _Reservation:
+    """Keep a claimed email reserved while its sender runs, however long the transport takes.
+
+    A background thread moves ``updated_at`` forward with its own session, so a peer
+    never sees the reservation as abandoned while this worker is alive.
+    """
+
+    def __init__(self, session: Session, email_id: int, attempt: int, clock) -> None:
+        self._bind = session.get_bind()
+        self._email_id = email_id
+        self._attempt = attempt
+        self._clock = clock
+        self._claimed_at = clock()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(
+            target=self._run, name=f"email-{email_id}-reservation", daemon=True
+        )
+
+    def __enter__(self) -> _Reservation:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._stop.set()
+        self._thread.join()
+
+    def renew(self) -> bool:
+        """Extend the reservation; False once it is lost or the send is presumed hung."""
+        now = self._clock()
+        if now - self._claimed_at >= SENDING_MAX_DURATION:
+            logger.error(
+                "email %s still sending after %s: its reservation is released",
+                self._email_id, SENDING_MAX_DURATION,
+            )
+            return False
+        with Session(self._bind) as session:
+            renewed = session.execute(
+                update(OutboxEmail)
+                .where(*_owned(self._email_id, self._attempt))
+                .values(updated_at=now)
+            ).rowcount
+            session.commit()
+        if not renewed:
+            logger.warning("email %s: reservation lost while sending", self._email_id)
+        return renewed == 1
+
+    def _run(self) -> None:
+        while not self._stop.wait(RESERVATION_RENEWAL.total_seconds()):
+            try:
+                if not self.renew():
+                    return
+            except Exception:
+                # A busy database must not end the send; the next beat tries again.
+                logger.exception("email %s: could not renew its reservation", self._email_id)
 
 
 def has_due_email(session: Session) -> bool:
@@ -426,15 +533,7 @@ def deliver_pending_emails(
         return now if now is not None else utcnow()
 
     start = clock()
-    session.execute(
-        update(OutboxEmail)
-        .where(
-            OutboxEmail.status == OutboxEmailStatus.sending,
-            OutboxEmail.updated_at < start - SENDING_TIMEOUT,
-        )
-        .values(status=OutboxEmailStatus.pending, updated_at=start)
-    )
-    session.commit()
+    recover_reservations(session, settings, start)
     due = session.scalars(
         select(OutboxEmail.id)
         .where(*_due(start))
@@ -445,7 +544,7 @@ def deliver_pending_emails(
 
     delivered = 0
     for email_id in due:
-        attempt = claim_email(session, email_id, clock())
+        attempt = claim_email(session, email_id, clock(), max_attempts=settings.email_max_attempts)
         if attempt is None:
             continue
         row = session.scalar(
@@ -465,15 +564,15 @@ def deliver_pending_emails(
                 logger.warning("email %s (%s) skipped: %s", email_id, row.kind, reason)
             continue
         try:
-            sender.send(
-                build_message(
-                    settings,
-                    recipient=row.recipient,
-                    subject=row.subject,
-                    text=row.body_text or "",
-                    body_html=row.body_html,
-                )
+            message = build_message(
+                settings,
+                recipient=row.recipient,
+                subject=row.subject,
+                text=row.body_text or "",
+                body_html=row.body_html,
             )
+            with _Reservation(session, email_id, attempt, clock):
+                sender.send(message)
         except Exception as exc:
             failed_at = clock()
             reason = delivery_error(exc)

@@ -315,7 +315,7 @@ same values: the API writes the emails, the worker sends them.
 | Variable | Default | Purpose |
 |---|---|---|
 | `VLM_EMAIL_BACKEND` | `disabled` | `smtp` to send through your server; `console` to write each email to the worker log (development); `package.module:ClassName` for a custom sender (see below) |
-| `VLM_PUBLIC_URL` | *(empty)* | **Required.** The address people open in their browser, e.g. `https://annotate.example.com`. Links in emails start with it. It is never taken from the request, which a client controls |
+| `VLM_PUBLIC_URL` | *(empty)* | **Required.** The address people open in their browser, e.g. `https://annotate.example.com`, `https://[2001:db8::1]:8443` or `https://tools.example.com/vlm` behind a path prefix. Links in emails start with it. It is never taken from the request, which a client controls. A host, port (1–65535) or path a browser would reject, credentials, a `?query` or a `#fragment` stop startup |
 | `VLM_MAIL_FROM` | *(empty)* | **Required** for `smtp`. Sender, e.g. `VLM Annotate <noreply@example.com>`. Use an address your server may send from (SPF/DKIM) |
 | `VLM_SMTP_HOST` | *(empty)* | **Required** for `smtp`. Server name |
 | `VLM_SMTP_SECURITY` | `starttls` | `starttls` (port 587), `ssl` (implicit TLS, port 465) or `none` (only for a relay on a trusted network, port 25). Certificates are verified |
@@ -323,7 +323,7 @@ same values: the API writes the emails, the worker sends them.
 | `VLM_SMTP_USERNAME` / `VLM_SMTP_PASSWORD` | *(empty)* | Credentials, if your server requires them. Keep them in `.env`, never in git. They are never logged |
 | `VLM_SMTP_TIMEOUT_SECONDS` | `15` | Positive, finite connection and command timeout in seconds |
 | `VLM_EMAIL_TEMPLATE_DIR` | *(empty)* | Folder of templates that replace the built-in ones (see below) |
-| `VLM_EMAIL_MAX_ATTEMPTS` | `6` | Attempts before an email is given up (1–24) |
+| `VLM_EMAIL_MAX_ATTEMPTS` | `6` | Attempts before an email is given up (1–24). A send interrupted by a worker crash counts as an attempt: if it was the last one, the email is given up rather than sent again. Lowering the value also gives up waiting emails that already used the new limit |
 
 Typical values (check your provider's documentation; most require an app password or dedicated SMTP
 credentials rather than a personal password):
@@ -364,7 +364,9 @@ web test writes to the API log, and queued messages go to the worker log. No ema
 Run `python -m app.cli email-status` to see queue counts and recent failures. Administrators can also open
 **Email** (`#/email`) to view read-only settings, inspect the queue and send a test. Check the worker if a
 message is overdue by at least five minutes or has been marked as sending for more than ten minutes.
-Only the worker recovers abandoned deliveries. Confirming **Clear all** permanently deletes all given-up
+A worker renews its reservation every minute while the mail server answers, so a slow server never makes a
+second worker send the same email. Only a stopped worker, or a send still running after an hour, lets the
+reservation lapse after ten minutes. Only the worker recovers abandoned deliveries. Confirming **Clear all** permanently deletes all given-up
 messages and their diagnostics, including those outside the latest 20 issues. To retry a given-up email,
 create a new invitation or reset link. Change settings in the environment and restart the API and worker.
 

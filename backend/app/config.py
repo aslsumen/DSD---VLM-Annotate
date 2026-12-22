@@ -7,7 +7,9 @@ committed: see ``.env.example``.
 
 from __future__ import annotations
 
+import ipaddress
 import os
+import re
 from email.utils import parseaddr
 from functools import lru_cache
 from pathlib import Path
@@ -19,6 +21,68 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+_HOST_LABEL = re.compile(r"(?!-)[A-Za-z0-9_-]{1,63}(?<!-)")
+_URL_PATH = re.compile(r"(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/]|%[0-9A-Fa-f]{2})*")
+
+
+def normalise_public_url(value: str) -> str:
+    """Check that ``VLM_PUBLIC_URL`` makes links a browser can open; drop a trailing slash.
+
+    Accepts a DNS name (internationalised names included), an IPv4 address or a
+    bracketed IPv6 address, an optional port 1-65535 and an optional path prefix
+    such as ``/vlm``. Refuses a query, a fragment, credentials, spaces and any
+    host or port a browser would reject.
+    """
+    text = value.strip()
+
+    def invalid(reason: str) -> ValueError:
+        return ValueError(f"VLM_PUBLIC_URL={text!r} is not a valid address: {reason}")
+
+    try:
+        parts = urlsplit(text)
+    except ValueError as exc:
+        raise invalid(str(exc)) from exc
+    if parts.scheme not in {"http", "https"} or not parts.netloc or "?" in text or "#" in text:
+        raise ValueError(
+            "VLM_PUBLIC_URL must be an http(s) address without ?query or #fragment, "
+            "e.g. https://annotate.example.com"
+        )
+    netloc = parts.netloc
+    if "@" in netloc:
+        raise invalid("it must not contain a user name or password")
+    if netloc.startswith("["):
+        host, bracket, port = netloc[1:].partition("]")
+        if not bracket:
+            raise invalid("an IPv6 address is written in brackets, e.g. https://[2001:db8::1]")
+        if "%" in host:
+            raise invalid("browsers do not open IPv6 addresses with a zone ID")
+        try:
+            ipaddress.IPv6Address(host)
+        except ValueError as exc:
+            raise invalid(f"{host!r} is not an IPv6 address") from exc
+    else:
+        host, colon, port = netloc.partition(":")
+        port = colon + port
+        try:
+            name = host.encode("idna").decode("ascii")
+        except UnicodeError as exc:
+            raise invalid(f"{host!r} is not a host name") from exc
+        name = name.removesuffix(".")
+        labels = name.split(".")
+        if not name or len(name) > 253 or not all(_HOST_LABEL.fullmatch(label) for label in labels):
+            raise invalid(f"{host!r} is not a host name")
+        if labels[-1].isdigit():
+            # Browsers read a name ending in a number as an IPv4 address.
+            try:
+                ipaddress.IPv4Address(name)
+            except ValueError as exc:
+                raise invalid(f"{host!r} is not an IPv4 address") from exc
+    if port and not (re.fullmatch(r":[0-9]{1,5}", port) and 1 <= int(port[1:]) <= 65535):
+        raise invalid("the port must be a number from 1 to 65535")
+    if not _URL_PATH.fullmatch(parts.path):
+        raise invalid("the path may only contain URL characters, with spaces written %20")
+    return text.rstrip("/")
 
 
 class Settings(BaseSettings):
@@ -220,10 +284,7 @@ class Settings(BaseSettings):
         if not self.public_url:
             problems.append("VLM_PUBLIC_URL (the address people open, e.g. https://annotate.example.com)")
         else:
-            parts = urlsplit(self.public_url.strip())
-            if parts.scheme not in {"http", "https"} or not parts.netloc or parts.query or parts.fragment:
-                raise ValueError("VLM_PUBLIC_URL must be an http(s) address without ?query or #fragment")
-            self.public_url = self.public_url.strip().rstrip("/")
+            self.public_url = normalise_public_url(self.public_url)
         if self.email_backend == "console":
             self.mail_from = self.mail_from or f"{self.app_name} <noreply@localhost>"
         if not self.mail_from or "@" not in parseaddr(self.mail_from)[1]:

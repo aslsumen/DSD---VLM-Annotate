@@ -24,6 +24,10 @@ MVP**: no managed cloud deployment, bundled mail server or full Verifier workflo
   a sender test and confirmation before clearing given-up emails. `GET /api/v1/health` reports `email_delivery`. Wording and branding can be
   changed with `VLM_EMAIL_TEMPLATE_DIR`; an HTTP mail API can be plugged in as a custom sender class.
 - Incomplete settings stop the API and the worker at startup with a message naming the missing variable.
+- A worker renews its reservation while the mail server answers, so a slow send is never delivered a second
+  time by another worker. A send interrupted by a crash counts as an attempt and never goes past
+  `VLM_EMAIL_MAX_ATTEMPTS`. `VLM_PUBLIC_URL` is fully checked at startup (host, port 1–65535, path), with IPv6
+  addresses and path prefixes supported.
 
 ### Datasets: search by name and deletion (2026-12-21)
 

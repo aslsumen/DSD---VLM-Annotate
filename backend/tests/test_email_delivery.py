@@ -358,8 +358,8 @@ def test_an_email_listed_by_two_workers_is_claimed_once(app, mail_settings) -> N
     email_id = _queue(mail_settings)
     now = utcnow()
     with db.SessionLocal() as first, db.SessionLocal() as second:
-        assert mail.claim_email(first, email_id, now) == 1
-        assert mail.claim_email(second, email_id, now) is None
+        assert mail.claim_email(first, email_id, now, max_attempts=mail_settings.email_max_attempts) == 1
+        assert mail.claim_email(second, email_id, now, max_attempts=mail_settings.email_max_attempts) is None
     [row] = _outbox()
     assert (row.status, row.attempts) == (OutboxEmailStatus.sending, 1)
 
@@ -513,7 +513,7 @@ def test_late_worker_cannot_finish_a_reclaimed_attempt(app, settings, outcome):
             with db.SessionLocal() as peer:
                 # Recover the abandoned reservation, then pause the new sender.
                 deliver_pending_emails(peer, self, config, limit=0, now=recovered_at)
-                assert mail.claim_email(peer, email_id, recovered_at) == 2
+                assert mail.claim_email(peer, email_id, recovered_at, max_attempts=config.email_max_attempts) == 2
             if outcome == "retry":
                 raise OSError("timeout")
             if outcome == "refused":
@@ -543,8 +543,8 @@ def test_slow_failure_starts_backoff_at_failure_and_blocks_a_stale_claim(app, se
     retry_at = failed + mail.BACKOFF_FIRST
     assert _outbox()[0].next_attempt_at == retry_at
     with db.SessionLocal() as peer:
-        assert mail.claim_email(peer, email_id, failed) is None
-        assert mail.claim_email(peer, email_id, retry_at) == 2
+        assert mail.claim_email(peer, email_id, failed, max_attempts=config.email_max_attempts) is None
+        assert mail.claim_email(peer, email_id, retry_at, max_attempts=config.email_max_attempts) == 2
 
 
 def test_expiry_and_claim_time_are_checked_for_each_email(app, settings, monkeypatch):
@@ -957,7 +957,7 @@ def test_stale_sending_warns_without_recovering_the_reservation(app, settings):
     email_id = _queue(config)
     now = utcnow()
     with db.SessionLocal() as session:
-        assert mail.claim_email(session, email_id, now) == 1
+        assert mail.claim_email(session, email_id, now, max_attempts=config.email_max_attempts) == 1
         deadline = now + mail.SENDING_TIMEOUT
         live = mail.email_service_status(session, config, now=deadline)
         assert live["stuck_since"] is None and not live["delivery_late"]
@@ -965,3 +965,163 @@ def test_stale_sending_warns_without_recovering_the_reservation(app, settings):
         assert stale["stuck_since"] == now and stale["delivery_late"]
         assert stale["oldest_due_at"] is None and stale["queue"]["sending"] == 1
         assert session.get(OutboxEmail, email_id).status == OutboxEmailStatus.sending
+
+
+# --------------------------------------------------------------------------- #
+# Review of #139: attempt ceiling (E1), public URL (E2), live reservations (E3)
+# --------------------------------------------------------------------------- #
+
+
+def _reserve(email_id: int, now) -> None:
+    """Claim an email the way a worker does, then leave it as a crashed worker would."""
+    with db.SessionLocal() as session:
+        assert mail.claim_email(session, email_id, now, max_attempts=24) is not None
+
+
+def test_interrupted_last_attempt_is_given_up_not_sent_again(app, settings):
+    config = _mail_settings(settings, email_max_attempts=1)
+    email_id = _queue(config)
+    start = utcnow()
+    _reserve(email_id, start)
+    RecordingSender.sent.clear()
+    recovered_at = start + mail.SENDING_TIMEOUT + timedelta(seconds=1)
+    with db.SessionLocal() as session:
+        assert deliver_pending_emails(session, RecordingSender(config), config, now=recovered_at) == 0
+        assert mail.claim_email(session, email_id, recovered_at, max_attempts=1) is None
+    assert RecordingSender.sent == []
+    [row] = _outbox()
+    assert (row.status, row.attempts) == (OutboxEmailStatus.failed, 1)
+    assert row.body_text is row.body_html is row.token_hash is None
+    assert row.last_error == "delivery was interrupted on its last attempt"
+
+
+def test_interrupted_attempt_with_attempts_left_is_retried(app, settings):
+    config = _mail_settings(settings, email_max_attempts=2)
+    email_id = _queue(config)
+    start = utcnow()
+    _reserve(email_id, start)
+    RecordingSender.sent.clear()
+    recovered_at = start + mail.SENDING_TIMEOUT + timedelta(seconds=1)
+    with db.SessionLocal() as session:
+        assert deliver_pending_emails(session, RecordingSender(config), config, now=recovered_at) == 1
+    assert len(RecordingSender.sent) == 1 and _outbox() == []
+
+
+def test_no_email_is_claimed_past_the_attempt_ceiling(app, settings):
+    # The ceiling was lowered while emails were waiting for their next attempt.
+    config = _mail_settings(settings, email_max_attempts=2)
+    email_id = _queue(config)
+    with db.SessionLocal() as session:
+        row = session.get(OutboxEmail, email_id)
+        row.attempts, row.last_error = 2, "Connection timed out"
+        session.commit()
+        assert mail.claim_email(session, email_id, utcnow(), max_attempts=2) is None
+    RecordingSender.sent.clear()
+    with db.SessionLocal() as session:
+        assert deliver_pending_emails(session, RecordingSender(config), config) == 0
+        assert not mail.has_due_email(session)
+    assert RecordingSender.sent == []
+    [row] = _outbox()
+    assert (row.status, row.attempts, row.last_error) == (OutboxEmailStatus.failed, 2, "Connection timed out")
+    assert row.body_text is row.body_html is row.token_hash is None
+
+
+def test_slow_send_keeps_its_reservation_from_a_second_worker(app, settings, monkeypatch):
+    import threading
+    import time
+
+    config = _mail_settings(settings)
+    email_id = _queue(config)
+    start = utcnow()
+    clock = {"now": start}
+    monkeypatch.setattr(mail, "utcnow", lambda: clock["now"])
+    monkeypatch.setattr(mail, "RESERVATION_RENEWAL", timedelta(milliseconds=10))
+    sending, release = threading.Event(), threading.Event()
+    sends: list[str] = []
+    delivered: list[int] = []
+
+    class SlowSender:
+        def send(self, message) -> None:
+            sends.append(message["To"])
+            sending.set()
+            assert release.wait(10), "the test never released the first send"
+
+    def first_worker() -> None:
+        with db.SessionLocal() as session:
+            delivered.append(deliver_pending_emails(session, SlowSender(), config))
+
+    worker = threading.Thread(target=first_worker)
+    worker.start()
+    try:
+        assert sending.wait(10)
+        # The transport outlives the reservation timeout; the first worker is still alive.
+        late = start + mail.SENDING_TIMEOUT + timedelta(seconds=1)
+        clock["now"] = late
+        deadline = time.monotonic() + 10
+        while _outbox()[0].updated_at != late:
+            assert time.monotonic() < deadline, "the first worker never renewed its reservation"
+            time.sleep(0.01)
+        RecordingSender.sent.clear()
+        with db.SessionLocal() as peer:
+            assert deliver_pending_emails(peer, RecordingSender(config), config) == 0
+        assert RecordingSender.sent == []
+        [row] = _outbox()
+        assert (row.id, row.status, row.attempts) == (email_id, OutboxEmailStatus.sending, 1)
+    finally:
+        release.set()
+        worker.join(10)
+    assert delivered == [1] and sends == ["person@example.com"] and _outbox() == []
+
+
+def test_reservation_renewal_stops_when_lost_or_hung(app, settings):
+    config = _mail_settings(settings)
+    email_id = _queue(config)
+    start = utcnow()
+    clock = {"now": start}
+    with db.SessionLocal() as session:
+        attempt = mail.claim_email(session, email_id, start, max_attempts=config.email_max_attempts)
+        reservation = mail._Reservation(session, email_id, attempt, lambda: clock["now"])
+        clock["now"] = start + timedelta(minutes=5)
+        assert reservation.renew()
+        assert session.get(OutboxEmail, email_id, populate_existing=True).updated_at == clock["now"]
+        # A send that runs past the limit is presumed hung: the reservation is left to lapse.
+        clock["now"] = start + mail.SENDING_MAX_DURATION
+        assert not reservation.renew()
+        assert session.get(OutboxEmail, email_id, populate_existing=True).updated_at == start + timedelta(minutes=5)
+        # Another worker took over: this one never touches its successor's attempt.
+        taken_over = mail._Reservation(session, email_id, attempt + 1, lambda: start)
+        assert not taken_over.renew()
+
+
+@pytest.mark.parametrize("address", [
+    "https://example.test:bad",
+    "http://example.test:70000",
+    "https://bad host",
+    "https://example.test:0",
+    "https://example.test:",
+    "https://user:secret@example.test",
+    "https://999.1.1.1",
+    "https://-bad.example.test",
+    "https://bad..example.test",
+    "https://[2001:db8::1",
+    "https://[not-ipv6]",
+    "https://[fe80::1%25en0]",
+    "https://example.test/my tool",
+    "ftp://example.test",
+])
+def test_malformed_public_urls_stop_the_app_at_startup(settings, address):
+    with pytest.raises(ValidationError, match="VLM_PUBLIC_URL"):
+        _mail_settings(settings, public_url=address)
+
+
+@pytest.mark.parametrize(("address", "stored"), [
+    ("https://annotate.example.com/", "https://annotate.example.com"),
+    ("http://127.0.0.1:8000", "http://127.0.0.1:8000"),
+    ("https://[2001:db8::1]:8443/vlm/", "https://[2001:db8::1]:8443/vlm"),
+    ("https://[::1]", "https://[::1]"),
+    ("https://tools.example.com/annotation/vlm", "https://tools.example.com/annotation/vlm"),
+    ("http://localhost:5173", "http://localhost:5173"),
+    ("https://bücher.example", "https://bücher.example"),
+])
+def test_valid_public_urls_keep_ipv6_and_path_prefixes(settings, address, stored):
+    assert _mail_settings(settings, public_url=address).public_url == stored
