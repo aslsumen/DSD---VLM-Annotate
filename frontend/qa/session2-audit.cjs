@@ -269,18 +269,22 @@ async function main() {
         await overflow(page, `${viewport.label} export page`);
         assert.match(await page.locator('body').innerText(), /Mock items in exports/i);
         await page.getByRole('radio', { name: /THUMOS-style CSV/ }).click();
+        const rejected = page.getByRole('checkbox', { name: 'Include rejected candidates as negatives' });
+        assert.equal(await rejected.isChecked(), false, 'EXP-2: accepted only by default');
+        await rejected.check();
         const reqP = page.waitForRequest(r => r.method() === 'POST' && /\/datasets\/\d+\/exports$/.test(new URL(r.url()).pathname));
         await page.getByRole('button', { name: 'Create export', exact: true }).click();
         const req = await reqP;
-        assert.deepEqual(req.postDataJSON(), { include_unreviewed: false, format: 'thumos' });
+        assert.deepEqual(req.postDataJSON(), { include_unreviewed: false, include_rejected: true, format: 'thumos' });
         const res = await req.response(); assert.equal(res.status(), 202);
         await worker('--drain');
         await page.reload();
         await page.getByText(/THUMOS CSV/).first().waitFor({ timeout: 20_000 });
         await page.getByText('Ready', { exact: true }).first().waitFor({ timeout: 20_000 });
+        await page.getByText('· with rejected as negatives').first().waitFor();
         await overflow(page, `${viewport.label} export list`);
         assert.deepEqual(errors, []);
-        ok(`${viewport.label}: Export format selector sends thumos, export list shows THUMOS CSV + mock notice`);
+        ok(`${viewport.label}: Export format selector sends thumos with rejected negatives, export list shows THUMOS CSV + mock notice`);
         await context.close();
       }
     }

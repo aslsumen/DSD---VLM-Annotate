@@ -284,6 +284,12 @@ database that predates it remains an explicit `alembic upgrade head`.
 - `user_sessions.last_activity_at`: backfilled from `last_seen_at`; authenticated requests update it on a throttled interval. A session idle beyond `VLM_SESSION_INACTIVITY_TIMEOUT_SECONDS` (default 7200) is revoked on the next request with 401 `SESSION_INACTIVITY_EXPIRED`.
 - Search `reviewed_total` and candidate `review_state`/filters are caller-scoped. Exports consolidate the latest annotation per candidate by `reviewed_at` and include `annotation_count` with no reviewer PII.
 
+## 2026-12-22 update — rejected candidates in exports are optional (EXP-2)
+
+- Migration `f4c7a2e9d1b6_export_include_rejected` (after `b7f3e1a9c5d2`) adds `dataset_exports.include_rejected`
+  (boolean, not null, server default false) with a plain `ADD COLUMN`, so the table keeps AUTOINCREMENT. Existing
+  rows are set to `true`: every export built before this revision contained the rejected candidates.
+
 ## 2026-12-22 update — IDs are never reused
 
 - Every table declares `sqlite_autoincrement`, so SQLite never hands a deleted row's ID to a new row (PostgreSQL

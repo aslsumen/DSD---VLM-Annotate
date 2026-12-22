@@ -32,6 +32,7 @@ from sqlalchemy import (
     Text,
     TypeDecorator,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -452,6 +453,11 @@ class DatasetExport(Base):
         _enum(ExportStatus, "export_status"), nullable=False, default=ExportStatus.queued
     )
     include_unreviewed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # EXP-2: rejected (false_positive) candidates are left out unless asked for,
+    # then exported as label_polarity "negative" with their clips.
+    include_rejected: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
     storage_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     item_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

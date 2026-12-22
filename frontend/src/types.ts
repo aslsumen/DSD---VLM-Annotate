@@ -218,6 +218,8 @@ export interface DatasetExport {
   format: "zip" | "openlabel" | "activitynet" | "thumos";
   status: "queued" | "running" | "ready" | "failed";
   include_unreviewed: boolean;
+  /** EXP-2: rejected candidates were exported as negatives, with their clips. */
+  include_rejected: boolean;
   item_count: number;
   size_bytes: number | null;
   error_message: string | null;

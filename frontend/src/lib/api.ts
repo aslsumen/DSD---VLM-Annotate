@@ -487,13 +487,16 @@ export const api = {
   listExports: (datasetId: number, signal?: AbortSignal) =>
     request<DatasetExport[]>(`/datasets/${datasetId}/exports`, { signal }),
 
+  /** Accepted candidates are always exported; rejected (as negatives) and unreviewed ones on request. */
   createExport: (
     datasetId: number,
     includeUnreviewed: boolean,
     format: "zip" | "openlabel" | "activitynet" | "thumos" = "zip",
+    includeRejected = false,
   ) =>
     request<ExportCreated>(`/datasets/${datasetId}/exports`, {
-      method: "POST", body: { include_unreviewed: includeUnreviewed, format },
+      method: "POST",
+      body: { include_unreviewed: includeUnreviewed, include_rejected: includeRejected, format },
     }),
 
   deleteExport: (id: number) => request<void>(`/exports/${id}`, { method: "DELETE" }),

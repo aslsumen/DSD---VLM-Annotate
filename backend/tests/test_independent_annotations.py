@@ -35,8 +35,11 @@ def _auth_worker(client) -> JobWorker:
 
 
 def _export_as_admin(client, dataset_id: int, token: str) -> tuple[dict, dict, list[dict], str]:
+    # Rejected candidates too: the latest decision may be a rejection (EXP-2).
     created = client.post(
-        f"/api/v1/datasets/{dataset_id}/exports", json={}, headers=auth_header(token)
+        f"/api/v1/datasets/{dataset_id}/exports",
+        json={"include_rejected": True},
+        headers=auth_header(token),
     )
     assert created.status_code == 202, created.text
     export_id = created.json()["export"]["id"]

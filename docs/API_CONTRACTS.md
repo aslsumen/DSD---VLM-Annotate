@@ -429,8 +429,13 @@ tests skip when the provider is unavailable). They are the part to carry into th
   `thumos.csv`, `openlabel.json` and `bundle` are accepted. All files stay inside the single ZIP download.
   `manifest.json` gains `export_format` and `label_polarity_policy`; every item and CSV/OpenLABEL row carries
   `label_polarity` (`positive` for `true_positive`, `negative` for `false_positive`, `unreviewed` otherwise).
-  Rejected candidates keep their clips as negative examples. Pending-export dedupe is scoped by
-  `(dataset, include_unreviewed, format)`. No reviewer id/name is present in any format.
+  **Since 2026-12-22 (EXP-2), rejected candidates are left out unless `include_rejected: true`;** they then
+  keep their clips as negative examples. `ExportCreate` is `{include_unreviewed?, include_rejected?, format?}`,
+  both flags default `false`, and `ExportOut` and `manifest.json` report `include_rejected`. An API client that
+  relied on the old behaviour must now send `include_rejected: true`. A request that would export nothing
+  because every reviewed candidate's latest decision is a rejection answers `409 NO_ACCEPTED_CANDIDATES`.
+  Pending-export dedupe is scoped by `(dataset, include_unreviewed, include_rejected, format)`. No reviewer
+  id/name is present in any format.
 
 ## 2026-12-19 audit-remediation update — security boundary, metadata, rate limits and reset delivery
 

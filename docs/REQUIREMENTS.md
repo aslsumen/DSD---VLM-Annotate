@@ -121,7 +121,7 @@ Status column: **I** implemented in the current repository · **P** partial · *
 | ID | Requirement | Priority | Source | Status |
 |---|---|---|---|---|
 | EXP-1 | Export annotations of a dataset as **JSON** (dataset, video, prompt, start/end), based on the customer's OpenLABEL example; one action may have several intervals; only Admin/Dataset Admin; only the latest saved decision is exported, with no review history (CM3) | Must | CM/CE | **P** (dataset-scoped export in OpenLABEL 1.0.0 primary, ActivityNet-style JSON and THUMOS CSV implemented and passing tests; latest decision per candidate by `reviewed_at`, tie-break highest annotation id, no reviewer history; export includes **all reviewed candidates**, with rejected ones kept as `label_polarity: negative`, and `include_unreviewed=true` optionally adds unreviewed rows — this differs from the earlier literal “accepted-only” wording and needs customer sign-off; per-search export scope remains future) |
-| EXP-2 | Optionally include rejected candidates as negatives | Could | T | **I** (rejected candidates are always included as `negative` with their clips; the caller controls only whether unreviewed candidates are additionally included via `include_unreviewed`; export tests + inspected real three-format ZIPs; no option to omit rejected rows) |
+| EXP-2 | Optionally include rejected candidates as negatives | Could | T | **I** (since 2026-12-22, as decided by the Product Owner: exports hold the accepted candidates; **Include rejected candidates as negatives** (`include_rejected`, default off) adds the rejected ones as `negative` with their clips, and `include_unreviewed` adds unreviewed ones; `test_export_rejected_optional.py`, export format tests, browser QA `--dataset-ui`) |
 | EXP-3 | Automatic video summary and keyword tags for search/filter; may be included in export | Could (not MVP) | CM/CE | **N** |
 | EXP-4 | Review/edit summary and tags | Could (lowest) | CE-2 | **N** |
 
@@ -249,7 +249,7 @@ invitation.
 | 2 | Must the export record the reviewer? One reviewer per candidate? | EXP-1, REV-3 | Customer | **Partly closed:** Revised REV-5 confirms one owner per saved decision. Exports omit reviewer display names (§7 of the review API contract). Whether to include reviewer email remains open |
 | 3 | Dataset = uploaded videos, labelled output, or both? Video in several datasets? | DS-1/2, EXP-1 | Customer | Open |
 | 4 | Confirm the JSON field list; MP4 clips in the export? | EXP-1 | Customer | Open — proposal due 17 Nov |
-| 5 | Include rejected candidates as negatives? | EXP-2 | Customer | Open |
+| 5 | Include rejected candidates as negatives? | EXP-2 | Customer | **Closed 2026-12-22:** optional, off by default (CUSTOMER_DECISIONS §6) |
 | 6 | Confirm 5-min/720p-1080p MVP and no audio | DS-4/5, NFR-4 | Customer | Open |
 | 7 | Session limits 2 h / 5 attempts / 15 min | NFR-13/14 | Customer | Open |
 | 8 | Mobile review still needed? | NFR-2 | Customer | Open |

@@ -57,6 +57,7 @@ def create_export(
         session,
         project=project,
         include_unreviewed=payload.include_unreviewed,
+        include_rejected=payload.include_rejected,
         format=payload.format,
         max_attempts=settings.worker_max_attempts,
     )
@@ -100,6 +101,7 @@ def create_dataset_export(
         select(DatasetExport).where(
             DatasetExport.dataset_id == dataset_id,
             DatasetExport.include_unreviewed == payload.include_unreviewed,
+            DatasetExport.include_rejected == payload.include_rejected,
             DatasetExport.format == payload.format,
             DatasetExport.status.in_((ExportStatus.queued, ExportStatus.running)),
         )
@@ -115,6 +117,7 @@ def create_dataset_export(
         session,
         dataset=dataset,
         include_unreviewed=payload.include_unreviewed,
+        include_rejected=payload.include_rejected,
         format=payload.format,
         max_attempts=settings.worker_max_attempts,
     )

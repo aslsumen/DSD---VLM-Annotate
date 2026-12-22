@@ -49,6 +49,7 @@ from ..models import (
     SearchStatus,
     SearchVideo,
     SearchVideoStatus,
+    Verdict,
     Video,
     VideoStatus,
 )
@@ -129,8 +130,13 @@ def enqueue_export_job(
     include_unreviewed: bool,
     max_attempts: int,
     format: ExportFormat | None = None,
+    include_rejected: bool = False,
 ) -> tuple[DatasetExport, ProcessingJob]:
-    """Queue an export of exactly one scope: a legacy ``project`` or a ``dataset``."""
+    """Queue an export of exactly one scope: a legacy ``project`` or a ``dataset``.
+
+    Accepted candidates are always exported. Rejected ones (EXP-2) and unreviewed
+    ones are added only when asked for, so an export never comes out empty.
+    """
     if format is None:
         format = ExportFormat.zip
     if (project is None) == (dataset is None):
@@ -164,11 +170,26 @@ def enqueue_export_job(
             "no reviewed candidates yet; review some or set include_unreviewed=true "
             "to export an explicitly unlabelled snapshot",
         )
+    if not include_unreviewed and not include_rejected:
+        candidate_ids = session.scalars(
+            select(Candidate.id).join(Video, Candidate.video_id == Video.id).where(scope)
+        )
+        if not any(
+            annotation is not None and annotation.verdict == Verdict.true_positive
+            for annotation, _count in latest_annotations_by_candidate(session, candidate_ids).values()
+        ):
+            raise ApiError(
+                409,
+                "NO_ACCEPTED_CANDIDATES",
+                "every reviewed candidate was rejected; set include_rejected=true to export "
+                "them as negatives, or accept some first",
+            )
 
     export = DatasetExport(
         project_id=project.id if project else None,
         dataset_id=dataset.id if dataset else None,
         include_unreviewed=include_unreviewed,
+        include_rejected=include_rejected,
         format=format,
         status=ExportStatus.queued,
     )
@@ -908,6 +929,12 @@ def _run_export_job(
         annotation, annotation_count = annotation_summary.get(candidate.id, (None, 0))
         if annotation is None and not export.include_unreviewed:
             continue
+        if (
+            annotation is not None
+            and annotation.verdict == Verdict.false_positive
+            and not export.include_rejected
+        ):
+            continue
         corrected = None
         final_start, final_end = candidate.start_seconds, candidate.end_seconds
         if annotation and annotation.corrected_start_seconds is not None:
@@ -1032,6 +1059,7 @@ def _run_export_job(
                 ),
                 "units": "seconds, source-video-relative, half-open [start, end)",
                 "include_unreviewed": export.include_unreviewed,
+                "include_rejected": export.include_rejected,
                 "export_format": export.format.value,
                 "label_polarity_policy": (
                     "true_positive=positive; false_positive=negative; unreviewed=unreviewed"
@@ -1052,7 +1080,7 @@ def _run_export_job(
                     _openlabel_document(scope, items, exported_at), indent=2, ensure_ascii=False
                 ),
             )
-            archive.writestr("README.txt", _export_readme(scope, items))
+            archive.writestr("README.txt", _export_readme(scope, items, export.include_rejected))
             if export.format == ExportFormat.activitynet:
                 archive.writestr(
                     "activitynet.json",
@@ -1497,7 +1525,9 @@ def _thumos_csv(items: list[dict[str, Any]]) -> str:
     return buffer.getvalue()
 
 
-def _export_readme(project: Project | Dataset, items: list[dict[str, Any]]) -> str:
+def _export_readme(
+    project: Project | Dataset, items: list[dict[str, Any]], include_rejected: bool = False
+) -> str:
     mock_items = sum(1 for item in items if item["provenance"]["mock"])
     return (
         f"VLM Annotate dataset export — {type(project).__name__.lower()} #{project.id} {project.name}\n"
@@ -1522,9 +1552,15 @@ def _export_readme(project: Project | Dataset, items: list[dict[str, Any]]) -> s
         "Verdict, note and bounds come from the latest reviewed_at (updated_at), ties on the\n"
         "highest annotation id.  Counts only; reviewer ids and names are never exported.\n\n"
         "POLARITY: label_polarity is positive for true_positive, negative for false_positive and\n"
-        "unreviewed otherwise.  Rejected candidates keep their clips, so they can be used as\n"
-        "negative examples; unreviewed rows are explicit unlabelled snapshots.\n\n"
-        f"Items: {len(items)}; items produced by the MOCK adapter: {mock_items}.\n"
+        "unreviewed otherwise; unreviewed rows are explicit unlabelled snapshots.\n"
+        + (
+            "Rejected candidates are INCLUDED (include_rejected=true) with their clips, as negative\n"
+            "examples.\n\n"
+            if include_rejected
+            else "Rejected candidates are LEFT OUT (include_rejected=false): ask for them to get\n"
+            "negative examples.\n\n"
+        )
+        + f"Items: {len(items)}; items produced by the MOCK adapter: {mock_items}.\n"
         "MOCK items: random synthetic intervals for UI/workflow testing — not real AI detection.\n"
         "Mock items are NOT model predictions and must be labelled as such in any report.\n"
     )
