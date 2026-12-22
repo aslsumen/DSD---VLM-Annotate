@@ -8,6 +8,7 @@
 import type {
   AdminBenchmarks,
   Dataset,
+  DatasetStats,
   Search,
   SearchDetail,
   SearchInput,
@@ -357,9 +358,17 @@ export const api = {
 
   listDatasets: (signal?: AbortSignal) => request<Dataset[]>("/datasets", { signal }),
 
+  datasetStats: (signal: AbortSignal) => request<DatasetStats[]>("/datasets/stats", { signal }),
+
   getDataset: (id: number, signal?: AbortSignal) => request<Dataset>(`/datasets/${id}`, { signal }),
 
   createDataset: (name: string) => request<Dataset>("/datasets", { method: "POST", body: { name } }),
+
+  /** Deletes the dataset with its videos, searches, candidates, review decisions and exports. */
+  deleteDataset: (id: number, etag: string, videos: number, searches: number): Promise<void> =>
+    request<void>(`/datasets/${id}?expected_videos=${videos}&expected_searches=${searches}`, {
+      method: "DELETE", headers: { "If-Match": etag },
+    }),
 
   async listSearches(datasetId: number, signal?: AbortSignal): Promise<Search[]> {
     const searches: Search[] = [];

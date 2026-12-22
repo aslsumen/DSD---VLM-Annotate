@@ -1066,15 +1066,26 @@ def _run_export_job(
             _set_progress(session, job, 0.8)
         with archive_path.open("rb") as stream:
             stored = storage.save_stream(
-                stream, subdir="exports", suffix=".zip", max_bytes=settings.max_export_bytes
+                stream, subdir="exports", suffix=".zip", max_bytes=settings.max_export_bytes,
+                owner_id=export.id,
             )
 
+    # Fence after the slow file copy. If cancellation won, this unique ZIP
+    # was never published. A crashed worker or failed unlink is covered by GC.
+    try:
+        _fence(session, job)
+    except JobInterrupted:
+        try:
+            storage.delete(stored.key)
+        except OSError:
+            logger.warning("deferred cleanup of interrupted export %s", stored.key, exc_info=True)
+        raise
     export.storage_key = stored.key
     export.size_bytes = stored.size_bytes
     export.item_count = len(items)
     export.status = ExportStatus.ready
     export.finished_at = _now()
-    _set_progress(session, job, 1.0)
+    # execute_job commits the archive and the successful job together.
 
 
 def _final_frames(video: Video, start: float, end: float) -> tuple[int, int] | None:
@@ -2009,11 +2020,12 @@ def retry_job(session: Session, job: ProcessingJob) -> ProcessingJob:
 
 def cancel_job(session: Session, job: ProcessingJob) -> ProcessingJob:
     """Cancel a queued or running job; a running worker notices at its next fence."""
+    job_id = job.id
     moment = _now()
     result = session.execute(
         update(ProcessingJob)
         .where(
-            ProcessingJob.id == job.id,
+            ProcessingJob.id == job_id,
             ProcessingJob.status.in_((JobStatus.queued, JobStatus.running)),
         )
         .values(
@@ -2052,8 +2064,11 @@ def cancel_job(session: Session, job: ProcessingJob) -> ProcessingJob:
     if search_id is not None:
         # Derive only now: the SearchVideo row must be visible to peers first.
         _settle_search_status(session, search_id)
-    session.refresh(job)
-    return job
+    # A dataset deletion can now cascade through this terminal job.
+    current = session.get(ProcessingJob, job_id, populate_existing=True)
+    if current is None:
+        raise ApiError(404, "JOB_NOT_FOUND", f"job {job_id} does not exist")
+    return current
 
 
 __all__ = [

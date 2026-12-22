@@ -1891,7 +1891,7 @@ def test_concurrent_search_retry_queues_one_replacement_per_video(
     )
     video_id = search["videos"][0]["video_id"]
 
-    real_enqueue = searches_api.enqueue_candidate_job
+    real_lock = searches_api.lock_dataset
     state = {"peer_finished": False}
 
     def a_peer_installs_its_replacement_first(*args, **kwargs):
@@ -1918,10 +1918,10 @@ def test_concurrent_search_retry_queues_one_replacement_per_video(
                 row.error_message = None
                 peer.commit()
                 pipeline.settle_searches(peer, [search["id"]])
-        return real_enqueue(*args, **kwargs)
+        return real_lock(*args, **kwargs)
 
     monkeypatch.setattr(
-        searches_api, "enqueue_candidate_job", a_peer_installs_its_replacement_first
+        searches_api, "lock_dataset", a_peer_installs_its_replacement_first
     )
     loser = client.post(f"/api/v1/datasets/{dataset['id']}/searches/{search['id']}/retry")
     assert state["peer_finished"] is True
@@ -1996,7 +1996,7 @@ def test_search_retry_after_a_lost_race_returns_the_restarted_search(
     assert detail["status"] == "partial"
     assert detail["failed_videos"] == 1
 
-    real_enqueue = searches_api.enqueue_candidate_job
+    real_lock = searches_api.lock_dataset
     state = {"peer_finished": False}
 
     def a_peer_restarts_it_first(*args, **kwargs):
@@ -2024,10 +2024,10 @@ def test_search_retry_after_a_lost_race_returns_the_restarted_search(
                 row.status = SearchVideoStatus.queued
                 row.error_message = None
                 peer.commit()
-        return real_enqueue(*args, **kwargs)
+        return real_lock(*args, **kwargs)
 
     monkeypatch.setattr(
-        searches_api, "enqueue_candidate_job", a_peer_restarts_it_first
+        searches_api, "lock_dataset", a_peer_restarts_it_first
     )
     response = client.post(
         f"/api/v1/datasets/{dataset['id']}/searches/{search['id']}/retry"

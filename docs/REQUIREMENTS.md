@@ -64,7 +64,9 @@ who must annotate a dataset they do not manage uses a separate account with the 
 | See the list of users (Users page) | Yes — every account | Yes — Dataset Administrators and Annotators, read-only | No |
 | Assign datasets to users (incl. Dataset Admins) | Yes | No | No |
 | Assign annotators to datasets | Yes | Yes (only datasets they can access) | No |
-| Create and manage datasets | Yes | Yes (own scope) | No |
+| Search datasets by name | All | Own scope | Assigned only |
+| Create datasets | Yes | Yes | No |
+| Delete datasets | All | Own scope | No |
 | Upload videos | Yes | Yes (own scope) | No |
 | Define prompts / initiate VLM processing | Yes | Yes (own scope) | No |
 | Access datasets | All | Own scope | Assigned only |

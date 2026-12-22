@@ -7,9 +7,8 @@ makes the cleanup recoverable in two layers:
 
 * :func:`record_deletions` writes intent rows in the *deleting* transaction, so
   "the row is gone" always implies "the cleanup is still queued";
-* :func:`purge_storage` drains the queue and, for the two directories a late
-  writer can populate after its row is gone (engine work dirs and preview
-  clips), removes files no row references.
+* :func:`purge_storage` drains the queue and collects unreferenced engine
+  directories, preview clips and export archives left by late writers.
 
 Nothing here imports :mod:`app.services.pipeline` — the key builders live at
 the call sites — to keep the dependency acyclic.
@@ -18,6 +17,7 @@ the call sites — to keep the dependency acyclic.
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta
@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 from ..models import (
     Candidate,
     ClipStatus,
+    DatasetExport,
     JobStatus,
     PendingDeletion,
     ProcessingJob,
@@ -139,7 +140,7 @@ def flush_pending_deletions(
     sweep).  A row whose key is unrecoverable is dropped: ``path_for`` rejects
     it, so no future attempt could ever remove it.
     """
-    statement = select(PendingDeletion).order_by(PendingDeletion.id)
+    statement = select(PendingDeletion)
     if keys is not None:
         wanted = [key for key in keys if key]
         if not wanted:
@@ -150,7 +151,11 @@ def flush_pending_deletions(
         cap = max(limit, len(wanted) * 4)
     else:
         cap = limit
-    statement = statement.limit(cap)
+        # Reserve part of each sweep for FIFO progress even under continuous
+        # uploads/deletes. Failed keys rejoin at the tail in the same commit.
+        oldest = select(PendingDeletion.id).order_by(PendingDeletion.id).limit(max(1, cap // 10))
+        statement = statement.order_by(PendingDeletion.id.in_(oldest).desc())
+    statement = statement.order_by(PendingDeletion.attempts, PendingDeletion.id).limit(cap)
 
     # Avoid taking a database write lock on an empty worker tick. Once the
     # lock is acquired, read the queue again: a peer may already have drained it.
@@ -173,8 +178,11 @@ def flush_pending_deletions(
             session.delete(row)
             continue
         except OSError as exc:
-            row.attempts += 1
-            row.last_error = str(exc)[:4000]
+            session.add(PendingDeletion(
+                storage_key=row.storage_key, is_tree=row.is_tree, reason=row.reason,
+                created_at=row.created_at, attempts=row.attempts + 1, last_error=str(exc)[:4000],
+            ))
+            session.delete(row)
             logger.warning("pending deletion %s failed: %s", row.id, exc)
             continue
         session.delete(row)
@@ -309,6 +317,48 @@ def _is_old_enough(path: Path, older_than: datetime) -> bool:
         return False
 
 
+_EXPORT_FILE = re.compile(r"(?:(\d+)-)?[0-9a-f]{32}\.zip(?:\.part)?")
+
+
+def _sweep_orphan_exports(session: Session, storage: LocalStorage, *, older_than: datetime) -> int:
+    """Collect abandoned archives, including interrupted copies and legacy UUID names."""
+    root = storage.path_for("exports")
+    if not root.is_dir():
+        return 0
+    # Enumerate before reading ownership. Each attempt creates a unique name
+    # after committing its running state. A single query then sees either the
+    # active publisher or its committed key, even with zero grace.
+    files = []
+    for path in root.iterdir():
+        match = _EXPORT_FILE.fullmatch(path.name)
+        if match and not path.is_symlink() and path.is_file() and _is_old_enough(path, older_than):
+            files.append((path, match[1]))
+    if not files:
+        return 0
+    published, writing = set(), set()
+    for export_id, key, status in session.execute(
+        select(DatasetExport.id, DatasetExport.storage_key, ProcessingJob.status)
+        .outerjoin(ProcessingJob, ProcessingJob.export_id == DatasetExport.id)
+    ):
+        if key:
+            published.add(key)
+        if status == JobStatus.running:
+            writing.add(str(export_id))
+    removed = 0
+    for path, owner in files:
+        if f"exports/{path.name}" in published or owner in writing:
+            continue
+        # Old workers wrote unprefixed files. Their owner is unknowable until publication.
+        if owner is None and writing:
+            continue
+        try:
+            path.unlink(missing_ok=True)
+            removed += 1
+        except OSError as exc:
+            logger.warning("orphan export %s could not be removed: %s", path, exc)
+    return removed
+
+
 def _age_gate(grace_seconds: float) -> datetime:
     return datetime.now(UTC) - timedelta(seconds=max(0.0, grace_seconds))
 
@@ -329,6 +379,7 @@ def purge_storage(
     older_than = _age_gate(grace_seconds)
     removed += _sweep_orphan_clips(session, storage, older_than=older_than)
     removed += _sweep_orphan_engine_dirs(session, storage, older_than=older_than)
+    removed += _sweep_orphan_exports(session, storage, older_than=older_than)
     session.commit()
     return removed
 

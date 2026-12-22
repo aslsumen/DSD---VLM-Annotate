@@ -629,4 +629,195 @@ c.commit()
     await p.waitForFunction(n => document.querySelectorAll('.cand-list li').length === n, await searchTotal(), {timeout: 20_000});
   });
   console.log('PASS a list that keeps changing gives the known count and offers Retry');
+
+  // Datasets list: search by name, ignoring case and accents.
+  for (const name of ['Kitchen Vidéos QA', 'Warehouse QA']) await s.json('post', '/datasets', 201, {...admin, data: {name}});
+  await context(async (_, p) => {
+    await open(s, p, '#/', await login(s, emailB));
+    const box = p.getByRole('searchbox', {name: 'Search datasets by name'});
+    await box.fill(fixture.name);
+    await p.locator('.dataset-card__name').filter({hasText: fixture.name}).first().waitFor();
+    await box.fill('Warehouse QA');
+    await p.getByText('No dataset matches this search').waitFor();
+  });
+  await context(async (_, p) => {
+    const transient = await s.json('post', '/datasets', 201, {...admin, data: {name: 'Temporary card'}});
+    // The filter must work before statistics arrive.
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    await p.route('**/api/v1/datasets/stats', async route => {
+      await pending;
+      await route.continue();
+    });
+    await open(s, p, '#/', await login(s));
+    const cards = p.locator('.dataset-card__name');
+    await cards.filter({hasText: 'Warehouse QA'}).waitFor();
+    const all = await cards.count();
+    const box = p.getByRole('searchbox', {name: 'Search datasets by name'});
+    await box.fill('videos kitchen');
+    await p.getByRole('status').getByText('1 of ' + all + ' datasets').waitFor();
+    assert.deepEqual(await cards.allInnerTexts(), ['Kitchen Vidéos QA']);
+    await box.fill('zzz-no-such-dataset');
+    await p.getByText('No dataset matches this search').waitFor();
+    await p.getByRole('button', {name: 'Clear search'}).click();
+    await p.waitForFunction(n => document.querySelectorAll('.dataset-card__name').length === n, all);
+    assert.equal(await box.inputValue(), '');
+    await s.call('delete', '/datasets/' + transient.id, 204, {
+      headers: {...admin.headers, 'If-Match': transient.deletion_etag},
+    });
+    release();
+    await p.locator('.dataset-card__stats .figure').filter({hasText: /^0$/}).first().waitFor();
+    assert.equal(await cards.count(), all - 1);
+    assert.equal(await cards.filter({hasText: transient.name}).count(), 0);
+  });
+  console.log('PASS datasets are searched by name, ignoring case and accents');
+
+  // A stale confirmation must not delete a replacement with the same name: IDs are never reused.
+  await context(async (_, p) => {
+    const data = {name: 'Reused number'};
+    const original = await s.json('post', '/datasets', 201, {...admin, data});
+    const path = '/datasets/' + original.id;
+    await open(s, p, '#/workspace' + path, await login(s));
+    await p.getByRole('button', {name: 'Delete dataset'}).click();
+    await dialog(p).getByLabel('Type ' + data.name + ' to confirm').fill(data.name);
+    await s.call('delete', path, 204, {headers: {...admin.headers, 'If-Match': original.deletion_etag}});
+    const replacement = await s.json('post', '/datasets', 201, {...admin, data});
+    assert.notEqual(replacement.id, original.id);
+    await dialog(p).getByRole('button', {name: 'Delete dataset'}).click();
+    await p.getByText('DATASET_NOT_FOUND', {exact: true}).first().waitFor();
+    await dialog(p).waitFor({state: 'detached'});
+    const kept = await s.json('get', '/datasets/' + replacement.id, 200, admin);
+    assert.equal(kept.deletion_etag, replacement.deletion_etag);
+  });
+  console.log('PASS stale confirmation preserves the replacement dataset');
+
+  await context(async (_, p) => {
+    const ds = await s.json('post', '/datasets', 201, {...admin, data: {name: 'Changing inventory'}});
+    const path = '/datasets/' + ds.id;
+    await open(s, p, '#/workspace' + path, await login(s));
+    const remove = p.locator('.page-header').getByRole('button', {name: 'Delete dataset'});
+    await remove.click();
+    await dialog(p).getByRole('textbox').fill(ds.name);
+    await s.call('post', path + '/searches', 202, {...admin, data: {prompt: 'wave', adapter_name: 'mock'}});
+    await dialog(p).getByRole('button', {name: 'Delete dataset'}).click();
+    await p.getByText('DATASET_CHANGED', {exact: true}).first().waitFor();
+    await dialog(p).waitFor({state: 'detached'});
+    await p.locator('.page-header').getByText(/0 videos · 1 search/).waitFor();
+    await remove.click();
+    await dialog(p).getByText(/0 videos and 1 search/).waitFor();
+    assert.equal(await dialog(p).getByRole('textbox').inputValue(), '');
+    await dialog(p).getByRole('textbox').fill(ds.name);
+    await dialog(p).getByRole('button', {name: 'Delete dataset'}).click();
+    await p.getByRole('searchbox', {name: 'Search datasets by name'}).waitFor();
+    await s.call('get', path, 404, admin);
+  });
+  console.log('PASS a changed deletion summary requires a new confirmation');
+
+  // A multiline name confirms when typed on one line; a long unbroken name wraps at 390 px.
+  await context(async (_, p) => {
+    await p.setViewportSize({width: 390, height: 844});
+    const token = await login(s);
+    const multi = await s.json('post', '/datasets', 201, {...admin, data: {name: 'Line one\nLine two'}});
+    await open(s, p, '#/workspace/datasets/' + multi.id, token);
+    await p.getByRole('button', {name: 'Delete dataset'}).click();
+    const typed = dialog(p).getByRole('textbox');
+    await typed.fill('Line one Line two');
+    assert.equal(await dialog(p).getByRole('button', {name: 'Delete dataset'}).isEnabled(), true);
+    await dialog(p).getByRole('button', {name: 'Cancel'}).click();
+    await s.call('delete', '/datasets/' + multi.id, 204, {headers: {...admin.headers, 'If-Match': multi.deletion_etag}});
+
+    const long = await s.json('post', '/datasets', 201, {...admin, data: {name: 'W'.repeat(200)}});
+    await open(s, p, '#/workspace/datasets/' + long.id, token);
+    await p.getByRole('button', {name: 'Delete dataset'}).click();
+    await dialog(p).waitFor();
+    const widths = await p.evaluate(() => {
+      const box = el => el.getBoundingClientRect();
+      const dialogBox = document.querySelector('[role="dialog"]');
+      return {
+        page: document.documentElement.scrollWidth,
+        heading: box(document.querySelector('.page-header h1')).right,
+        dialog: box(dialogBox).right,
+        overflow: [...dialogBox.querySelectorAll('*')].filter(el => el.scrollWidth > el.clientWidth + 1 &&
+          getComputedStyle(el).overflowX === 'visible' && el.clientWidth > 0).length,
+      };
+    });
+    assert.ok(widths.page <= 390, JSON.stringify(widths));
+    assert.ok(widths.heading <= 390 && widths.dialog <= 390, JSON.stringify(widths));
+    assert.equal(widths.overflow, 0, JSON.stringify(widths));
+    if (process.env.QA_SHOTS) await p.screenshot({path: process.env.QA_SHOTS + '/dataset-delete-long-390.png'});
+    await dialog(p).getByRole('button', {name: 'Cancel'}).click();
+    await s.call('delete', '/datasets/' + long.id, 204, {headers: {...admin.headers, 'If-Match': long.deletion_etag}});
+  });
+  console.log('PASS multiline and long dataset names confirm and wrap at 390 px');
+
+  // A deletion answered after the person opened another dataset must not move them.
+  await context(async (_, p) => {
+    const token = await login(s);
+    const slow = await s.json('post', '/datasets', 201, {...admin, data: {name: 'Slow answer'}});
+    const other = await s.json('post', '/datasets', 201, {...admin, data: {name: 'Opened meanwhile'}});
+    let release, sent;
+    const held = new Promise(resolve => { release = resolve; });
+    const requested = new Promise(resolve => { sent = resolve; });
+    await p.route(url => url.pathname.endsWith('/datasets/' + slow.id), async route => {
+      if (route.request().method() !== 'DELETE') return route.continue();
+      sent();
+      const response = await route.fetch();
+      await held;
+      await route.fulfill({response});
+    });
+    await open(s, p, '#/workspace/datasets/' + slow.id, token);
+    await p.getByRole('button', {name: 'Delete dataset'}).click();
+    await dialog(p).getByRole('textbox').fill(slow.name);
+    await dialog(p).getByRole('button', {name: 'Delete dataset'}).click();
+    await requested;
+    await p.evaluate(id => { location.hash = '#/workspace/datasets/' + id; }, other.id);
+    await head(p, other.name).waitFor();
+    release();
+    await p.waitForTimeout(500);
+    assert.equal(await p.evaluate(() => location.hash), '#/workspace/datasets/' + other.id);
+    await head(p, other.name).waitFor();
+    await s.call('get', '/datasets/' + slow.id, 404, admin);
+  });
+  console.log('PASS a late deletion answer does not leave the dataset opened meanwhile');
+
+  // Deleting a dataset: refused while a search runs, then removes videos, searches, decisions and exports.
+  const doomed = await freshFixture();
+  const doomedBase = '/datasets/' + doomed.id;
+  const [candidate] = await s.json('get', '/searches/' + doomed.searchId + '/candidates', 200, admin);
+  await s.call('put', '/candidates/' + candidate.id + '/annotation', 200, {...admin, data: {verdict: 'true_positive'}});
+  const exported = await s.json('post', doomedBase + '/exports', 202, {...admin, data: {}});
+  await s.worker();
+  const running = await s.json('post', doomedBase + '/searches', 202, {...admin, data: {prompt: 'A person waves.', adapter_name: 'mock'}});
+  await context(async (_, p) => {
+    await open(s, p, doomed.hash, await login(s, emailB));
+    await head(p, doomed.name).waitFor();
+    assert.equal(await p.getByRole('button', {name: 'Delete dataset'}).count(), 0);
+  });
+  await context(async (_, p) => {
+    await open(s, p, doomed.hash, await login(s));
+    const remove = p.getByRole('button', {name: 'Delete dataset'});
+    await remove.waitFor();
+    assert.ok(await remove.isDisabled());
+    const current = await s.json('get', doomedBase, 200, admin);
+    const busy = await s.json('delete', doomedBase, 409, {headers: {...admin.headers, 'If-Match': current.deletion_etag}});
+    assert.equal(busy.code, 'DATASET_BUSY');
+    await s.call('post', doomedBase + '/searches/' + running.id + '/cancel', 200, admin);
+    await p.waitForFunction(() => !document.querySelector('.page-header button.btn-danger')?.disabled, null, {timeout: 20_000});
+    await remove.click();
+    await dialog(p).getByText('every review decision and every export of this dataset', {exact: false}).waitFor();
+    const confirm = dialog(p).getByRole('button', {name: 'Delete dataset'});
+    assert.ok(await confirm.isDisabled());
+    await dialog(p).getByLabel('Type ' + doomed.name + ' to confirm').fill('QA');
+    assert.ok(await confirm.isDisabled());
+    await dialog(p).getByLabel('Type ' + doomed.name + ' to confirm').fill(doomed.name);
+    await confirm.click();
+    await p.waitForFunction(() => location.hash === '#/' || location.hash === '');
+    await p.getByRole('heading', {name: 'Datasets'}).waitFor();
+  });
+  await s.call('get', doomedBase, 404, admin);
+  await s.call('get', '/searches/' + doomed.searchId, 404, admin);
+  await s.call('get', '/exports/' + exported.export.id, 404, admin);
+  await s.call('get', '/candidates/' + candidate.id, 404, admin);
+  await s.call('get', base, 200, admin);
+  console.log('PASS dataset deletion waits for running searches, then removes videos, searches, decisions and exports');
 };
