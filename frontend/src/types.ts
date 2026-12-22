@@ -396,19 +396,19 @@ export interface AdminBenchmarks {
     video_seconds: number;
     prompt: string;
     gt_interval_s: [number, number];
-    final_status: string;
-    queue_wait_s: number;
-    job_elapsed_s: number;
+    final_status: string | null;
+    queue_wait_s: number | null;
+    job_elapsed_s: number | null;
     stages: Record<string, { seconds: number | null; processed: number | null; total: number | null }>;
     engine: {
-      window_counts?: Record<string, number>;
-      inference_ms_total?: number;
-      peak_vram_mb?: number;
-      oom_downgrades?: number;
-      failed_attempts?: number;
-      permanent_failed_windows?: number;
+      window_counts?: Record<string, number> | null;
+      inference_ms_total?: number | null;
+      peak_vram_mb?: number | null;
+      oom_downgrades?: number | null;
+      failed_attempts?: number | null;
+      permanent_failed_windows?: number | null;
     };
-    candidates?: Record<string, number | null>;
+    candidates?: Record<string, number | null> | null;
     cooperative_cancel_restart?: {
       search: string;
       cancel_http: number;
