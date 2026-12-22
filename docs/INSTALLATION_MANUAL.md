@@ -191,6 +191,7 @@ Environment variables (prefix `VLM_`) or a `.env` file at the repository root. T
 | `VLM_AUTH_SESSION_HOURS` | `12` | Absolute session lifetime |
 | `VLM_AUTH_INVITATION_HOURS` | `48` | Invitation lifetime (single use) |
 | `VLM_AUTH_MAX_FAILED_LOGINS` | `5` | Failures before the account is locked |
+| `VLM_AUTH_FAILED_LOGIN_WINDOW_MINUTES` | `15` | Failures only add up to a lock within this many minutes of the first one (at least 1) |
 | `VLM_AUTH_LOCKOUT_MINUTES` | `15` | Lockout duration |
 | `VLM_MAX_UPLOAD_BYTES` | `2147483648` (2 GiB) | Upload cap |
 | `VLM_MAX_VIDEO_DURATION_SECONDS` | `14400` (4 h) | Hard duration cap |

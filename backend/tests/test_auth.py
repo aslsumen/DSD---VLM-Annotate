@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from tests.conftest import (
     accept_invitation,
     auth_header,
@@ -325,3 +326,59 @@ def test_invitation_accepts_legacy_email_shape(auth_client) -> None:
     invited = accept_invitation(auth_client, invitation["token"], "Ina Invitee")
     assert invited["user"]["email"] == "invitee@d..e"
 
+
+
+def test_failed_sign_ins_only_add_up_within_the_window(auth_client, monkeypatch) -> None:
+    """NFR-14: 3 failures (test settings) within 15 minutes lock; failures spread wider do not."""
+    from datetime import timedelta
+
+    from app import db
+    from app.api import auth as auth_api
+    from app.models import User, utcnow
+    from sqlalchemy import select
+
+    bootstrap_admin(auth_client)
+    start = utcnow()
+    clock = {"now": start}
+    monkeypatch.setattr(auth_api, "utcnow", lambda: clock["now"])
+
+    def wrong() -> int:
+        return _sign_in(auth_client, "admin@example.com", "wrong-password")[0]
+
+    def right() -> int:
+        return _sign_in(auth_client, "admin@example.com", "admin-password")[0]
+
+    assert wrong() == wrong() == 401  # 2 of 3 in the window opened at start
+    clock["now"] = start + timedelta(minutes=15)  # that window is over: a new one opens
+    assert wrong() == 401
+    clock["now"] += timedelta(minutes=14, seconds=59)
+    assert wrong() == 401  # 4 failures in 30 minutes, but only 2 in this window
+    with db.SessionLocal() as session:
+        user = session.scalar(select(User).where(User.email == "admin@example.com"))
+        assert (user.failed_login_count, user.first_failed_login_at) == (2, start + timedelta(minutes=15))
+        assert user.locked_until is None
+    assert right() == 200
+    with db.SessionLocal() as session:
+        user = session.scalar(select(User).where(User.email == "admin@example.com"))
+        assert (user.failed_login_count, user.first_failed_login_at) == (0, None)
+
+    # 3 failures inside one window lock the account for auth_lockout_minutes (5 in the test settings).
+    locked_at = clock["now"]
+    for _ in range(3):
+        clock["now"] += timedelta(minutes=7)
+        assert wrong() == 401
+    assert right() == 401
+    with db.SessionLocal() as session:
+        user = session.scalar(select(User).where(User.email == "admin@example.com"))
+        assert user.locked_until == locked_at + timedelta(minutes=21 + 5)
+        assert (user.failed_login_count, user.first_failed_login_at) == (0, None)
+    clock["now"] = locked_at + timedelta(minutes=26)
+    assert right() == 200
+
+
+def test_failed_login_window_must_be_positive(settings) -> None:
+    from app.config import Settings
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        Settings(database_url=settings.database_url, auth_failed_login_window_minutes=0)

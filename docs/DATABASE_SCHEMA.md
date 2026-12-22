@@ -43,6 +43,7 @@ erDiagram
 | role | enum | `administrator`, `annotator`, `dataset_admin`; **global** |
 | status | enum | `active`, `deactivated` (USR-7) |
 | failed_sign_ins | int | default 0; reset on success |
+| first_failed_login_at | timestamptz | nullable; start of the current 15-minute window of failures (NFR-14) |
 | locked_until | timestamptz | nullable (NFR-14) |
 | created_at, updated_at | timestamptz | not null |
 
@@ -283,6 +284,13 @@ database that predates it remains an explicit `alembic upgrade head`.
 - `annotation_clocks`: `(candidate_id, reviewer_user_id, review_version)` monotonic per-pair counter, preserved across clear/recreate so stale `If-Match` validators cannot alias a new decision. `candidates.review_version` remains a legacy column and is no longer the review validator.
 - `user_sessions.last_activity_at`: backfilled from `last_seen_at`; authenticated requests update it on a throttled interval. A session idle beyond `VLM_SESSION_INACTIVITY_TIMEOUT_SECONDS` (default 7200) is revoked on the next request with 401 `SESSION_INACTIVITY_EXPIRED`.
 - Search `reviewed_total` and candidate `review_state`/filters are caller-scoped. Exports consolidate the latest annotation per candidate by `reviewed_at` and include `annotation_count` with no reviewer PII.
+
+## 2026-12-23 update — failed sign-ins counted within a window
+
+- `users.first_failed_login_at` (nullable timestamptz) records when the current window of failed sign-ins opened.
+  `failed_login_count` only adds up within `VLM_AUTH_FAILED_LOGIN_WINDOW_MINUTES` (default 15) of it; a lock, a
+  successful sign-in, a password reset or a reactivation clears both. Migration `c5e8a2d4f6b1_failed_login_window`
+  (after `b7f3e1a9c5d2`) adds the column; existing counters start a new window at their next failure.
 
 ## 2026-12-22 update — IDs are never reused
 

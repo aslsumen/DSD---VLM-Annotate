@@ -68,6 +68,8 @@ class Settings(BaseSettings):
     session_inactivity_timeout_seconds: float = 7200.0
     auth_invitation_hours: int = 48
     auth_max_failed_logins: int = 5
+    # Failures only add up to a lock within this many minutes of the first one (NFR-14).
+    auth_failed_login_window_minutes: int = Field(default=15, ge=1)
     auth_lockout_minutes: int = 15
     password_min_length: int = 8
     cors_origins: list[str] = Field(

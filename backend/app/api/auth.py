@@ -126,6 +126,29 @@ def _invalid_credentials() -> ApiError:
     )
 
 
+def _count_failed_login(user: User, settings: Settings, now: datetime) -> None:
+    """NFR-14: lock after ``auth_max_failed_logins`` failures within one window.
+
+    The window starts at the first failure. A failure after it has closed starts
+    a new window, so failures spread over a long time never add up to a lock.
+    """
+    window = timedelta(minutes=settings.auth_failed_login_window_minutes)
+    if user.first_failed_login_at is None or now - user.first_failed_login_at >= window:
+        user.failed_login_count = 0
+        user.first_failed_login_at = now
+    user.failed_login_count += 1
+    if user.failed_login_count >= settings.auth_max_failed_logins:
+        user.locked_until = now + timedelta(minutes=settings.auth_lockout_minutes)
+        user.failed_login_count = 0
+        user.first_failed_login_at = None
+
+
+def _clear_failed_logins(user: User) -> None:
+    user.failed_login_count = 0
+    user.first_failed_login_at = None
+    user.locked_until = None
+
+
 def _issue_session(session: Session, user: User, hours: int) -> tuple[str, datetime]:
     token = new_session_token()
     expires_at = utcnow() + timedelta(hours=hours)
@@ -220,18 +243,14 @@ def login(
         # Attempts during the block are not counted, so it cannot be extended.
         raise _invalid_credentials()
     if not valid:
-        user.failed_login_count += 1
-        if user.failed_login_count >= settings.auth_max_failed_logins:
-            user.locked_until = now + timedelta(minutes=settings.auth_lockout_minutes)
-            user.failed_login_count = 0
+        _count_failed_login(user, settings, now)
         session.commit()
         raise _invalid_credentials()
 
     if not user.is_active:
         raise ApiError(403, "ACCOUNT_DISABLED", "this account is disabled")
 
-    user.failed_login_count = 0
-    user.locked_until = None
+    _clear_failed_logins(user)
     token, expires_at = _issue_session(session, user, settings.auth_session_hours)
     session.refresh(user)
     return _login_response(user, token, expires_at)
@@ -515,8 +534,7 @@ def update_user(
         )
     if not user.is_active and is_active:
         # A fresh start: earlier failed attempts do not lock the reactivated account.
-        user.failed_login_count = 0
-        user.locked_until = None
+        _clear_failed_logins(user)
     user.role = role
     user.is_active = is_active
     session.commit()
@@ -673,8 +691,7 @@ def confirm_password_reset(payload: PasswordResetConfirm, request: Request, sess
     settings = request.app.state.settings
     _enforce_password_policy(payload.new_password, settings)
     user.password_hash = hash_password(payload.new_password)
-    user.failed_login_count = 0
-    user.locked_until = None
+    _clear_failed_logins(user)
     # Two-step atomic claim. First claim the PRESENTED token itself:
     # exactly one concurrent confirm can win this row, so a token consumed
     # between our SELECT and this UPDATE makes the loser see rowcount 0.
