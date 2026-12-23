@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from tests.conftest import (
     accept_invitation,
     auth_header,
@@ -167,8 +168,67 @@ def test_lockout_after_failed_logins(auth_client) -> None:
         "/api/v1/auth/login",
         json={"email": "admin@example.com", "password": "admin-password"},
     )
-    assert locked.status_code == 429
-    assert locked.json()["code"] == "ACCOUNT_LOCKED"
+    assert locked.status_code == 401
+    assert locked.json()["code"] == "INVALID_CREDENTIALS"
+
+
+def _sign_in(client, email: str, password: str) -> tuple[int, dict]:
+    response = client.post("/api/v1/auth/login", json={"email": email, "password": password})
+    return response.status_code, response.json()
+
+
+def test_lockout_does_not_reveal_whether_the_email_exists(auth_client, monkeypatch) -> None:
+    """NFR-14 / AT-09: the same answer, after the same password check, for every failure."""
+    from app.api import auth as auth_api
+
+    bootstrap_admin(auth_client)
+    checked: list[str] = []
+    real_verify = auth_api.verify_password
+
+    def counting_verify(password: str, password_hash: str) -> bool:
+        checked.append(password_hash)
+        return real_verify(password, password_hash)
+
+    monkeypatch.setattr(auth_api, "verify_password", counting_verify)
+
+    def checked_sign_in(email: str, password: str) -> tuple[int, dict]:
+        before = len(checked)
+        response = _sign_in(auth_client, email, password)
+        assert len(checked) == before + 1
+        return response
+
+    expected = checked_sign_in("nobody@example.com", "wrong-password")
+    status, body = expected
+    assert (status, body["code"]) == (401, "INVALID_CREDENTIALS")
+    for _ in range(6):  # Includes failures before, at and after the threshold.
+        assert checked_sign_in("admin@example.com", "wrong-password") == expected
+        assert checked_sign_in("nobody@example.com", "wrong-password") == expected
+    assert checked_sign_in("admin@example.com", "admin-password") == expected
+    assert checked_sign_in("nobody@example.com", "admin-password") == expected
+
+
+def test_attempts_during_the_block_do_not_extend_it(auth_client) -> None:
+    from datetime import timedelta
+
+    from app import db
+    from app.models import User, utcnow
+    from sqlalchemy import select
+
+    bootstrap_admin(auth_client)
+    for _ in range(3):
+        _sign_in(auth_client, "admin@example.com", "wrong-password")
+    with db.SessionLocal() as session:
+        locked_until = session.scalar(select(User.locked_until).where(User.email == "admin@example.com"))
+    assert locked_until is not None
+    for _ in range(4):
+        assert _sign_in(auth_client, "admin@example.com", "wrong-password")[0] == 401
+    with db.SessionLocal() as session:
+        user = session.scalar(select(User).where(User.email == "admin@example.com"))
+        assert (user.locked_until, user.failed_login_count) == (locked_until, 0)
+        # Once the block is over, the right password works again.
+        user.locked_until = utcnow() - timedelta(seconds=1)
+        session.commit()
+    assert _sign_in(auth_client, "admin@example.com", "admin-password")[0] == 200
 
 
 def test_invalid_and_duplicate_invitations(auth_client) -> None:
@@ -269,3 +329,121 @@ def test_invitation_accepts_legacy_email_shape(auth_client) -> None:
     invited = accept_invitation(auth_client, invitation["token"], "Ina Invitee")
     assert invited["user"]["email"] == "invitee@d..e"
 
+
+def test_failed_sign_ins_only_add_up_within_the_window(auth_client, monkeypatch) -> None:
+    """NFR-14: 3 failures (test settings) within 15 minutes lock; failures spread wider do not."""
+    from datetime import timedelta
+
+    from app import db
+    from app.api import auth as auth_api
+    from app.models import User, utcnow
+    from sqlalchemy import select
+
+    bootstrap_admin(auth_client)
+    start = utcnow()
+    clock = {"now": start}
+    monkeypatch.setattr(auth_api, "utcnow", lambda: clock["now"])
+
+    def wrong() -> int:
+        return _sign_in(auth_client, "admin@example.com", "wrong-password")[0]
+
+    def right() -> int:
+        return _sign_in(auth_client, "admin@example.com", "admin-password")[0]
+
+    assert wrong() == wrong() == 401  # two failures at the same instant
+    clock["now"] = start + timedelta(minutes=15)  # both failures expire exactly here
+    assert wrong() == 401
+    clock["now"] += timedelta(minutes=14, seconds=59)
+    assert wrong() == 401  # 4 failures in 30 minutes, but only 2 in this window
+    with db.SessionLocal() as session:
+        user = session.scalar(select(User).where(User.email == "admin@example.com"))
+        assert (user.failed_login_count, user.first_failed_login_at) == (2, start + timedelta(minutes=15))
+        assert user.locked_until is None
+    assert right() == 200
+    with db.SessionLocal() as session:
+        user = session.scalar(select(User).where(User.email == "admin@example.com"))
+        assert (user.failed_login_count, user.first_failed_login_at) == (0, None)
+        assert user.additional_failed_login_times is None
+
+    # 3 failures inside one window lock the account for auth_lockout_minutes (5 in the test settings).
+    locked_at = clock["now"]
+    for _ in range(3):
+        clock["now"] += timedelta(minutes=7)
+        assert wrong() == 401
+    assert right() == 401
+    with db.SessionLocal() as session:
+        user = session.scalar(select(User).where(User.email == "admin@example.com"))
+        assert user.locked_until == locked_at + timedelta(minutes=21 + 5)
+        assert (user.failed_login_count, user.first_failed_login_at) == (0, None)
+        assert user.additional_failed_login_times is None
+    clock["now"] = locked_at + timedelta(minutes=26)
+    assert right() == 200
+
+
+def test_sliding_window_keeps_recent_failures_when_the_oldest_expires(auth_client, auth_settings, monkeypatch) -> None:
+    from datetime import timedelta
+
+    from app import db
+    from app.api import auth as auth_api
+    from app.models import User, utcnow
+
+    admin = bootstrap_admin(auth_client)
+    monkeypatch.setattr(auth_settings, "auth_max_failed_logins", 5)
+    monkeypatch.setattr(auth_settings, "auth_failed_login_window_minutes", 15)
+    monkeypatch.setattr(auth_settings, "auth_lockout_minutes", 15)
+    start = utcnow()
+    now = start
+    monkeypatch.setattr(auth_api, "utcnow", lambda: now)
+
+    def attempt(minute: int, password: str = "wrong-password") -> int:
+        nonlocal now
+        now = start + timedelta(minutes=minute)
+        return _sign_in(auth_client, "admin@example.com", password)[0]
+
+    for minute in (0, 12, 13, 14, 15):
+        assert attempt(minute) == 401
+    with db.SessionLocal() as session:
+        user = session.get(User, admin["user"]["id"])
+        assert user.locked_until is None
+        assert user.failed_login_count == 4
+        assert user.first_failed_login_at == start + timedelta(minutes=12)
+
+    assert attempt(16) == 401  # Five failures in (1, 16], spanning two fixed windows.
+    assert attempt(30, "admin-password") == 401
+    assert attempt(31, "admin-password") == 200
+
+
+def test_lockout_starts_after_waiting_for_the_account_lock(auth_client, auth_settings, monkeypatch) -> None:
+    from datetime import timedelta
+
+    from app import db
+    from app.api import auth as auth_api
+    from app.models import User, utcnow
+
+    admin = bootstrap_admin(auth_client)
+    monkeypatch.setattr(auth_settings, "auth_max_failed_logins", 1)
+    now = utcnow()
+    monkeypatch.setattr(auth_api, "utcnow", lambda: now)
+    lock_account = auth_api._lock_account
+
+    def delayed_lock(session, user_id):
+        nonlocal now
+        user = lock_account(session, user_id)
+        now += timedelta(seconds=10)
+        return user
+
+    monkeypatch.setattr(auth_api, "_lock_account", delayed_lock)
+    assert _sign_in(auth_client, "admin@example.com", "wrong-password")[0] == 401
+    with db.SessionLocal() as session:
+        user = session.get(User, admin["user"]["id"])
+        assert user.locked_until == now + timedelta(minutes=auth_settings.auth_lockout_minutes)
+
+
+@pytest.mark.parametrize("field", ["auth_max_failed_logins", "auth_failed_login_window_minutes", "auth_lockout_minutes"])
+@pytest.mark.parametrize("value", [0, -1])
+def test_lockout_settings_must_be_positive(settings, field, value) -> None:
+    from app.config import Settings
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match=field):
+        Settings(database_url=settings.database_url, **{field: value})

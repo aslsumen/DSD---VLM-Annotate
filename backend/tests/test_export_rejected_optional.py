@@ -6,12 +6,15 @@ import csv
 import io
 import json
 import sqlite3
+from contextlib import closing
 from io import StringIO
 from pathlib import Path
 
 import pytest
 from alembic import command
 from alembic.config import Config
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
 from tests.test_dataset_export import _search_with_candidates
 from tests.test_export_formats import _export, _reviewed_dataset
 
@@ -97,7 +100,7 @@ def test_upgrade_marks_existing_exports_as_including_rejected(tmp_path, monkeypa
     config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
     database = tmp_path / "before.sqlite"
     monkeypatch.setattr(settings, "database_url", f"sqlite:///{database}")
-    command.upgrade(config, "b7f3e1a9c5d2")
+    command.upgrade(config, "a6d9c3e71b42")
     with sqlite3.connect(database) as conn:
         conn.execute(
             "INSERT INTO datasets (id, name, description, created_at, updated_at) "
@@ -118,10 +121,83 @@ def test_upgrade_marks_existing_exports_as_including_rejected(tmp_path, monkeypa
         assert conn.execute("SELECT include_rejected FROM dataset_exports WHERE id = 2").fetchone() == (0,)
         sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'dataset_exports'").fetchone()[0]
         assert "AUTOINCREMENT" in sql  # added in place, not rebuilt
-    command.downgrade(config, "b7f3e1a9c5d2")
+    command.downgrade(config, "a6d9c3e71b42")
     with sqlite3.connect(database) as conn:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(dataset_exports)")}
     assert "include_rejected" not in columns
+
+
+BEFORE, AFTER = "a6d9c3e71b42", "f4c7a2e9d1b6"
+
+
+@pytest.fixture
+def old_exports(tmp_path, monkeypatch, settings):
+    """A database just before the migration, with one export."""
+    config = Config()
+    config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
+    database = tmp_path / "exports.sqlite"
+    monkeypatch.setattr(settings, "database_url", f"sqlite:///{database}")
+    command.upgrade(config, BEFORE)
+    with closing(sqlite3.connect(database)) as conn, conn:
+        conn.execute(
+            "INSERT INTO datasets (id, name, description, created_at, updated_at) "
+            "VALUES (1, 'Old', '', '2026-01-01', '2026-01-01')"
+        )
+        conn.execute(
+            "INSERT INTO dataset_exports (id, dataset_id, format, status, include_unreviewed, "
+            "item_count, created_at) VALUES (1, 1, 'zip', 'ready', 0, 3, '2026-01-01')"
+        )
+    return config, database
+
+
+def test_offline_sql_marks_existing_exports_and_can_be_reverted(old_exports) -> None:
+    config, database = old_exports
+    with closing(sqlite3.connect(database)) as conn:
+        for migrate, start, end in ((command.upgrade, BEFORE, AFTER), (command.downgrade, AFTER, BEFORE)):
+            config.output_buffer = StringIO()
+            migrate(config, f"{start}:{end}", sql=True)
+            conn.executescript(config.output_buffer.getvalue())
+            assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == (end,)
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(dataset_exports)")}
+            assert ("include_rejected" in columns) == (end == AFTER)
+            if end == AFTER:
+                assert conn.execute("SELECT include_rejected FROM dataset_exports").fetchall() == [(1,)]
+
+
+@pytest.mark.parametrize(("direction", "statement"), [
+    ("upgrade", "ALTER TABLE dataset_exports ADD COLUMN include_rejected"),
+    ("upgrade", "UPDATE dataset_exports SET include_rejected"),
+    ("downgrade", "ALTER TABLE dataset_exports DROP COLUMN include_rejected"),
+])
+def test_interrupted_export_migration_can_be_run_again(old_exports, direction, statement) -> None:
+    config, database = old_exports
+    migrate, target = command.upgrade, AFTER
+    if direction == "downgrade":
+        command.upgrade(config, AFTER)
+        migrate, target = command.downgrade, BEFORE
+
+    def dump() -> list[str]:
+        with closing(sqlite3.connect(database)) as conn:
+            return list(conn.iterdump())
+
+    before, reached = dump(), []
+
+    def interrupt(_conn, _cursor, sql, *_rest) -> None:
+        if " ".join(sql.split()).startswith(statement):
+            reached.append(sql)
+            raise KeyboardInterrupt
+
+    event.listen(Engine, "after_cursor_execute", interrupt)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            migrate(config, target)
+    finally:
+        event.remove(Engine, "after_cursor_execute", interrupt)
+    assert reached
+    assert dump() == before
+    migrate(config, target)
+    with closing(sqlite3.connect(database)) as conn:
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == (target,)
 
 
 @pytest.mark.parametrize("include_rejected", [False, True])

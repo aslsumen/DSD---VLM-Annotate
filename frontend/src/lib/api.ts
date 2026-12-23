@@ -18,6 +18,8 @@ import type {
   Candidate,
   DatasetExport,
   DatasetMember,
+  EmailService,
+  EmailTestResult,
   ExportCreated,
   Health,
   InvitationCreated,
@@ -350,6 +352,10 @@ export const api = {
   getHealth: (signal?: AbortSignal): Promise<Health> =>
     request<Health>("/health", { signal }),
 
+  /** The same public route for signed-out pages: sends no session token. */
+  getPublicHealth: (signal?: AbortSignal): Promise<Health> =>
+    request<Health>("/health", { signal, token: "", expectedStatus: 200 }),
+
   listAdapters: (signal?: AbortSignal): Promise<AdaptersResponse> =>
     request<AdaptersResponse>("/adapters", { signal }),
 
@@ -566,6 +572,17 @@ export const api = {
   /** Admin-only verified benchmarks + plug-and-play adapter evaluation contract. */
   getAdminBenchmarks: (signal?: AbortSignal): Promise<AdminBenchmarks> =>
     request<AdminBenchmarks>("/admin/benchmarks", { signal }),
+
+  /** Administrator Email page: delivery settings (read-only) and the outbox. */
+  getEmailService: (signal?: AbortSignal): Promise<EmailService> =>
+    request<EmailService>("/admin/email", { signal }),
+
+  /** Sends one email now, bypassing the queue; errors carry a safe diagnostic. */
+  sendTestEmail: (to: string): Promise<EmailTestResult> =>
+    request<EmailTestResult>("/admin/email/test", { method: "POST", body: { to } }),
+
+  clearFailedEmails: (): Promise<{ removed: number }> =>
+    request<{ removed: number }>("/admin/email/failed", { method: "DELETE" }),
 
   /**
    * Probe used at start-up: succeeds when the deployment does not require a

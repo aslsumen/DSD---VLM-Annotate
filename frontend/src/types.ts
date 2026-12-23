@@ -19,6 +19,54 @@ export interface Health {
   environment: string;
   database: string;
   adapter: string;
+  /** Whether this server emails invitations and password-reset links (absent on older servers). */
+  email_delivery?: boolean;
+}
+
+/** `GET /api/v1/admin/email`: the settings the API runs with (never the SMTP password) and the outbox. */
+export interface EmailService {
+  enabled: boolean;
+  backend: "disabled" | "smtp" | "console" | "custom";
+  /** `package.module:Class` of a custom sender. */
+  custom_backend: string | null;
+  mail_from: string | null;
+  public_url: string | null;
+  smtp: {
+    host: string;
+    port: number;
+    security: "starttls" | "ssl" | "none";
+    username: string | null;
+    timeout_seconds: number;
+  } | null;
+  max_attempts: number;
+  templates_overridden: boolean;
+  queue: { pending: number; sending: number; failed: number };
+  /** The oldest email due now; null when none is due. */
+  oldest_due_at: string | null;
+  /** Start of the oldest sending attempt past the recovery timeout. */
+  stuck_since: string | null;
+  /** A pending email is late or a sending attempt may be stuck. */
+  delivery_late: boolean;
+  /** Emails that failed at least once, latest first. Their links are never returned. */
+  issues: EmailIssue[];
+}
+
+export interface EmailIssue {
+  id: number;
+  kind: string;
+  recipient: string;
+  status: "pending" | "sending" | "failed";
+  attempts: number;
+  last_error: string;
+  updated_at: string;
+  /** When a pending email is tried again. */
+  next_attempt_at: string | null;
+}
+
+/** `POST /api/v1/admin/email/test`. */
+export interface EmailTestResult {
+  to: string;
+  sender: string;
 }
 
 /** `GET /api/v1/adapters`. */
@@ -305,8 +353,10 @@ export interface InvitationCreated {
   email: string;
   role: UserRole;
   expires_at: string;
-  /** Returned once: no mail transport exists yet, so the inviter shares the link. */
+  /** Returned once. Without email delivery the inviter shares the link; with it, it is a fallback. */
   token: string;
+  /** `queued`: an invitation email is waiting for delivery. Absent on older servers, like `not_configured`. */
+  email_delivery?: "queued" | "not_configured";
 }
 
 /** `POST /auth/password-reset/links` (Administrator only; shown once). */

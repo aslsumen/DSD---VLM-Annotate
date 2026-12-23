@@ -42,7 +42,9 @@ erDiagram
 | password_hash | text | not null (PBKDF2-HMAC-SHA256, 260,000 iterations, per-user salt; `backend/app/security.py`) |
 | role | enum | `administrator`, `annotator`, `dataset_admin`; **global** |
 | status | enum | `active`, `deactivated` (USR-7) |
-| failed_sign_ins | int | default 0; reset on success |
+| failed_login_count | int | Number of failures in the window at the last update, initially 0 |
+| first_failed_login_at | timestamptz | Oldest retained failure, nullable |
+| additional_failed_login_times | JSON | Remaining failure timestamps in UTC (ISO 8601), nullable |
 | locked_until | timestamptz | nullable (NFR-14) |
 | created_at, updated_at | timestamptz | not null |
 
@@ -284,9 +286,29 @@ database that predates it remains an explicit `alembic upgrade head`.
 - `user_sessions.last_activity_at`: backfilled from `last_seen_at`; authenticated requests update it on a throttled interval. A session idle beyond `VLM_SESSION_INACTIVITY_TIMEOUT_SECONDS` (default 7200) is revoked on the next request with 401 `SESSION_INACTIVITY_EXPIRED`.
 - Search `reviewed_total` and candidate `review_state`/filters are caller-scoped. Exports consolidate the latest annotation per candidate by `reviewed_at` and include `annotation_count` with no reviewer PII.
 
+## 2026-12-23 update — sliding sign-in window (NFR-14)
+
+Each failed sign-in outside a lock removes failures at least `VLM_AUTH_FAILED_LOGIN_WINDOW_MINUTES` old
+(default 15) and records the new attempt. All unexpired failures stay in one ordered history, including
+identical ones and, after the clock moves back, future ones. A future failure counts only when the clock
+reaches it. For a threshold of N, the history holds fewer than N timestamps while the clock runs forward. It never
+holds more than 10 × N (50 by default): one more failure locks the account, so none is silently forgotten.
+
+A lock clears the history and sets `locked_until`. A successful sign-in, password reset or
+reactivation also clears the history. Attempts during a lock leave it unchanged.
+
+An unreadable `first_failed_login_at` or `additional_failed_login_times` value does not prevent the account
+from loading. When counting a failure, the server logs a warning and ignores damaged entries. Valid
+timestamps and active locks still apply. The next counted failure, successful sign-in, password reset or
+reactivation rewrites the history, repairing it.
+
+Migration `c5e8a2d4f6b1` adds the first timestamp after `f3b86d0c7e15`. Migration `a6d9c3e71b42` adds
+the remaining timestamps and drops undated failures from the count. Both preserve existing locks. Each one runs in
+a single transaction on SQLite too, so an interrupted upgrade or downgrade changes nothing and can be run again.
+
 ## 2026-12-22 update — rejected candidates in exports are optional (EXP-2)
 
-- Migration `f4c7a2e9d1b6_export_include_rejected` (after `b7f3e1a9c5d2`) adds `dataset_exports.include_rejected`
+- Migration `f4c7a2e9d1b6_export_include_rejected` (after `a6d9c3e71b42`) adds `dataset_exports.include_rejected`
   (boolean, not null, server default false) with a plain `ADD COLUMN`, so the table keeps AUTOINCREMENT. Existing
   rows are set to `true`: every export built before this revision contained the rejected candidates.
 
@@ -306,3 +328,27 @@ database that predates it remains an explicit `alembic upgrade head`.
   `finished_at`; no new search columns are required.
 - `dataset_exports.format` now accepts `zip`, `openlabel`, `activitynet`, `thumos` (stored in the existing
   non-native enum/varchar column). Existing `zip` rows remain the OpenLABEL bundle.
+
+## 2026-12-22 update — email outbox
+
+- Migration `c6e2a8f4b1d3_email_outbox` (after `b7f3e1a9c5d2`) adds `email_outbox`: `id` (AUTOINCREMENT), `kind`
+  (`invitation`, `password_reset`), `recipient`, `subject`, `body_text`, `body_html`, `status` (`pending`,
+  `sending`, `failed`), `attempts`, `next_attempt_at`, `expires_at`, `last_error`, `created_at`, `updated_at`; index
+  `ix_email_outbox_due (status, next_attempt_at)`. Migration `d81f4b52a7ce` adds nullable `token_hash` to match
+  the invitation or reset record. It recovers existing hashes from unambiguous links, marks unidentifiable
+  messages as failed and removes links from legacy subjects.
+- Accepting an invitation or revoking reset links removes outstanding messages in the same transaction.
+  The worker checks the matching record, account, recipient and expiry before delivery. Only the worker
+  holding the current attempt number may reschedule, fail or remove a claimed row.
+- A row is written in the same transaction as the invitation or reset token it announces, and only while
+  `VLM_EMAIL_BACKEND` is set. The worker deletes it once delivered. A row given up (expired link, refused recipient,
+  attempts exhausted) keeps its metadata and `last_error` but loses both bodies and the token hash.
+- Migration `e92bc34a1f08` replaces legacy provider messages in `last_error` with a generic diagnostic.
+  It preserves reservation times, retry dates and all queue states. Downgrading cannot restore the original
+  messages. New failures store a predefined diagnostic and, when available, a numeric SMTP error code.
+- Migration `f3b86d0c7e15` adds nullable `transport_started_at`, set in the transaction that rechecks the
+  reservation and the link just before the sender runs, and cleared by the next claim. A `sending` row not renewed
+  for 10 minutes returns to `pending` if it is null; otherwise the row becomes `failed`, because the mail server may
+  already have the message. The upgrade marks all pre-existing `sending` rows as `failed` with an unknown
+  delivery outcome and erases their bodies and token hashes. It preserves `pending` rows.
+  The migrations that change the `email_outbox` schema run in one transaction on SQLite too.

@@ -94,9 +94,16 @@ def test_reactivated_account_signs_in_and_keeps_its_datasets(auth_client) -> Non
     )
     assert added.status_code == 201
 
+    for _ in range(2):
+        assert _login(auth_client, "ana@example.com", "wrong-password").status_code == 401
     _patch(auth_client, admin["access_token"], ana["user"]["id"], is_active=False)
     response = _patch(auth_client, admin["access_token"], ana["user"]["id"], is_active=True)
     assert response.json()["is_active"] is True
+
+    with db.SessionLocal() as database:
+        user = database.get(User, ana["user"]["id"])
+        assert user.failed_login_count == 0
+        assert user.first_failed_login_at is user.additional_failed_login_times is None
 
     session = _login(auth_client, "ana@example.com")
     assert session.status_code == 200
@@ -415,7 +422,7 @@ def test_failed_deactivation_rolls_back_every_revocation(auth_client) -> None:
 
 
 def test_disabled_account_login_precedence(auth_client) -> None:
-    """Wrong password stays neutral (and counts toward the lockout); the lockout wins over the disabled state."""
+    """Wrong password stays neutral (and counts toward the lockout); a locked account stays neutral too."""
     admin = bootstrap_admin(auth_client)
     token = admin["access_token"]
     ana = _invite(auth_client, token, "ana@example.com")
@@ -425,8 +432,9 @@ def test_disabled_account_login_precedence(auth_client) -> None:
     for _ in range(3):  # auth_max_failed_logins in the test settings
         wrong = _login(auth_client, "ana@example.com", "wrong-password")
         assert (wrong.status_code, wrong.json()["code"]) == (401, "INVALID_CREDENTIALS")
+    # Locked: the right password gets the neutral answer, not the disabled state (NFR-14).
     locked = _login(auth_client, "ana@example.com")
-    assert (locked.status_code, locked.json()["code"]) == (429, "ACCOUNT_LOCKED")
+    assert (locked.status_code, locked.json()["code"]) == (401, "INVALID_CREDENTIALS")
 
     # Reactivation clears the lockout, so the person can sign in at once.
     assert _patch(auth_client, token, ana["user"]["id"], is_active=True).status_code == 200

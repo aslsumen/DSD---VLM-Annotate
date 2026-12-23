@@ -71,7 +71,7 @@ At start-up the app verifies the session or anonymously checks access to `GET /a
 
 - **Sign in** (`POST /auth/login`) stores the session token in `localStorage`
   (`vlm-annotate.api-token`) and sends it as `Authorization: Bearer <token>`.
-  Wrong credentials always show the same message (NFR-14).
+  Wrong credentials and a locked account always show the same message (NFR-14).
 - **Session checks.** The browser checks `/auth/me` 30 seconds after the previous check settles.
   Checks time out after 10 seconds of active browser time. A verified role change updates the route
   guards. A current authenticated 401 ends the session and stops protected requests and polling.
@@ -88,10 +88,15 @@ At start-up the app verifies the session or anonymously checks access to `GET /a
 - **Tabs.** A tab closes its workspace when the shared token is removed. A new token opens a
   workspace after successful verification. Other tabs show sign-in after a shared sign-out,
   including in development. Refreshing without a stored token repeats the anonymous access check.
-- **Invitations** (Users page): no mail transport exists yet, so the invitation
-  link is shown once to the inviter. `#/invite/:token` creates the account
+- **Invitations** (Users page): when the server sends emails (`VLM_EMAIL_BACKEND`), the
+  "Invitation created" dialog confirms the email is queued for delivery. With email disabled,
+  it asks the inviter to share the link. Either way the link is shown
+  once. `#/invite/:token` creates the account
   (full name + password, at least 8 characters); used or expired links show an
   explicit message (NFR-11, 48 h).
+- **Forgot password** (`#/forgot-password`): reads `email_delivery` from the public
+  `GET /health`. With email it shows a form, then "Check your email" (same answer for
+  unknown addresses). Without email it explains that an Administrator shares the link.
 - **First administrator**: created with `POST /auth/bootstrap` and
   `VLM_BOOTSTRAP_TOKEN` (see the installation manual); there is no UI for it.
 - **Roles**: Administrators and Dataset Administrators see Export and Users,
@@ -116,6 +121,7 @@ Dataset Administrators and Annotators see their memberships. The server checks e
 | `#/workspace/datasets/:id/searches/:searchId/review` | Read candidates from the selected search and save decisions through `PUT /candidates/{id}/annotation`. |
 | `#/export` | Managers see the dataset export availability notice. Project ZIP export remains available through the legacy project API. Accepted candidates are always exported; **Include rejected candidates as negatives** (`include_rejected`, off by default, EXP-2) and **Include unreviewed candidates** add the others, and the export list tags exports that hold them. |
 | `#/users` | Manage invitations and list users. Administrators see every account and can change, deactivate or reset it. Dataset Administrators see Dataset Administrators and Annotators, read-only. Annotators have no Users page. |
+| `#/email` | Administrators only. Shows the email settings from `GET /admin/email` (read-only, never the SMTP password), the queue and latest failures, warns about overdue and stuck deliveries, tests the sender (`POST /admin/email/test`, API log only in console mode) and asks for confirmation before clearing all given-up emails (`DELETE /admin/email/failed`). Polls every 5 s while emails are waiting. |
 
 Legacy project links and pre-cutover dataset/search bookmarks open the dataset list. Project IDs, action IDs, dataset IDs and search IDs belong to separate namespaces. This change does not convert legacy records.
 

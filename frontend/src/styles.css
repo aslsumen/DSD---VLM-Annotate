@@ -1232,6 +1232,32 @@ textarea.input {
   max-width: 420px;
 }
 
+/* Administrator Email page */
+.email-page {
+  gap: 32px;
+}
+.email-facts {
+  padding: 14px 16px;
+}
+.mono {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  overflow-wrap: anywhere;
+}
+.email-test {
+  align-items: center;
+  flex-wrap: wrap;
+}
+.email-test .input {
+  max-width: 360px;
+}
+.email-issue__recipient,
+.email-issue__error {
+  overflow-wrap: anywhere;
+}
+.email-issue__error {
+  min-width: 220px;
+}
+
 .card-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));

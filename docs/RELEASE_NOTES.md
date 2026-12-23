@@ -4,7 +4,67 @@
 
 The release candidate on `main` (branch `fix/audit-remediation` merged after the Session-3 merge `1896816`) closes the
 independent audit findings and prepares the remaining course deliverables as Markdown. It is a **self-hosted/local
-MVP**: no managed cloud deployment, mail transport or full Verifier workflow is included.
+MVP**: no managed cloud deployment, bundled mail server or full Verifier workflow is included.
+
+### Email delivery (USR-5, USR-6, 2026-12-22)
+
+- The app can now **email invitations and password-reset links** through the deploying organisation's own mail
+  server (SMTP: Microsoft 365, Google Workspace, Amazon SES, Postfix...). It ships no mail server. Email is **off by
+  default** (`VLM_EMAIL_BACKEND=disabled`), and nothing changes until it is configured (INSTALLATION_MANUAL §5.3).
+- With email on, the invitation dialog confirms queuing and still shows the link once
+  as a fallback. **Forgot password?** becomes a form: people receive a 30-minute single-use link. The answer is
+  the same for unknown addresses and is sent before the account is looked up, so its timing reveals nothing (#99).
+- Requests never wait for the mail server: emails are queued in the new `email_outbox` table (migration
+  `c6e2a8f4b1d3`) and sent by the worker, with retries and backoff. Migration `d81f4b52a7ce` associates each
+  message with its link so the worker can skip expired or revoked links. Migration `e92bc34a1f08`
+  permanently removes raw provider errors from the queue. See INSTALLATION_MANUAL §5.3.
+- Operators check their settings with `python -m app.cli send-test-email --to ...` and the queue with
+  `python -m app.cli email-status`. Administrators also have an **Email** page (`#/email`): the settings in
+  read-only form, queue counts and recent failures from one snapshot, warnings for overdue or stuck deliveries,
+  a sender test and confirmation before clearing given-up emails. `GET /api/v1/health` reports `email_delivery`. Wording and branding can be
+  changed with `VLM_EMAIL_TEMPLATE_DIR`; an HTTP mail API can be plugged in as a custom sender class.
+- Incomplete settings stop the API and the worker at startup with a message naming the missing variable.
+  Settings validation hides input values, and database errors hide SQL parameters containing email bodies.
+- Custom invitation and password-reset templates must include `$link` in each text and HTML body.
+  Reset emails now show the UTC expiry time (`$expires`). Existing templates can still use `$lifetime`.
+- A failed SMTP `QUIT` after the relay accepts a message no longer triggers another delivery.
+- Custom senders must complete delivery synchronously. A coroutine or a generator counts as a failed attempt.
+  An unfinished `Future` or `Task`, or a cancelled send, may already have delivered the email: it is given up
+  with an unknown outcome, and the worker continues with the next one. SMTP configuration rejects blank hosts and incomplete login credentials.
+- The invitation dialog displays the server's expiry date. Test emails explain that queued
+  invitations and password resets require a running worker.
+- Just before sending, the worker checks again that it still holds the email and that the link works, then
+  records the start of the send (migration `f3b86d0c7e15`). No other worker sends the email after that. If the
+  worker stops or hangs mid-send, the email is given up with an unknown outcome instead of being sent twice.
+  An interrupted attempt counts toward `VLM_EMAIL_MAX_ATTEMPTS`. Stopping the worker finishes the current email
+  and leaves the others queued. The log counts the sends that never returned.
+- An interrupted email migration on SQLite leaves the database unchanged and can be run again.
+- `VLM_PUBLIC_URL` is fully checked at startup (host, port 1–65535, path), with IPv6
+  addresses and path prefixes supported. A prefixed deployment must also route `/assets/*` and
+  `/api/v1/*` at the origin root (INSTALLATION_MANUAL §5.3).
+
+### Sign-in lockout no longer reveals which accounts exist (NFR-14, AT-09, 2026-12-23)
+
+- A locked account used to answer `429 ACCOUNT_LOCKED` while an unknown email always answered `401`, so six
+  wrong attempts showed whether an account existed. A locked account now gets the same `401 INVALID_CREDENTIALS`
+  as an unknown email or a wrong password, with the same body, after the same password check. The
+  `ACCOUNT_LOCKED` code is gone. Attempts during the block are not counted, so they cannot extend it.
+- The sign-in page explains that repeated failures can temporarily block sign-in. The message applies even
+  when administrators change the thresholds.
+- By default, **5 failures in a sliding 15-minute window block sign-in for 15 minutes**. Each failure expires
+  independently when it reaches the configured window length. All three settings must be positive integers:
+  at most 100 failures and 10080 minutes (7 days). **A larger value now stops the server at startup.**
+- After a backward clock correction, the server keeps every future failure. Each one counts only once the clock
+  reaches it. An account with more than 10 times the allowed failures in its history is locked.
+- Sign-in waits up to 5 seconds per database lock. A timeout rolls back the entire attempt, including any
+  changes to failure history. SQLite returns `503 SIGN_IN_BUSY` for every email. PostgreSQL returns the
+  neutral `401 INVALID_CREDENTIALS` even if the timeout occurs while writing the history or session.
+- A damaged first timestamp or list of failures no longer blocks sign-in or the users list. The next
+  successful sign-in or counted failure repairs the history.
+- Run `alembic upgrade head` from `backend/`. Migrations `c5e8a2d4f6b1` and `a6d9c3e71b42` preserve active locks.
+  The upgrade keeps the first failure if its timestamp is known and discards undated failures. If it is
+  interrupted, the database is unchanged and the command can be run again. To generate a SQL script for
+  these two migrations, run `alembic upgrade f3b86d0c7e15:a6d9c3e71b42 --sql`.
 
 ### Exports: rejected candidates are optional (EXP-2, 2026-12-22)
 
@@ -45,7 +105,7 @@ MVP**: no managed cloud deployment, mail transport or full Verifier workflow is 
   page (`PATCH /api/v1/auth/users/{id}`, Administrator only). Deactivation revokes every open session and reset link
   at once; sign-in then answers `403 ACCOUNT_DISABLED` ("This account has been deactivated…"). A role change applies
   on the person's next request; an already-open workspace shows it within about 30 seconds. A deactivated account
-  inside a lockout window still answers `429 ACCOUNT_LOCKED` first; reactivation clears the lockout. Dataset memberships and review decisions are kept. An Administrator cannot change
+  inside a lockout window still gets the neutral sign-in failure first; reactivation clears the lockout. Dataset memberships and review decisions are kept. An Administrator cannot change
   their own account (`409 CANNOT_CHANGE_OWN_ACCOUNT`) and the last active Administrator cannot be demoted or
   deactivated (`409 LAST_ADMINISTRATOR`). No database migration is needed (`users.is_active` already existed).
 - Dataset Administrators can now **see the Users list**, read-only and limited to Dataset Administrators and
