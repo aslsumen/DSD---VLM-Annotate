@@ -165,10 +165,11 @@ timing differences. During a lock, even a correct password receives this respons
 neither count nor extend it. Outside a lock, a wrong password counts even on a deactivated account, and a
 correct password on that account receives `403 ACCOUNT_DISABLED`. The API no longer returns `ACCOUNT_LOCKED`.
 
-Sign-in waits at most 5 seconds for a database lock, then rolls back without evaluating the attempt. On SQLite,
-which has one lock for all writers, every email, known or not, then receives `503 SIGN_IN_BUSY`. On PostgreSQL, a
-lock held on one account gives the neutral `401`, because an unknown email has no row to wait for. The server logs
-a warning in both cases. Even a correct password is refused, so an uncounted attempt reveals nothing.
+Sign-in allows up to 5 seconds per database lock acquisition. A lock timeout rolls back the transaction,
+leaving failure history unchanged and creating no session. On SQLite, contention for the single writer
+returns `503 SIGN_IN_BUSY` for every email. On PostgreSQL, timeouts during account lookup, row locking,
+failure recording or session creation all return the same `401 INVALID_CREDENTIALS` as an unknown email.
+The server logs a warning in both cases.
 
 A role is read from the database on every request, so a role change applies server-side at once; the SPA re-reads `GET /auth/me` every 30 s (`SESSION_CHECK_INTERVAL`), so an open workspace shows the new role's navigation within about 30 s. Enforcement is behind `VLM_AUTH_REQUIRED` (default **`true`** since 2026-12-19; open local mode is explicit opt-out, so a fresh dev demo
 remains open): when enabled, the **auth, dataset and search** routes reject anonymous calls with

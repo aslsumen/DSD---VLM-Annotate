@@ -11,9 +11,10 @@ import pytest
 from app import db
 from app.api import auth
 from app.config import Settings
-from app.models import User, utcnow
+from app.models import User, UserSession, utcnow
 from pydantic import ValidationError
-from sqlalchemy import text
+from sqlalchemy import event, select, text
+from sqlalchemy.exc import OperationalError
 from tests.conftest import auth_header, bootstrap_admin
 
 EMAIL = "admin@example.com"
@@ -182,8 +183,6 @@ def test_a_short_wait_for_another_writer_still_counts_the_failure(auth_client, u
 
 
 def test_other_database_errors_are_not_reported_as_contention(auth_client, user_id, monkeypatch) -> None:
-    from sqlalchemy.exc import OperationalError
-
     def broken(*_args):
         raise OperationalError("SELECT", {}, sqlite3.OperationalError("disk I/O error"))
 
@@ -196,8 +195,6 @@ def test_other_database_errors_are_not_reported_as_contention(auth_client, user_
 def test_a_postgresql_row_lock_timeout_answers_like_an_unknown_email(
     auth_client, user_id, monkeypatch, attribute
 ) -> None:
-    from sqlalchemy.exc import OperationalError
-
     timeout = type("LockNotAvailable", (Exception,), {attribute: "55P03"})()
 
     def busy_row(*_args):
@@ -210,6 +207,68 @@ def test_a_postgresql_row_lock_timeout_answers_like_an_unknown_email(
     known = _login(auth_client, password=PASSWORD)
     assert (known.status_code, known.json()) == (unknown.status_code, unknown.json())
     assert known.status_code == 401
+
+
+@pytest.mark.parametrize(("statement", "password"), [
+    ("SELECT users.", "wrong-password"),
+    ("UPDATE users SET", "wrong-password"),
+    ("INSERT INTO user_sessions", PASSWORD),
+])
+def test_postgresql_sign_in_timeout_rolls_back_the_whole_attempt(
+    auth_client, user_id, monkeypatch, caplog, statement, password
+):
+    unknown = _login(auth_client, "nobody@example.com")
+    assert _login(auth_client).status_code == 401
+    before = _user(user_id)
+    with db.SessionLocal() as session:
+        sessions = session.scalars(select(UserSession.id)).all()
+    timeout = type("LockNotAvailable", (Exception,), {"sqlstate": "55P03"})()
+    reached = []
+
+    def interrupt(_conn, _cursor, sql, *_args):
+        if sql.startswith(statement):
+            reached.append(statement)
+            raise OperationalError(statement, {}, timeout)
+
+    # Keep the session open so request cleanup cannot hide a missing rollback.
+    with db.SessionLocal() as session, monkeypatch.context() as patch:
+        patch.setitem(auth_client.app.dependency_overrides, auth.get_db, lambda: session)
+        patch.setattr(db.engine.dialect, "name", "postgresql")
+        patch.setattr(auth, "bounded_lock_wait", lambda *_args: nullcontext())
+        event.listen(db.engine, "after_cursor_execute", interrupt)
+        try:
+            response = _login(auth_client, password=password)
+        finally:
+            event.remove(db.engine, "after_cursor_execute", interrupt)
+        assert reached == [statement]
+        assert not session.in_transaction()
+    assert (response.status_code, response.json()) == (unknown.status_code, unknown.json())
+    assert not response.headers.get("set-cookie")
+    assert EMAIL not in caplog.text and password not in caplog.text
+    after = _user(user_id)
+    assert (after.failed_login_count, after.first_failed_login_at) == (1, before.first_failed_login_at)
+    with db.SessionLocal() as session:
+        assert session.scalars(select(UserSession.id)).all() == sessions
+    assert _login(auth_client, password=PASSWORD).status_code == 200
+
+
+def test_other_sign_in_write_errors_propagate(auth_client, user_id, monkeypatch):
+    def broken_commit(_session):
+        raise OperationalError("COMMIT", {}, sqlite3.OperationalError("disk I/O error"))
+
+    monkeypatch.setattr(db.SessionLocal.class_, "commit", broken_commit)
+    with pytest.raises(OperationalError, match="disk I/O error"):
+        _login(auth_client)
+
+
+def test_login_does_not_read_again_after_committing_the_session(auth_client, user_id, monkeypatch):
+    with db.SessionLocal() as session:
+        monkeypatch.setitem(auth_client.app.dependency_overrides, auth.get_db, lambda: session)
+        response = _login(auth_client, password=PASSWORD)
+        assert response.status_code == 200
+        assert response.json()["user"]["id"] == user_id
+        # A refresh after commit would have opened another transaction.
+        assert not session.in_transaction()
 
 
 # --- damaged stored history --------------------------------------------------------

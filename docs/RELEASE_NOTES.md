@@ -19,8 +19,9 @@ MVP**: no managed cloud deployment, mail transport or full Verifier workflow is 
   at most 100 failures and 10080 minutes (7 days). **A larger value now stops the server at startup.**
 - After a backward clock correction, the server keeps future failures separately so earlier attempts
   cannot displace them. They count only once the clock reaches them.
-- Sign-in waits at most 5 seconds for a busy database. On SQLite it then answers `503 SIGN_IN_BUSY` for every
-  email, so the answer does not reveal whether the account exists.
+- Sign-in waits up to 5 seconds per database lock. A timeout rolls back the entire attempt, including any
+  changes to failure history. SQLite returns `503 SIGN_IN_BUSY` for every email. PostgreSQL returns the
+  neutral `401 INVALID_CREDENTIALS` even if the timeout occurs while writing the history or session.
 - A damaged first timestamp or list of failures no longer blocks sign-in or the users list. The next
   successful sign-in or counted failure repairs the history.
 - Run `alembic upgrade head` from `backend/`. Migrations `c5e8a2d4f6b1` and `a6d9c3e71b42` preserve active locks.

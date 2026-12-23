@@ -132,30 +132,24 @@ def _invalid_credentials() -> ApiError:
 SIGN_IN_LOCK_WAIT_SECONDS = 5.0
 
 
-def _lock_for_sign_in(session: Session, user_id: int | None) -> User | None:
-    """``_lock_account`` with a bounded wait whose failure does not reveal the account.
+def _verify_for_sign_in(session: Session, email: str, password: str) -> tuple[User, bool]:
+    """Check one password before locking and reload the account under the lock."""
+    # PostgreSQL keeps SET LOCAL through commit. SQLite must restore the pooled
+    # connection's timeout before commit, once we hold the database write lock.
+    with bounded_lock_wait(session, SIGN_IN_LOCK_WAIT_SECONDS):
+        user = session.scalar(select(User).where(User.email == email))
+        checked_hash = user.password_hash if user is not None else DUMMY_PASSWORD_HASH
+        valid = verify_password(password, checked_hash)
+        if user is None:
+            # Unknown emails must wait for SQLite's single writer too.
+            reserve_sqlite_writer(session)
+        else:
+            user = _lock_account(session, user.id)
 
-    SQLite has one lock for all writers, so an unknown email (``None``) waits for it too
-    and everyone gets the same 503. A PostgreSQL row lock exists only for a known account:
-    its timeout gets the answer an unknown email gets. The attempt is then not evaluated,
-    even with the right password, so not recording it gives no free guess.
-    """
-    try:
-        with bounded_lock_wait(session, SIGN_IN_LOCK_WAIT_SECONDS):
-            if user_id is None:
-                reserve_sqlite_writer(session)
-                return None
-            return _lock_account(session, user_id)
-    except DBAPIError as exc:
+    if user is None or user.password_hash != checked_hash:
         session.rollback()
-        if not is_lock_timeout(exc):
-            raise
-        logger.warning("sign-in not evaluated: no database lock within %ss", SIGN_IN_LOCK_WAIT_SECONDS)
-        if session.get_bind().dialect.name == "sqlite":
-            raise ApiError(
-                503, "SIGN_IN_BUSY", "sign-in is temporarily unavailable; try again in a moment"
-            ) from exc
-        raise _invalid_credentials() from exc
+        raise _invalid_credentials()
+    return user, valid
 
 
 def _stored_failures(user: User) -> list[datetime]:
@@ -289,37 +283,37 @@ def login(
 ) -> LoginResponse:
     settings = request.app.state.settings
     email = normalise_email(payload.email)
-    user = session.scalar(select(User).where(User.email == email))
+    try:
+        user, valid = _verify_for_sign_in(session, email, payload.password)
+        # Password verification and waiting for the account lock can cross a boundary.
+        now = utcnow()
+        if user.locked_until is not None and user.locked_until > now:
+            # Attempts during the block are not counted, so it cannot be extended.
+            raise _invalid_credentials()
+        if not valid:
+            _count_failed_login(user, settings, now)
+            session.commit()
+            raise _invalid_credentials()
 
-    # NFR-14: use one password check and the same response for all three failures.
-    if user is None:
-        verify_password(payload.password, DUMMY_PASSWORD_HASH)
-        _lock_for_sign_in(session, None)
+        if not user.is_active:
+            raise ApiError(403, "ACCOUNT_DISABLED", "this account is disabled")
+
+        _clear_failed_logins(user)
+        token, expires_at = _issue_session(session, user, settings.auth_session_hours)
+    except DBAPIError as exc:
         session.rollback()
-        raise _invalid_credentials()
+        if not is_lock_timeout(exc):
+            raise
+        logger.warning("sign-in rolled back: no database lock within %ss", SIGN_IN_LOCK_WAIT_SECONDS)
+        if session.get_bind().dialect.name == "sqlite":
+            raise ApiError(
+                503, "SIGN_IN_BUSY", "sign-in is temporarily unavailable; try again in a moment"
+            ) from exc
+        # A PostgreSQL lock may affect only an existing account or session.
+        raise _invalid_credentials() from exc
 
-    # Keep the expensive password check outside the SQLite write lock.
-    checked_hash = user.password_hash
-    valid = verify_password(payload.password, checked_hash)
-    user = _lock_for_sign_in(session, user.id)
-    if user is None or user.password_hash != checked_hash:
-        raise _invalid_credentials()
-    # Password verification and waiting for the account lock can cross a boundary.
-    now = utcnow()
-    if user.locked_until is not None and user.locked_until > now:
-        # Attempts during the block are not counted, so it cannot be extended.
-        raise _invalid_credentials()
-    if not valid:
-        _count_failed_login(user, settings, now)
-        session.commit()
-        raise _invalid_credentials()
-
-    if not user.is_active:
-        raise ApiError(403, "ACCOUNT_DISABLED", "this account is disabled")
-
-    _clear_failed_logins(user)
-    token, expires_at = _issue_session(session, user, settings.auth_session_hours)
-    session.refresh(user)
+    # SessionLocal keeps the locked account snapshot after commit. A fresh query
+    # here could fail after the session has already been created.
     return _login_response(user, token, expires_at)
 
 
