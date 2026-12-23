@@ -154,9 +154,10 @@ locks the account for `VLM_AUTH_LOCKOUT_MINUTES`. The defaults are 5 attempts, a
 15-minute lock. The server evaluates both time limits after acquiring the account lock.
 
 A failure dated after the server's current time (the clock was moved back, or another server's clock is ahead)
-does not count yet. The server retains up to `VLM_AUTH_MAX_FAILED_LOGINS - 1` future failures separately
-from the current window, keeping the nearest ones first. They count once the clock reaches them, until they
-expire. A lock keeps its original end time, so moving the clock back extends the wait by the same amount.
+does not count yet. The server keeps every such failure, and each one counts once the clock reaches it, until
+it expires. An account that would hold more than 10 × `VLM_AUTH_MAX_FAILED_LOGINS` unexpired failures, which
+takes repeated backward clock steps, is locked instead of losing one. A failure that has expired when a later
+one is recorded is removed for good, even if the clock then moves back. A lock keeps its original end time, so moving the clock back extends the wait by the same amount.
 A password reset or a reactivation clears the lock.
 
 `POST /auth/login` returns the same `401 INVALID_CREDENTIALS` body for an unknown email, a wrong password

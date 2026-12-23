@@ -76,7 +76,7 @@ def _history_processor(process: Any) -> Any:
     def lenient(value: Any) -> Any:
         try:
             return process(value)
-        except (TypeError, ValueError, OverflowError):
+        except (TypeError, ValueError, OverflowError, RecursionError):
             return value
 
     return lenient

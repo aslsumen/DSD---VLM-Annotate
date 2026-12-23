@@ -112,7 +112,43 @@ def test_forward_recovery_expires_old_failures(auth_client, user_id, clock) -> N
     assert user.additional_failed_login_times is None and user.locked_until is None
 
 
-def test_mixed_failures_are_bounded_and_keep_the_current_ones(settings, clock) -> None:
+@pytest.mark.parametrize("originals", [(0, 10, 20, 30), (0, 0, 0, 0)], ids=["distinct", "identical"])
+@pytest.mark.parametrize("second_step", [-200, -100], ids=["two_steps_back", "one_step_back"])
+def test_repeated_backward_clock_steps_forget_no_failure(
+    auth_client, auth_settings, user_id, clock, monkeypatch, originals, second_step
+) -> None:
+    monkeypatch.setattr(auth_settings, "auth_max_failed_logins", 5)
+    start = clock.now
+    for offset in (*originals, -100, second_step):
+        clock.now = start + timedelta(milliseconds=offset)
+        assert _login(auth_client).status_code == 401
+        assert _user(user_id).locked_until is None
+    # The attempts before the start have expired, the four original ones have not.
+    clock.now = start + timedelta(milliseconds=899_950)
+    assert _login(auth_client).status_code == 401
+    assert _user(user_id).locked_until == clock.now + timedelta(minutes=5)
+    assert _login(auth_client, password=PASSWORD).status_code == 401
+
+
+def test_a_full_history_locks_instead_of_forgetting(auth_client, user_id, clock, caplog) -> None:
+    limit = auth.FAILURE_HISTORY_FACTOR * 3  # the threshold of the test settings
+    start = clock.now
+    for step in range(limit):  # One failure after each backward step: never three in a window.
+        clock.now = start - timedelta(hours=step)
+        assert _login(auth_client).status_code == 401
+    user = _user(user_id)
+    assert user.locked_until is None and user.failed_login_count == 1
+    assert len(user.additional_failed_login_times) == limit - 1
+    assert _login(auth_client).status_code == 401
+    user = _user(user_id)
+    assert user.locked_until == clock.now + timedelta(minutes=5)
+    assert user.first_failed_login_at is user.additional_failed_login_times is None
+    assert "dated in the future" in caplog.text and EMAIL not in caplog.text
+    clock.now = user.locked_until
+    assert _login(auth_client, password=PASSWORD).status_code == 200
+
+
+def test_mixed_failures_keep_every_unexpired_one(settings, clock) -> None:
     now = clock.now
     config = Settings(database_url=settings.database_url, auth_max_failed_logins=4)
     stamps = [now + timedelta(minutes=m) for m in (30, -20, 90, 0, -15, 60, -1)]
@@ -122,8 +158,7 @@ def test_mixed_failures_are_bounded_and_keep_the_current_ones(settings, clock) -
     # In (now - 15 min 30 s, now - 30 s]: minutes -15 and -1, and this attempt.
     assert user.failed_login_count == 3 and user.locked_until is None
     kept = [user.first_failed_login_at.isoformat(), *user.additional_failed_login_times]
-    # Keep the three nearest future failures independently of the three current ones.
-    assert kept == [(now + timedelta(seconds=s)).isoformat() for s in (-900, -60, -30, 0, 1800, 3600)]
+    assert kept == [(now + timedelta(seconds=s)).isoformat() for s in (-900, -60, -30, 0, 1800, 3600, 5400)]
 
 
 # --- lock contention -------------------------------------------------------------
@@ -275,7 +310,7 @@ def test_login_does_not_read_again_after_committing_the_session(auth_client, use
 
 DAMAGED = [
     '["not a date"]', "[null, 3, {}]", '["0001-01-01T00:00:00+14:00"]', "5", "-1.5", "true", '"text"',
-    "{}", "{not json", "", "[",
+    "{}", "{not json", "", "[", "[" * 100_000,
 ]
 
 
@@ -317,7 +352,7 @@ def test_correct_password_repairs_bad_first_failure(auth_client, user_id) -> Non
         assert session.execute(text("SELECT first_failed_login_at FROM users")).scalar_one() is None
 
 
-@pytest.mark.parametrize("raw", DAMAGED)
+@pytest.mark.parametrize("raw", DAMAGED, ids=lambda raw: raw[:30])
 def test_damaged_history_is_ignored_then_repaired(auth_client, user_id, clock, raw) -> None:
     first = clock.now - timedelta(minutes=1)
     _store(user_id, raw, first)
@@ -330,7 +365,7 @@ def test_damaged_history_is_ignored_then_repaired(auth_client, user_id, clock, r
     assert _user(user_id).locked_until == clock.now + timedelta(minutes=5)
 
 
-@pytest.mark.parametrize("raw", DAMAGED)
+@pytest.mark.parametrize("raw", DAMAGED, ids=lambda raw: raw[:30])
 def test_a_correct_password_repairs_damaged_history(auth_client, user_id, raw) -> None:
     _store(user_id, raw)
     signed_in = _login(auth_client, password=PASSWORD)
@@ -375,12 +410,12 @@ def test_lockout_settings_have_a_maximum(settings, field, maximum) -> None:
             Settings(database_url=settings.database_url, **{field: value})
 
 
-def test_current_and_future_histories_are_bounded_at_the_largest_threshold(settings, clock) -> None:
+def test_history_is_bounded_at_the_largest_threshold(settings, clock) -> None:
     config = Settings(database_url=settings.database_url, auth_max_failed_logins=100)
-    user = User(id=1, additional_failed_login_times=[(clock.now + timedelta(days=1)).isoformat()] * 500)
+    user = User(id=1, additional_failed_login_times=[(clock.now + timedelta(days=1)).isoformat()] * 900)
     for _ in range(99):
         auth._count_failed_login(user, config, clock.now)
     assert user.locked_until is None and user.failed_login_count == 99
-    assert auth._stored_failures(user) == [clock.now] * 99 + [clock.now + timedelta(days=1)] * 99
+    assert auth._stored_failures(user) == [clock.now] * 99 + [clock.now + timedelta(days=1)] * 900
     auth._count_failed_login(user, config, clock.now)
     assert user.locked_until == clock.now + timedelta(minutes=15)

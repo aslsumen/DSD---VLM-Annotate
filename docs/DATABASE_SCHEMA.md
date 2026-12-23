@@ -289,12 +289,12 @@ database that predates it remains an explicit `alembic upgrade head`.
 ## 2026-12-23 update — sliding sign-in window (NFR-14)
 
 Each failed sign-in outside a lock removes failures at least `VLM_AUTH_FAILED_LOGIN_WINDOW_MINUTES` old
-(default 15) and records the new attempt. For a threshold of N, the account retains up to N − 1 failures in
-the current window and up to N − 1 future failures in the same ordered history. If the clock moves back,
-the nearest future timestamps are retained first, including duplicates. They count only when the clock
-reaches them. At the default threshold of five, the history holds at most eight timestamps.
+(default 15) and records the new attempt. All unexpired failures stay in one ordered history, including
+identical ones and, after the clock moves back, future ones. A future failure counts only when the clock
+reaches it. For a threshold of N, the history holds fewer than N timestamps while the clock runs forward. It never
+holds more than 10 × N (50 by default): one more failure locks the account, so none is silently forgotten.
 
-Reaching the threshold clears the history and sets `locked_until`. A successful sign-in, password reset or
+A lock clears the history and sets `locked_until`. A successful sign-in, password reset or
 reactivation also clears the history. Attempts during a lock leave it unchanged.
 
 An unreadable `first_failed_login_at` or `additional_failed_login_times` value does not prevent the account

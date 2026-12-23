@@ -177,27 +177,31 @@ def _stored_failures(user: User) -> list[datetime]:
     return sorted(failures)
 
 
+# An account stores at most this many times the threshold. Each backward clock step leaves
+# fewer failures than the threshold in the future, so only repeated steps can fill it.
+FAILURE_HISTORY_FACTOR = 10
+
+
 def _count_failed_login(user: User, settings: Settings, now: datetime) -> None:
     """Count the failures in (now - window, now], including attempts at identical times.
 
     A failure dated after ``now`` means the clock moved back, or another server's clock is
-    ahead. It does not count yet, but is kept: it counts once the clock reaches it.
+    ahead. It does not count yet, but is kept: it counts once the clock reaches it. Any of
+    them may complete a later window, so none is dropped: a full history locks the account.
     """
     cutoff = now - timedelta(minutes=settings.auth_failed_login_window_minutes)
-    kept = [stamp for stamp in _stored_failures(user) if stamp > cutoff]
-    recent = [stamp for stamp in kept if stamp <= now]
-    recent.append(now)
-    if len(recent) >= settings.auth_max_failed_logins:
+    history = sorted([*(stamp for stamp in _stored_failures(user) if stamp > cutoff), now])
+    recent = sum(stamp <= now for stamp in history)
+    full = len(history) > FAILURE_HISTORY_FACTOR * settings.auth_max_failed_logins
+    if recent >= settings.auth_max_failed_logins or full:
+        if full:
+            logger.warning("user %s: locked, too many failed sign-ins dated in the future", user.id)
         _clear_failed_logins(user)
         user.locked_until = now + timedelta(minutes=settings.auth_lockout_minutes)
         return
 
     user.locked_until = None
-    user.failed_login_count = len(recent)
-    # After a clock rollback the current failures may expire before the clock
-    # catches up. Give the nearest future failures their own bounded space.
-    later = [stamp for stamp in kept if stamp > now]
-    history = recent + later[: settings.auth_max_failed_logins - 1]
+    user.failed_login_count = recent
     user.first_failed_login_at = history[0]
     user.additional_failed_login_times = [stamp.isoformat() for stamp in history[1:]] or None
 
