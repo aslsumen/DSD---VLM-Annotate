@@ -42,7 +42,9 @@ erDiagram
 | password_hash | text | not null (PBKDF2-HMAC-SHA256, 260,000 iterations, per-user salt; `backend/app/security.py`) |
 | role | enum | `administrator`, `annotator`, `dataset_admin`; **global** |
 | status | enum | `active`, `deactivated` (USR-7) |
-| failed_sign_ins | int | default 0; reset on success |
+| failed_login_count | int | Number of failures in the window at the last update, initially 0 |
+| first_failed_login_at | timestamptz | Oldest retained failure, nullable |
+| additional_failed_login_times | JSON | Remaining failure timestamps in UTC (ISO 8601), nullable |
 | locked_until | timestamptz | nullable (NFR-14) |
 | created_at, updated_at | timestamptz | not null |
 
@@ -283,6 +285,26 @@ database that predates it remains an explicit `alembic upgrade head`.
 - `annotation_clocks`: `(candidate_id, reviewer_user_id, review_version)` monotonic per-pair counter, preserved across clear/recreate so stale `If-Match` validators cannot alias a new decision. `candidates.review_version` remains a legacy column and is no longer the review validator.
 - `user_sessions.last_activity_at`: backfilled from `last_seen_at`; authenticated requests update it on a throttled interval. A session idle beyond `VLM_SESSION_INACTIVITY_TIMEOUT_SECONDS` (default 7200) is revoked on the next request with 401 `SESSION_INACTIVITY_EXPIRED`.
 - Search `reviewed_total` and candidate `review_state`/filters are caller-scoped. Exports consolidate the latest annotation per candidate by `reviewed_at` and include `annotation_count` with no reviewer PII.
+
+## 2026-12-23 update — sliding sign-in window (NFR-14)
+
+Each failed sign-in outside a lock removes failures at least `VLM_AUTH_FAILED_LOGIN_WINDOW_MINUTES` old
+(default 15) and records the new attempt. All unexpired failures stay in one ordered history, including
+identical ones and, after the clock moves back, future ones. A future failure counts only when the clock
+reaches it. For a threshold of N, the history holds fewer than N timestamps while the clock runs forward. It never
+holds more than 10 × N (50 by default): one more failure locks the account, so none is silently forgotten.
+
+A lock clears the history and sets `locked_until`. A successful sign-in, password reset or
+reactivation also clears the history. Attempts during a lock leave it unchanged.
+
+An unreadable `first_failed_login_at` or `additional_failed_login_times` value does not prevent the account
+from loading. When counting a failure, the server logs a warning and ignores damaged entries. Valid
+timestamps and active locks still apply. The next counted failure, successful sign-in, password reset or
+reactivation rewrites the history, repairing it.
+
+Migration `c5e8a2d4f6b1` adds the first timestamp after `f3b86d0c7e15`. Migration `a6d9c3e71b42` adds
+the remaining timestamps and drops undated failures from the count. Both preserve existing locks. Each one runs in
+a single transaction on SQLite too, so an interrupted upgrade or downgrade changes nothing and can be run again.
 
 ## 2026-12-22 update — IDs are never reused
 

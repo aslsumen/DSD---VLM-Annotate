@@ -149,8 +149,33 @@ Not called by the browser. Worker → engine:
 **Session authentication (implemented).** The target contract in §2 uses `/api/auth`; the implementation is
 mounted at `/api/v1/auth`. Passwords are PBKDF2-HMAC-SHA256 with a per-user salt; only SHA-256 hashes of session
 and invitation tokens are stored. Sessions expire after `VLM_AUTH_SESSION_HOURS`; an authenticated request slides `user_sessions.last_activity_at` (throttled), and a session idle beyond `VLM_SESSION_INACTIVITY_TIMEOUT_SECONDS` (default 7200 s = 2 h) is revoked and answers 401 `SESSION_INACTIVITY_EXPIRED`; invitations are single-use and
-expire after `VLM_AUTH_INVITATION_HOURS`; `VLM_AUTH_MAX_FAILED_LOGINS` failures lock the account for
-`VLM_AUTH_LOCKOUT_MINUTES`. `POST /auth/login` answers in this order: unknown email → `401 INVALID_CREDENTIALS`; account inside its lockout window → `429 ACCOUNT_LOCKED` (checked before the password and before `is_active`); wrong password → `401 INVALID_CREDENTIALS`, counted toward the lockout even on a deactivated account so the disabled state is never revealed to a wrong password; correct password on a deactivated account → `403 ACCOUNT_DISABLED`. A role is read from the database on every request, so a role change applies server-side at once; the SPA re-reads `GET /auth/me` every 30 s (`SESSION_CHECK_INTERVAL`), so an open workspace shows the new role's navigation within about 30 s. Enforcement is behind `VLM_AUTH_REQUIRED` (default **`true`** since 2026-12-19; open local mode is explicit opt-out, so a fresh dev demo
+expire after `VLM_AUTH_INVITATION_HOURS`.
+
+**Sign-in failures (NFR-14, AT-09).** Each failure counts toward `VLM_AUTH_MAX_FAILED_LOGINS` for a sliding
+window of `VLM_AUTH_FAILED_LOGIN_WINDOW_MINUTES`. A failure exactly that old has expired. Reaching the threshold
+locks the account for `VLM_AUTH_LOCKOUT_MINUTES`. The defaults are 5 attempts, a 15-minute window and a
+15-minute lock. The server evaluates both time limits after acquiring the account lock.
+
+A failure dated after the server's current time (the clock was moved back, or another server's clock is ahead)
+does not count yet. The server keeps every such failure, and each one counts once the clock reaches it, until
+it expires. An account that would hold more than 10 × `VLM_AUTH_MAX_FAILED_LOGINS` unexpired failures, which
+takes repeated backward clock steps, is locked instead of losing one. A failure that has expired when a later
+one is recorded is removed for good, even if the clock then moves back. A lock keeps its original end time, so moving the clock back extends the wait by the same amount.
+A password reset or a reactivation clears the lock.
+
+`POST /auth/login` returns the same `401 INVALID_CREDENTIALS` body for an unknown email, a wrong password
+and a locked account. Each case runs one password check, using a dummy hash for an unknown email to reduce
+timing differences. During a lock, even a correct password receives this response. Attempts during the lock
+neither count nor extend it. Outside a lock, a wrong password counts even on a deactivated account, and a
+correct password on that account receives `403 ACCOUNT_DISABLED`. The API no longer returns `ACCOUNT_LOCKED`.
+
+Sign-in allows up to 5 seconds per database lock acquisition. A lock timeout rolls back the transaction,
+leaving failure history unchanged and creating no session. On SQLite, contention for the single writer
+returns `503 SIGN_IN_BUSY` for every email. On PostgreSQL, timeouts during account lookup, row locking,
+failure recording or session creation all return the same `401 INVALID_CREDENTIALS` as an unknown email.
+The server logs a warning in both cases.
+
+A role is read from the database on every request, so a role change applies server-side at once; the SPA re-reads `GET /auth/me` every 30 s (`SESSION_CHECK_INTERVAL`), so an open workspace shows the new role's navigation within about 30 s. Enforcement is behind `VLM_AUTH_REQUIRED` (default **`true`** since 2026-12-19; open local mode is explicit opt-out, so a fresh dev demo
 remains open): when enabled, the **auth, dataset and search** routes reject anonymous calls with
 `401 UNAUTHENTICATED`.
 The legacy project/action routes are manager-gated under auth-required since 2026-12-19 (anonymous 401, annotator 403); the static `VLM_API_TOKEN` remains an API-only administrator escape hatch, but since 2026-11-25

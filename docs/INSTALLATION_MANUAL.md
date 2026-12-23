@@ -191,8 +191,9 @@ Environment variables (prefix `VLM_`) or a `.env` file at the repository root. T
 | `VLM_BOOTSTRAP_TOKEN` | *(empty)* | One-time secret for `POST /api/v1/auth/bootstrap`, the HTTP route for creating the first administrator. Disabled when empty; `scripts/vlm.sh admin` does not need it |
 | `VLM_AUTH_SESSION_HOURS` | `12` | Absolute session lifetime |
 | `VLM_AUTH_INVITATION_HOURS` | `48` | Invitation lifetime (single use) |
-| `VLM_AUTH_MAX_FAILED_LOGINS` | `5` | Failures before the account is locked |
-| `VLM_AUTH_LOCKOUT_MINUTES` | `15` | Lockout duration |
+| `VLM_AUTH_MAX_FAILED_LOGINS` | `5` | Failures in the sliding window that trigger a lock (1–100) |
+| `VLM_AUTH_FAILED_LOGIN_WINDOW_MINUTES` | `15` | Sliding window in minutes (1–10080, i.e. 7 days). Failures expire individually at this age. |
+| `VLM_AUTH_LOCKOUT_MINUTES` | `15` | Lockout duration in minutes (1–10080, i.e. 7 days) |
 | `VLM_MAX_UPLOAD_BYTES` | `2147483648` (2 GiB) | Upload cap |
 | `VLM_MAX_VIDEO_DURATION_SECONDS` | `14400` (4 h) | Hard duration cap |
 | `VLM_VLM_ADAPTER` | `mock` | Default adapter: explicit synthetic `mock`, cloud `gemini`, or local GPU `videojev` (see 5.1). The UI lists `videojev` as available only in an interpreter that can import both `video_grounding` and `torch` and has a valid config; the Windows root `.venv` reports it unavailable (`videojev-4b-unavailable`) |
@@ -318,7 +319,7 @@ With email configured:
   Migration `f3b86d0c7e15` records when a send starts. It marks existing `sending` rows as failed and
   removes their links because the relay may already have accepted them. Check for missing messages
   before issuing fresh links. If a migration is interrupted, run `alembic upgrade head` again.
-- To generate SQL for the email migrations from the preceding release, run
+- To generate SQL for the email migrations and the later ones from the preceding release, run
   `alembic upgrade b7f3e1a9c5d2:head --sql`. If your database is already at `c6e2a8f4b1d3`, first run
   `alembic upgrade d81f4b52a7ce` against the database so Alembic can read and identify existing links.
   You can then generate the remaining SQL with `alembic upgrade d81f4b52a7ce:head --sql`.

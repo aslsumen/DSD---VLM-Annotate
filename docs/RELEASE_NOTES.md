@@ -43,6 +43,29 @@ MVP**: no managed cloud deployment, bundled mail server or full Verifier workflo
   addresses and path prefixes supported. A prefixed deployment must also route `/assets/*` and
   `/api/v1/*` at the origin root (INSTALLATION_MANUAL §5.3).
 
+### Sign-in lockout no longer reveals which accounts exist (NFR-14, AT-09, 2026-12-23)
+
+- A locked account used to answer `429 ACCOUNT_LOCKED` while an unknown email always answered `401`, so six
+  wrong attempts showed whether an account existed. A locked account now gets the same `401 INVALID_CREDENTIALS`
+  as an unknown email or a wrong password, with the same body, after the same password check. The
+  `ACCOUNT_LOCKED` code is gone. Attempts during the block are not counted, so they cannot extend it.
+- The sign-in page explains that repeated failures can temporarily block sign-in. The message applies even
+  when administrators change the thresholds.
+- By default, **5 failures in a sliding 15-minute window block sign-in for 15 minutes**. Each failure expires
+  independently when it reaches the configured window length. All three settings must be positive integers:
+  at most 100 failures and 10080 minutes (7 days). **A larger value now stops the server at startup.**
+- After a backward clock correction, the server keeps every future failure. Each one counts only once the clock
+  reaches it. An account with more than 10 times the allowed failures in its history is locked.
+- Sign-in waits up to 5 seconds per database lock. A timeout rolls back the entire attempt, including any
+  changes to failure history. SQLite returns `503 SIGN_IN_BUSY` for every email. PostgreSQL returns the
+  neutral `401 INVALID_CREDENTIALS` even if the timeout occurs while writing the history or session.
+- A damaged first timestamp or list of failures no longer blocks sign-in or the users list. The next
+  successful sign-in or counted failure repairs the history.
+- Run `alembic upgrade head` from `backend/`. Migrations `c5e8a2d4f6b1` and `a6d9c3e71b42` preserve active locks.
+  The upgrade keeps the first failure if its timestamp is known and discards undated failures. If it is
+  interrupted, the database is unchanged and the command can be run again. To generate a SQL script for
+  these two migrations, run `alembic upgrade f3b86d0c7e15:a6d9c3e71b42 --sql`.
+
 ### Datasets: search by name and deletion (2026-12-21)
 
 - The datasets list has a **Search datasets by name** box (case and accents ignored, every word must match).
@@ -68,7 +91,7 @@ MVP**: no managed cloud deployment, bundled mail server or full Verifier workflo
   page (`PATCH /api/v1/auth/users/{id}`, Administrator only). Deactivation revokes every open session and reset link
   at once; sign-in then answers `403 ACCOUNT_DISABLED` ("This account has been deactivated…"). A role change applies
   on the person's next request; an already-open workspace shows it within about 30 seconds. A deactivated account
-  inside a lockout window still answers `429 ACCOUNT_LOCKED` first; reactivation clears the lockout. Dataset memberships and review decisions are kept. An Administrator cannot change
+  inside a lockout window still gets the neutral sign-in failure first; reactivation clears the lockout. Dataset memberships and review decisions are kept. An Administrator cannot change
   their own account (`409 CANNOT_CHANGE_OWN_ACCOUNT`) and the last active Administrator cannot be demoted or
   deactivated (`409 LAST_ADMINISTRATOR`). No database migration is needed (`users.is_active` already existed).
 - Dataset Administrators can now **see the Users list**, read-only and limited to Dataset Administrators and

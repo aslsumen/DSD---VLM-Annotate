@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import logging
 import secrets
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request, Response, status
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from .. import db as db_module
 from ..config import Settings
-from ..db import reserve_sqlite_writer
+from ..db import bounded_lock_wait, is_lock_timeout, reserve_sqlite_writer
 from ..deps import (
     MEDIA_COOKIE,
     Principal,
@@ -130,6 +131,101 @@ def _lock_account(session: Session, user_id: int) -> User | None:
     return session.get(User, user_id, populate_existing=True, with_for_update=True)
 
 
+def _invalid_credentials() -> ApiError:
+    """The one sign-in failure for unknown emails, wrong passwords and locked accounts."""
+    return ApiError(
+        401,
+        "INVALID_CREDENTIALS",
+        "invalid email or password, or sign-in is blocked for a while after too many failed attempts",
+    )
+
+
+# A sign-in waits this long for a concurrent change to the account or, on SQLite, for
+# any other writer. The transactions it waits for normally last milliseconds.
+SIGN_IN_LOCK_WAIT_SECONDS = 5.0
+
+
+def _verify_for_sign_in(session: Session, email: str, password: str) -> tuple[User, bool]:
+    """Check one password before locking and reload the account under the lock."""
+    # PostgreSQL keeps SET LOCAL through commit. SQLite must restore the pooled
+    # connection's timeout before commit, once we hold the database write lock.
+    with bounded_lock_wait(session, SIGN_IN_LOCK_WAIT_SECONDS):
+        user = session.scalar(select(User).where(User.email == email))
+        checked_hash = user.password_hash if user is not None else DUMMY_PASSWORD_HASH
+        valid = verify_password(password, checked_hash)
+        if user is None:
+            # Unknown emails must wait for SQLite's single writer too.
+            reserve_sqlite_writer(session)
+        else:
+            user = _lock_account(session, user.id)
+
+    if user is None or user.password_hash != checked_hash:
+        session.rollback()
+        raise _invalid_credentials()
+    return user, valid
+
+
+def _stored_failures(user: User) -> list[datetime]:
+    """The readable failure times of the account, oldest first.
+
+    A damaged entry is dropped and the others still count. The next change to the
+    history rewrites the column, which repairs it.
+    """
+    first = user.first_failed_login_at
+    stored = user.additional_failed_login_times
+    failures = [first] if isinstance(first, datetime) else []
+    entries = stored if isinstance(stored, list) else []
+    damaged = (first is not None and not isinstance(first, datetime)) or (
+        stored is not None and not isinstance(stored, list)
+    )
+    for value in entries:
+        try:
+            stamp = datetime.fromisoformat(value)
+            # No offset means UTC, as in every other timestamp column.
+            failures.append(stamp.replace(tzinfo=UTC) if stamp.tzinfo is None else stamp.astimezone(UTC))
+        except (TypeError, ValueError, OverflowError):
+            damaged = True
+    if damaged:
+        logger.warning("user %s: unreadable failed sign-in times ignored", user.id)
+    return sorted(failures)
+
+
+# An account stores at most this many times the threshold. Each backward clock step leaves
+# fewer failures than the threshold in the future, so only repeated steps can fill it.
+FAILURE_HISTORY_FACTOR = 10
+
+
+def _count_failed_login(user: User, settings: Settings, now: datetime) -> None:
+    """Count the failures in (now - window, now], including attempts at identical times.
+
+    A failure dated after ``now`` means the clock moved back, or another server's clock is
+    ahead. It does not count yet, but is kept: it counts once the clock reaches it. Any of
+    them may complete a later window, so none is dropped: a full history locks the account.
+    """
+    cutoff = now - timedelta(minutes=settings.auth_failed_login_window_minutes)
+    history = sorted([*(stamp for stamp in _stored_failures(user) if stamp > cutoff), now])
+    recent = sum(stamp <= now for stamp in history)
+    full = len(history) > FAILURE_HISTORY_FACTOR * settings.auth_max_failed_logins
+    if recent >= settings.auth_max_failed_logins or full:
+        if full:
+            logger.warning("user %s: locked, too many failed sign-ins dated in the future", user.id)
+        _clear_failed_logins(user)
+        user.locked_until = now + timedelta(minutes=settings.auth_lockout_minutes)
+        return
+
+    user.locked_until = None
+    user.failed_login_count = recent
+    user.first_failed_login_at = history[0]
+    user.additional_failed_login_times = [stamp.isoformat() for stamp in history[1:]] or None
+
+
+def _clear_failed_logins(user: User) -> None:
+    user.failed_login_count = 0
+    user.first_failed_login_at = None
+    user.additional_failed_login_times = None
+    user.locked_until = None
+
+
 def _issue_session(session: Session, user: User, hours: int) -> tuple[str, datetime]:
     token = new_session_token()
     expires_at = utcnow() + timedelta(hours=hours)
@@ -204,44 +300,37 @@ def login(
 ) -> LoginResponse:
     settings = request.app.state.settings
     email = normalise_email(payload.email)
-    user = session.scalar(select(User).where(User.email == email))
-    now = utcnow()
+    try:
+        user, valid = _verify_for_sign_in(session, email, payload.password)
+        # Password verification and waiting for the account lock can cross a boundary.
+        now = utcnow()
+        if user.locked_until is not None and user.locked_until > now:
+            # Attempts during the block are not counted, so it cannot be extended.
+            raise _invalid_credentials()
+        if not valid:
+            _count_failed_login(user, settings, now)
+            session.commit()
+            raise _invalid_credentials()
 
-    if user is None:
-        # Keep the failure path roughly constant-time.
-        verify_password(payload.password, DUMMY_PASSWORD_HASH)
-        raise ApiError(401, "INVALID_CREDENTIALS", "invalid email or password")
+        if not user.is_active:
+            raise ApiError(403, "ACCOUNT_DISABLED", "this account is disabled")
 
-    if user.locked_until is not None and user.locked_until > now:
-        raise ApiError(
-            429,
-            "ACCOUNT_LOCKED",
-            "too many failed sign-in attempts; try again later",
-        )
+        _clear_failed_logins(user)
+        token, expires_at = _issue_session(session, user, settings.auth_session_hours)
+    except DBAPIError as exc:
+        session.rollback()
+        if not is_lock_timeout(exc):
+            raise
+        logger.warning("sign-in rolled back: no database lock within %ss", SIGN_IN_LOCK_WAIT_SECONDS)
+        if session.get_bind().dialect.name == "sqlite":
+            raise ApiError(
+                503, "SIGN_IN_BUSY", "sign-in is temporarily unavailable; try again in a moment"
+            ) from exc
+        # A PostgreSQL lock may affect only an existing account or session.
+        raise _invalid_credentials() from exc
 
-    # Keep the expensive password check outside the SQLite write lock.
-    checked_hash = user.password_hash
-    valid = verify_password(payload.password, checked_hash)
-    user = _lock_account(session, user.id)
-    if user is None or user.password_hash != checked_hash:
-        raise ApiError(401, "INVALID_CREDENTIALS", "invalid email or password")
-    if user.locked_until is not None and user.locked_until > utcnow():
-        raise ApiError(429, "ACCOUNT_LOCKED", "too many failed sign-in attempts; try again later")
-    if not valid:
-        user.failed_login_count += 1
-        if user.failed_login_count >= settings.auth_max_failed_logins:
-            user.locked_until = now + timedelta(minutes=settings.auth_lockout_minutes)
-            user.failed_login_count = 0
-        session.commit()
-        raise ApiError(401, "INVALID_CREDENTIALS", "invalid email or password")
-
-    if not user.is_active:
-        raise ApiError(403, "ACCOUNT_DISABLED", "this account is disabled")
-
-    user.failed_login_count = 0
-    user.locked_until = None
-    token, expires_at = _issue_session(session, user, settings.auth_session_hours)
-    session.refresh(user)
+    # SessionLocal keeps the locked account snapshot after commit. A fresh query
+    # here could fail after the session has already been created.
     return _login_response(user, token, expires_at)
 
 
@@ -545,8 +634,7 @@ def update_user(
         _revoke_reset_links(session, user, now)
     if not user.is_active and is_active:
         # A fresh start: earlier failed attempts do not lock the reactivated account.
-        user.failed_login_count = 0
-        user.locked_until = None
+        _clear_failed_logins(user)
     user.role = role
     user.is_active = is_active
     session.commit()
@@ -731,14 +819,16 @@ def confirm_password_reset(payload: PasswordResetConfirm, request: Request, sess
     now = utcnow()
     if record is None or record.used_at is not None or record.expires_at <= now:
         raise ApiError(400, "INVALID_RESET_TOKEN", "the reset token is invalid, already used, or expired")
-    user = session.get(User, record.user_id, with_for_update=True)
-    if user is None or not user.is_active:
-        raise ApiError(400, "INVALID_RESET_TOKEN", "the reset token is invalid, already used, or expired")
     settings = request.app.state.settings
     _enforce_password_policy(payload.new_password, settings)
-    user.password_hash = hash_password(payload.new_password)
-    user.failed_login_count = 0
-    user.locked_until = None
+    new_hash = hash_password(payload.new_password)
+    # Include failures committed during hashing when clearing the sign-in history.
+    user = _lock_account(session, record.user_id)
+    now = utcnow()
+    if user is None or not user.is_active or record.expires_at <= now:
+        raise ApiError(400, "INVALID_RESET_TOKEN", "the reset token is invalid, already used, or expired")
+    user.password_hash = new_hash
+    _clear_failed_logins(user)
     # Two-step atomic claim. First claim the PRESENTED token itself:
     # exactly one concurrent confirm can win this row, so a token consumed
     # between our SELECT and this UPDATE makes the loser see rowcount 0.

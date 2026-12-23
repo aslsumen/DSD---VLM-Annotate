@@ -203,8 +203,11 @@ class Settings(BaseSettings):
     # SESSION_INACTIVITY_EXPIRED and is revoked.  0 disables the check.
     session_inactivity_timeout_seconds: float = 7200.0
     auth_invitation_hours: int = 48
-    auth_max_failed_logins: int = 5
-    auth_lockout_minutes: int = 15
+    # The maxima bound the failure history stored per account and keep date arithmetic valid.
+    auth_max_failed_logins: int = Field(default=5, ge=1, le=100)
+    # Each failed sign-in looks back this many minutes (NFR-14).
+    auth_failed_login_window_minutes: int = Field(default=15, ge=1, le=7 * 24 * 60)
+    auth_lockout_minutes: int = Field(default=15, ge=1, le=7 * 24 * 60)
     password_min_length: int = 8
     cors_origins: list[str] = Field(
         default_factory=lambda: [

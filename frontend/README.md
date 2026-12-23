@@ -71,7 +71,7 @@ At start-up the app verifies the session or anonymously checks access to `GET /a
 
 - **Sign in** (`POST /auth/login`) stores the session token in `localStorage`
   (`vlm-annotate.api-token`) and sends it as `Authorization: Bearer <token>`.
-  Wrong credentials always show the same message (NFR-14).
+  Wrong credentials and a locked account always show the same message (NFR-14).
 - **Session checks.** The browser checks `/auth/me` 30 seconds after the previous check settles.
   Checks time out after 10 seconds of active browser time. A verified role change updates the route
   guards. A current authenticated 401 ends the session and stops protected requests and polling.
