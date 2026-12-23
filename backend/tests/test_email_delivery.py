@@ -1549,6 +1549,40 @@ def test_a_worker_paused_before_transport_rechecks_ownership_and_link(
     }[meanwhile]
 
 
+@pytest.mark.parametrize("expires", ["message", "token"])
+def test_expiry_during_transport_lock_wait(app, settings, monkeypatch, expires):
+    from sqlalchemy import event
+
+    config = _mail_settings(settings)
+    deadline = utcnow() + timedelta(minutes=5)
+    later = deadline + timedelta(minutes=5)
+    email_id = _queue(config, expires_at=deadline if expires == "token" else later)
+    with db.SessionLocal() as session:
+        # Exercise the outbox deadline and the token deadline independently.
+        session.get(OutboxEmail, email_id).expires_at = deadline if expires == "message" else later
+        session.commit()
+    now = utcnow()
+    monkeypatch.setattr(mail, "utcnow", lambda: now)
+
+    def advance_clock(_conn, _cursor, _sql, _params, context, _many):
+        # Simulate the wait for the final UPDATE without a wall-clock sleep.
+        nonlocal now
+        if context.isupdate and context.compiled_parameters[0].get("transport_started_at"):
+            now = deadline
+
+    sender = _FailingSender(AssertionError("expired link reached the sender"))
+    event.listen(db.engine, "after_cursor_execute", advance_clock)
+    try:
+        with db.SessionLocal() as session:
+            assert deliver_pending_emails(session, sender, config) == 0
+    finally:
+        event.remove(db.engine, "after_cursor_execute", advance_clock)
+    assert sender.calls == 0
+    [row] = _outbox()
+    assert row.status == OutboxEmailStatus.failed and row.updated_at == deadline
+    assert row.body_text is row.body_html is row.token_hash is None
+
+
 def test_nothing_is_sent_when_the_last_check_cannot_be_recorded(app, settings, monkeypatch):
     config = _mail_settings(settings)
     _queue(config)
@@ -1686,13 +1720,25 @@ def test_generator_senders_are_rejected_at_startup(settings, monkeypatch, form):
         MailWorker(config)
 
 
-@pytest.mark.parametrize("form", ["generator", "future"])
-def test_deferred_results_keep_the_email_queued(app, settings, monkeypatch, form):
+def _completed_future(result):
+    future = Future()
+    future.set_result(result)
+    return future
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("form", ["generator", "coroutine", "future"])
+def test_deferred_results_keep_the_email_queued(app, settings, monkeypatch, form, wrapped):
     results = []
 
+    async def deferred(message):
+        return message
+
     def send(self, message):
-        results.append(_generator_send(message) if form == "generator" else Future())
-        return results[-1]
+        factory = {"generator": _generator_send, "coroutine": deferred, "future": lambda _: Future()}
+        result = factory[form](message)
+        results.append(result)
+        return _completed_future(result) if wrapped else result
 
     monkeypatch.setattr(RecordingSender, "send", send)
     config = _mail_settings(settings, email_backend="tests.mail_helpers:RecordingSender")
@@ -1702,11 +1748,24 @@ def test_deferred_results_keep_the_email_queued(app, settings, monkeypatch, form
     assert row.status == OutboxEmailStatus.pending and row.body_text and row.token_hash
     assert row.last_error == "Custom email backend must send synchronously"
     [result] = results
-    assert result.gi_frame is None if form == "generator" else result.cancelled()
+    if form == "future":
+        assert result.cancelled()
+    elif form == "coroutine":
+        assert result.cr_frame is None
+    else:
+        assert result.gi_frame is None
 
 
+def test_cyclic_future_is_not_an_acknowledgement():
+    future = Future()
+    future.set_result(future)
+    with pytest.raises(mail._AsyncSenderError):
+        mail._require_sync_result(future)
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
 @pytest.mark.parametrize("state", ["running", "succeeded", "failed"])
-def test_a_future_counts_only_once_its_work_is_over(app, settings, state):
+def test_a_future_counts_only_once_its_work_is_over(app, settings, state, wrapped):
     future = Future()
     future.set_running_or_notify_cancel()
     if state == "succeeded":
@@ -1716,7 +1775,7 @@ def test_a_future_counts_only_once_its_work_is_over(app, settings, state):
 
     class Sender:
         def send(self, _message):
-            return future
+            return _completed_future(future) if wrapped else future
 
     config = _mail_settings(settings)
     _queue(config)

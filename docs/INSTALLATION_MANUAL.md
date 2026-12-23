@@ -418,9 +418,10 @@ a link in a subject or an unknown placeholder. Test emails need no link. HTML va
 the provider to accept the message before returning and raise an exception on failure. The API and
 worker reject `async def send` and a `send` that uses `yield` at startup. If a wrapper returns an awaitable, a
 generator or an unfinished `Future` at runtime, the test reports a failure and queued deliveries follow the
-normal retry policy. A `Future` that is already running cannot be recalled, so its email is given up instead of
-retried. Set a timeout on every network call: the worker stops waiting for `send` after an hour, but
-cannot stop it.
+normal retry policy. The worker also checks the result inside each completed `Future` before it counts
+the email as delivered. If a `Future` is already running and cannot be cancelled, the worker gives up
+the email to avoid sending it twice. Set a timeout on every network call. The worker stops waiting for
+`send` after an hour but cannot stop it.
 
 ## 6. Verify the installation
 

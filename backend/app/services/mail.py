@@ -29,6 +29,7 @@ import socket
 import ssl
 import string
 import threading
+from collections.abc import Callable
 from concurrent.futures import Future
 from contextlib import suppress
 from dataclasses import dataclass
@@ -124,14 +125,19 @@ class _OutcomeUnknownError(Exception):
 
 
 def _require_sync_result(result: object) -> None:
-    # A wrapper can look synchronous while returning work that has not run yet.
-    if isinstance(result, Future):
-        if result.done():
-            result.result()  # the work is over: raise its failure, if any
-            return
-        if not result.cancel():
-            raise _OutcomeUnknownError("VLM_EMAIL_BACKEND returned while still sending")
-    elif inspect.iscoroutine(result) or inspect.isgenerator(result):
+    # A completed wrapper may itself have returned deferred work.
+    seen: set[Future] = set()
+    while isinstance(result, Future):
+        if result in seen:
+            raise _AsyncSenderError("VLM_EMAIL_BACKEND returned a cyclic Future")
+        seen.add(result)
+        if not result.done():
+            if not result.cancel():
+                raise _OutcomeUnknownError("VLM_EMAIL_BACKEND returned while still sending")
+            raise _AsyncSenderError("VLM_EMAIL_BACKEND returned an unfinished Future")
+        result = result.result()  # propagate any failure before acknowledging delivery
+
+    if inspect.iscoroutine(result) or inspect.isgenerator(result):
         result.close()
     elif not (inspect.isawaitable(result) or inspect.isasyncgen(result)):
         return
@@ -557,7 +563,9 @@ def claim_email(session: Session, email_id: int, now: datetime, *, max_attempts:
     return attempt
 
 
-def _begin_transport(session: Session, row: OutboxEmail, attempt: int, now: datetime) -> bool:
+def _begin_transport(
+    session: Session, row: OutboxEmail, attempt: int, clock: Callable[[], datetime]
+) -> bool:
     """Last gate before the sender runs; True only if this worker may send the email.
 
     One transaction checks that the reservation is still ours and the link still
@@ -568,15 +576,18 @@ def _begin_transport(session: Session, row: OutboxEmail, attempt: int, now: date
     try:
         # The UPDATE comes first: its row lock (SQLite: the write lock) makes a
         # concurrent recovery or link revocation wait, or makes this one see it.
+        requested_at = clock()
         started = session.execute(
             update(OutboxEmail)
             .where(*_owned(email_id, attempt), OutboxEmail.transport_started_at.is_(None))
-            .values(transport_started_at=now, updated_at=now)
+            .values(transport_started_at=requested_at, updated_at=requested_at)
         ).rowcount
         if not started:
             session.commit()
             logger.warning("email %s (%s) not sent: its reservation was lost", email_id, kind)
             return False
+        # The UPDATE may have waited for a writer past the link's deadline.
+        now = clock()
         expired = row.expires_at is not None and row.expires_at <= now
         if expired or not _link_valid(session, row, now):
             reason = _LINK_EXPIRED if expired else _LINK_INVALID
@@ -744,7 +755,7 @@ def deliver_pending_emails(
                 body_html=row.body_html,
             )
             with _Reservation(session, email_id, attempt, clock):
-                if not _begin_transport(session, row, attempt, clock()):
+                if not _begin_transport(session, row, attempt, clock):
                     continue
                 _send_within_limit(sender, message)
         except Exception as exc:
