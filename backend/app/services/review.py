@@ -15,6 +15,7 @@ from collections.abc import Iterable
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
+from sqlalchemy.sql.selectable import ScalarSelect
 
 from ..deps import Principal
 from ..models import Annotation, AnnotationClock, Candidate
@@ -138,12 +139,24 @@ def latest_annotation(annotations: Iterable[Annotation]) -> Annotation | None:
     return max(items, key=lambda row: (row.updated_at, row.id))
 
 
+def latest_annotation_id() -> ScalarSelect[int]:
+    """Correlate to Candidate using the same tie-break as latest_annotation."""
+    return (
+        select(Annotation.id)
+        .where(Annotation.candidate_id == Candidate.id)
+        .order_by(Annotation.updated_at.desc(), Annotation.id.desc())
+        .limit(1)
+        .correlate(Candidate)
+        .scalar_subquery()
+    )
+
+
 def latest_annotations_by_candidate(
     session: Session, candidate_ids: Iterable[int]
 ) -> dict[int, tuple[Annotation | None, int]]:
     """Map candidate id -> (latest annotation, total annotation count).
 
-    Used by export consolidation and avoids a join that would multiply items
+    Used by project stats. Avoids a join that would multiply items
     when several reviewers annotated the same candidate.
     """
     ids = list(dict.fromkeys(candidate_ids))

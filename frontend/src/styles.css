@@ -1445,6 +1445,12 @@ a.dataset-card:hover {
 }
 
 /* export */
+.export-error {
+  max-width: 32ch;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .export-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);

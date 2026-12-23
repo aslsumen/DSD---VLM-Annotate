@@ -219,5 +219,6 @@ The default ZIP remains the OpenLABEL 1.0.0 bundle (`manifest.json`, `labels.csv
 
 Every manifest item, `labels.csv` row (new `label_polarity` column), OpenLABEL action and optional format row
 carries `label_polarity`: `positive` (`true_positive`), `negative` (`false_positive`) or `unreviewed`.
-Rejected candidates stay in the export with their clips as negative examples. No format contains reviewer ids or
-names. Existing readers keep working: the OpenLABEL bundle files and columns remain primary.
+Only accepted candidates are included by default. Set `include_rejected=true` to add rejected candidates
+with their clips as negative examples. Set `include_unreviewed=true` independently to add unreviewed rows.
+No format contains reviewer ids or names. Existing readers keep working: the OpenLABEL bundle files and columns remain primary.

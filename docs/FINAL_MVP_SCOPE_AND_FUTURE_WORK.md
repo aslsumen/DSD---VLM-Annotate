@@ -42,7 +42,7 @@ VLM Annotate is an end-to-end, self-hostable web application that proposes human
 - Worker-built, downloadable ZIP per dataset:
   - **OpenLABEL 1.0.0 (primary)**: `manifest.json`, `labels.csv`, `openlabel.json`, `README.txt`, final-interval candidate clips;
   - **ActivityNet-style JSON** (`activitynet.json`) and **THUMOS-style CSV** (`thumos.csv`) variants share the same canonical label/polarity contract; no duplicated action names.
-- Confirmed TP → `positive`; rejected FP remains in the export with **`label_polarity: "negative"`** and its clip (usable as hard negatives); unreviewed rows labelled `unreviewed` and included only when requested (`include_unreviewed`).
+- Exports include confirmed positives by default. `include_rejected` adds rejected candidates with **`label_polarity: "negative"`** and their clips. `include_unreviewed` independently adds rows labelled `unreviewed`.
 - **Consolidation for MVP:** one item per candidate chosen by latest saved decision (`reviewed_at = annotation.updated_at`, deterministic tie-break on highest annotation id); `annotation_count` only, no reviewer identities/emails.
 - **Privacy:** no reviewer account identifiers, emails or `@` tokens in archives. The reviewer's free-text note is part of the MVP manifest/labels contract (our evidence uses generic non-PII notes); OpenLABEL JSON excludes it and the README explains the handling. No secrets, weights, DBs or original dataset media are bundled in git.
 - Exports are idempotent for repeated creation; download only when ready; deletion allowed for non-running exports.

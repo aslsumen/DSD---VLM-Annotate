@@ -57,6 +57,7 @@ def create_export(
         session,
         project=project,
         include_unreviewed=payload.include_unreviewed,
+        include_rejected=payload.include_rejected,
         format=payload.format,
         max_attempts=settings.worker_max_attempts,
     )
@@ -93,13 +94,16 @@ def create_dataset_export(
     storage: LocalStorage = Depends(storage_dep),
     settings: Settings = Depends(settings_dep),
 ) -> ExportCreated:
-    dataset = lock_dataset(session, dataset_id)
+    # Serialize the pending lookup and insert. PostgreSQL KEY SHARE alone
+    # lets two creators observe the same missing export. Release before cutting.
+    dataset = lock_dataset(session, dataset_id, exclusive=True)
     _require_access(session, principal, dataset)
     # A repeated click or a second tab joins the export already being built.
     pending = session.scalar(
         select(DatasetExport).where(
             DatasetExport.dataset_id == dataset_id,
             DatasetExport.include_unreviewed == payload.include_unreviewed,
+            DatasetExport.include_rejected == payload.include_rejected,
             DatasetExport.format == payload.format,
             DatasetExport.status.in_((ExportStatus.queued, ExportStatus.running)),
         )
@@ -108,13 +112,16 @@ def create_dataset_export(
         select(ProcessingJob).where(ProcessingJob.export_id == pending.id)
     )
     if pending_job is not None:
-        return ExportCreated(
+        response = ExportCreated(
             export=_export_out(pending, storage), job=JobOut.model_validate(pending_job)
         )
+        session.commit()
+        return response
     export, job = enqueue_export_job(
         session,
         dataset=dataset,
         include_unreviewed=payload.include_unreviewed,
+        include_rejected=payload.include_rejected,
         format=payload.format,
         max_attempts=settings.worker_max_attempts,
     )

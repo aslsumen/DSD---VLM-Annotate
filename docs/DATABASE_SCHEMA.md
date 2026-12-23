@@ -306,6 +306,12 @@ Migration `c5e8a2d4f6b1` adds the first timestamp after `f3b86d0c7e15`. Migratio
 the remaining timestamps and drops undated failures from the count. Both preserve existing locks. Each one runs in
 a single transaction on SQLite too, so an interrupted upgrade or downgrade changes nothing and can be run again.
 
+## 2026-12-22 update — rejected candidates in exports are optional (EXP-2)
+
+- Migration `f4c7a2e9d1b6_export_include_rejected` (after `a6d9c3e71b42`) adds `dataset_exports.include_rejected`
+  (boolean, not null, server default false) with a plain `ADD COLUMN`, so the table keeps AUTOINCREMENT. Existing
+  rows are set to `true`: every export built before this revision contained the rejected candidates.
+
 ## 2026-12-22 update — IDs are never reused
 
 - Every table declares `sqlite_autoincrement`, so SQLite never hands a deleted row's ID to a new row (PostgreSQL

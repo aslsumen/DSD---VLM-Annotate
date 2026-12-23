@@ -134,9 +134,9 @@ Full API contract: [REVIEW_API_CONTRACT.md](REVIEW_API_CONTRACT.md).
 4. Search state aggregates video jobs: `queued → running → done`, or `failed` with per-video partial results.
 5. Review reads candidates across all videos of the search in one list; decisions create, update or
    delete the candidate's Annotation (§6.1).
-6. Export runs asynchronously and writes a ZIP (OpenLABEL JSON, CSV, manifest, clips) with every reviewed
-   candidate, accepted or rejected; unreviewed ones only with `include_unreviewed=true`. It uses the decision
-   saved when the export job runs; later edits do not change an existing archive. With independent reviewers,
+6. Export runs asynchronously and writes a ZIP (OpenLABEL JSON, CSV, manifest, clips) with accepted candidates
+   by default. The options `include_rejected` and `include_unreviewed` independently add negatives and
+   unreviewed rows. The worker reads decisions when it runs. Later edits leave existing archives unchanged. With independent reviewers,
    the latest saved decision per candidate by `reviewed_at` supplies verdict, note and corrected bounds, and
    `annotation_count` records how many reviewers annotated it without exposing reviewer identity. Clips are cut
    at the final reviewed bounds (frame-accurate when the source has an exact frame index).

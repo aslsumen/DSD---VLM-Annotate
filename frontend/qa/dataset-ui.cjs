@@ -876,6 +876,59 @@ c.commit()
   });
   console.log('PASS a late deletion answer does not leave the dataset opened meanwhile');
 
+  // EXP-2: an export holds the accepted candidates; rejected ones are added as negatives only when ticked.
+  const labelled = await freshFixture();
+  const labelledCandidates = await s.json('get', '/searches/' + labelled.searchId + '/candidates', 200, admin);
+  assert.ok(labelledCandidates.length >= 2, 'the mock search proposes at least two candidates');
+  const [kept, dropped] = labelledCandidates;
+  await s.call('put', '/candidates/' + kept.id + '/annotation', 200, {...admin, data: {verdict: 'true_positive'}});
+  await s.call('put', '/candidates/' + dropped.id + '/annotation', 200, {...admin, data: {verdict: 'false_positive'}});
+  await context(async (_, p) => {
+    await open(s, p, '#/export?dataset=' + labelled.id, await login(s));
+    const rejectedBox = p.getByRole('checkbox', {name: 'Include rejected candidates as negatives'});
+    const create = p.getByRole('button', {name: 'Create export', exact: true});
+    const posted = () => p.waitForRequest(r => r.method() === 'POST' && /\/datasets\/\d+\/exports$/.test(new URL(r.url()).pathname));
+    assert.equal(await rejectedBox.isChecked(), false, 'accepted only by default');
+    let request = posted();
+    await create.click();
+    assert.deepEqual((await request).postDataJSON(), {include_unreviewed: false, include_rejected: false, format: 'openlabel'});
+    await s.worker('--drain');
+    await p.reload();
+    await p.getByText('Ready', {exact: true}).first().waitFor({timeout: 20_000});
+    await p.getByRole('checkbox', {name: 'Include rejected candidates as negatives'}).check();
+    request = posted();
+    await p.getByRole('button', {name: 'Create export', exact: true}).click();
+    assert.equal((await request).postDataJSON().include_rejected, true);
+    await s.worker('--drain');
+    await p.reload();
+    await p.getByText('· with rejected as negatives').waitFor({timeout: 20_000});
+    if (process.env.QA_SHOTS) await p.screenshot({path: process.env.QA_SHOTS + '/export-rejected-option.png', fullPage: true});
+  });
+  const [withRejected, acceptedOnly] = await s.json('get', '/datasets/' + labelled.id + '/exports', 200, admin);
+  assert.deepEqual([acceptedOnly.include_rejected, acceptedOnly.item_count], [false, 1]);
+  assert.deepEqual([withRejected.include_rejected, withRejected.item_count], [true, 2]);
+  console.log('PASS exports leave rejected candidates out unless "Include rejected candidates as negatives" is ticked');
+
+  // Reviews can change between the request and the worker's snapshot.
+  const changed = await freshFixture();
+  const changedBase = '/datasets/' + changed.id + '/exports';
+  await s.call('post', changedBase, 202, {...admin, data: {include_unreviewed: true}});
+  const changedCandidates = await s.json('get', '/searches/' + changed.searchId + '/candidates', 200, admin);
+  for (const row of changedCandidates) {
+    await s.call('put', '/candidates/' + row.id + '/annotation', 200, {...admin, data: {verdict: 'false_positive'}});
+  }
+  await s.worker('--drain');
+  await context(async (_, p) => {
+    await open(s, p, '#/export?dataset=' + changed.id, await login(s));
+    await p.getByText('No candidates match the export options anymore', {exact: false}).waitFor();
+    assert.equal(await p.getByRole('button', {name: 'Download'}).count(), 0);
+    await p.getByRole('checkbox', {name: 'Include unreviewed candidates'}).check();
+    await p.getByRole('button', {name: 'Create export', exact: true}).click();
+    await p.getByText('No candidates match the selected options.', {exact: false}).waitFor();
+  });
+  assert.equal((await s.json('get', changedBase, 200, admin)).length, 1);
+  console.log('PASS empty exports show a reason both at creation and after reviews change');
+
   // Deleting a dataset: refused while a search runs, then removes videos, searches, decisions and exports.
   const doomed = await freshFixture();
   const doomedBase = '/datasets/' + doomed.id;

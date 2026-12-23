@@ -1,3 +1,4 @@
+import { ApiError } from "./api";
 import type { DatasetExport } from "../types";
 
 export type ExportFormat = DatasetExport["format"];
@@ -36,4 +37,23 @@ export const EXPORT_FORMAT_LABEL: Record<ExportFormat, string> = {
 
 export function exportFormatHint(format: ExportFormat): string {
   return EXPORT_FORMATS.find((option) => option.value === format)?.hint ?? "";
+}
+
+/** What an export contains besides the accepted candidates, for the export list. */
+export function exportContents(item: Pick<DatasetExport, "include_rejected" | "include_unreviewed">): string[] {
+  const extra: string[] = [];
+  if (item.include_rejected) extra.push("with rejected as negatives");
+  if (item.include_unreviewed) extra.push("with unreviewed");
+  return extra;
+}
+
+/** Export refusals in the words of the export form, so the person knows which box to tick. */
+export function exportCreateError(error: ApiError): ApiError {
+  const message: Record<string, string> = {
+    NO_ACCEPTED_CANDIDATES:
+      "No candidates match the selected options. Tick “Include rejected candidates as negatives” to export rejected candidates, or accept a candidate first.",
+    NO_REVIEWED_CANDIDATES:
+      "No candidate of this dataset has been reviewed yet. Review some first, or tick “Include unreviewed candidates”.",
+  };
+  return error.code in message ? new ApiError(error.status, error.code, message[error.code], error.details) : error;
 }

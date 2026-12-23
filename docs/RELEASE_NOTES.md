@@ -66,6 +66,20 @@ MVP**: no managed cloud deployment, bundled mail server or full Verifier workflo
   interrupted, the database is unchanged and the command can be run again. To generate a SQL script for
   these two migrations, run `alembic upgrade f3b86d0c7e15:a6d9c3e71b42 --sql`.
 
+### Exports: rejected candidates are optional (EXP-2, 2026-12-22)
+
+- As decided by the Product Owner, an export now holds the **accepted candidates only by default**. The new
+  **Include rejected candidates as negatives** checkbox adds the rejected ones with `label_polarity: "negative"` and
+  their clips; **Include unreviewed candidates** is unchanged. The export list says which exports hold them.
+- API: `POST /api/v1/datasets/{id}/exports` takes `include_rejected` (default `false`); exports report it, and so
+  does `manifest.json` (README.txt says whether rejected candidates are included). **API clients that need the
+  negatives must now send `include_rejected: true`.** An export that would be empty because every reviewed
+  candidate was rejected answers `409 NO_ACCEPTED_CANDIDATES`, even when `include_unreviewed` is set.
+  Concurrent identical requests share a pending export. If reviews change before processing and no
+  candidates qualify, the export fails with an explanation and no empty ZIP is published.
+- **Database migration `f4c7a2e9d1b6` (run `alembic upgrade head`):** adds `dataset_exports.include_rejected`;
+  exports built earlier are marked as including the rejected candidates, which they did.
+
 ### Datasets: search by name and deletion (2026-12-21)
 
 - The datasets list has a **Search datasets by name** box (case and accents ignored, every word must match).

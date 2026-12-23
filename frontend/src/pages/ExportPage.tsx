@@ -10,7 +10,14 @@ import { api, downloadExport, toApiError, type ApiError } from "../lib/api";
 import { formatBytes, formatDateTime } from "../lib/format";
 import { useApiData, useStatusPolling } from "../lib/hooks";
 import { MOCK_ADAPTER_LABEL } from "../lib/mockLabel";
-import { EXPORT_FORMATS, EXPORT_FORMAT_LABEL, exportFormatHint, type ExportFormat } from "../lib/exportFormats";
+import {
+  EXPORT_FORMATS,
+  EXPORT_FORMAT_LABEL,
+  exportContents,
+  exportCreateError,
+  exportFormatHint,
+  type ExportFormat,
+} from "../lib/exportFormats";
 import { VERIFIER_NOTE_SHORT, VERIFIER_NOTE_TITLE } from "../lib/verifier";
 import type { DatasetExport } from "../types";
 
@@ -25,6 +32,8 @@ export function ExportPage({ initialDatasetId }: { initialDatasetId: number | nu
   const datasets = useApiData((signal) => api.listDatasets(signal), []);
   const [datasetId, setDatasetId] = useState<number | null>(initialDatasetId);
   const [includeUnreviewed, setIncludeUnreviewed] = useState(false);
+  // EXP-2 and the 13 Nov client brief: accepted only by default, rejected as negatives on request.
+  const [includeRejected, setIncludeRejected] = useState(false);
   const [format, setFormat] = useState<ExportFormat>("openlabel");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
@@ -54,9 +63,9 @@ export function ExportPage({ initialDatasetId }: { initialDatasetId: number | nu
     setError(null);
     try {
       // The list polls while an export is queued or running, so no job loop is needed here.
-      await api.createExport(datasetId, includeUnreviewed, format);
+      await api.createExport(datasetId, includeUnreviewed, format, includeRejected);
     } catch (failure) {
-      setError(toApiError(failure));
+      setError(exportCreateError(toApiError(failure)));
     } finally {
       if (mounted.current) setBusy(false);
       reload();
@@ -141,18 +150,28 @@ export function ExportPage({ initialDatasetId }: { initialDatasetId: number | nu
                   {exportFormatHint(format)}
                 </p>
               </div>
-              <label className="check small">
-                <input
-                  type="checkbox"
-                  checked={includeUnreviewed}
-                  onChange={(event) => setIncludeUnreviewed(event.target.checked)}
-                />
-                Include unreviewed candidates
-              </label>
+              <div className="stack-xs">
+                <label className="check small">
+                  <input
+                    type="checkbox"
+                    checked={includeRejected}
+                    onChange={(event) => setIncludeRejected(event.target.checked)}
+                  />
+                  Include rejected candidates as negatives
+                </label>
+                <label className="check small">
+                  <input
+                    type="checkbox"
+                    checked={includeUnreviewed}
+                    onChange={(event) => setIncludeUnreviewed(event.target.checked)}
+                  />
+                  Include unreviewed candidates
+                </label>
+              </div>
               <p className="muted small">
-                Rejected candidates stay in every export with <code>label_polarity: &quot;negative&quot;</code>{" "}
-                and their clips, so they can be reused as negative examples. Accepted candidates are{" "}
-                <code>positive</code>; unreviewed rows are <code>unreviewed</code>.
+                Accepted candidates are always exported, with <code>label_polarity: &quot;positive&quot;</code>.
+                Rejected ones are added only when ticked, with <code>&quot;negative&quot;</code> and their clips,
+                to be used as negative examples. Unreviewed ones are marked <code>&quot;unreviewed&quot;</code>.
               </p>
               <Notice tone="warning" title="Mock items in exports">
                 If a search used the mock adapter, its exported items are labelled{" "}
@@ -206,12 +225,17 @@ export function ExportPage({ initialDatasetId }: { initialDatasetId: number | nu
                         <td className="tabular">
                           #{item.id}
                           <span className="muted small"> · {EXPORT_FORMAT_LABEL[item.format] ?? item.format}</span>
-                          {item.include_unreviewed ? <span className="muted small"> · with unreviewed</span> : null}
+                          {exportContents(item).map((label) => (
+                            <span key={label} className="muted small"> · {label}</span>
+                          ))}
                         </td>
                         <td>
-                          <span className={`chip chip--export-${item.status}`} title={item.error_message ?? undefined}>
+                          <span className={`chip chip--export-${item.status}`}>
                             {EXPORT_LABEL[item.status]}
                           </span>
+                          {item.status === "failed" && item.error_message && (
+                            <div className="export-error small">{item.error_message}</div>
+                          )}
                         </td>
                         <td className="right tabular">{item.item_count}</td>
                         <td className="right tabular">{formatBytes(item.size_bytes)}</td>

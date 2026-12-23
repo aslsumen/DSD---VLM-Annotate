@@ -121,11 +121,11 @@ def is_dataset_member(session: Session, dataset_id: int, user_id: int | None) ->
     )
 
 
-def lock_dataset(session: Session, dataset_id: int, *, deleting: bool = False) -> Dataset:
-    """Hold the dataset until commit. PostgreSQL writers share a lock against DELETE."""
+def lock_dataset(session: Session, dataset_id: int, *, exclusive: bool = False) -> Dataset:
+    """Hold the dataset until commit. Deletion and export creation require exclusive access."""
     reserve_sqlite_writer(session)
     stmt = select(Dataset).where(Dataset.id == dataset_id)
-    stmt = stmt.with_for_update() if deleting else stmt.with_for_update(read=True, key_share=True)
+    stmt = stmt.with_for_update() if exclusive else stmt.with_for_update(read=True, key_share=True)
     dataset = session.scalar(stmt.execution_options(populate_existing=True))
     if dataset is None:
         raise ApiError(404, "DATASET_NOT_FOUND", f"dataset {dataset_id} does not exist")

@@ -24,7 +24,7 @@ afterEach(() => {
 });
 
 describe("export client", () => {
-  it("sends the selected format and include_unreviewed option", async () => {
+  it("sends the selected format and inclusion options", async () => {
     fetchMock.mockResolvedValueOnce(
       Response.json(
         {
@@ -35,6 +35,7 @@ describe("export client", () => {
             format: "thumos",
             status: "queued",
             include_unreviewed: true,
+            include_rejected: true,
             item_count: 0,
             size_bytes: null,
             error_message: null,
@@ -47,12 +48,13 @@ describe("export client", () => {
         { status: 202 },
       ),
     );
-    await api.createExport(2, true, "thumos");
+    await api.createExport(2, true, "thumos", true);
     expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/v1/datasets/2/exports");
     const init = fetchMock.mock.calls[0]?.[1];
     expect(init?.method).toBe("POST");
     expect(JSON.parse(String(init?.body))).toEqual({
       include_unreviewed: true,
+      include_rejected: true,
       format: "thumos",
     });
   });
@@ -68,6 +70,7 @@ describe("export client", () => {
             format: "zip",
             status: "queued",
             include_unreviewed: false,
+            include_rejected: false,
             item_count: 0,
             size_bytes: null,
             error_message: null,
@@ -81,8 +84,10 @@ describe("export client", () => {
       ),
     );
     await api.createExport(2, false);
+    // EXP-2: rejected candidates are left out unless asked for.
     expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
       include_unreviewed: false,
+      include_rejected: false,
       format: "zip",
     });
   });
