@@ -42,7 +42,7 @@ erDiagram
 | password_hash | text | not null (PBKDF2-HMAC-SHA256, 260,000 iterations, per-user salt; `backend/app/security.py`) |
 | role | enum | `administrator`, `annotator`, `dataset_admin`; **global** |
 | status | enum | `active`, `deactivated` (USR-7) |
-| failed_login_count | int | Number of retained failures at the last update, initially 0 |
+| failed_login_count | int | Number of failures in the window at the last update, initially 0 |
 | first_failed_login_at | timestamptz | Oldest retained failure, nullable |
 | additional_failed_login_times | JSON | Remaining failure timestamps in UTC (ISO 8601), nullable |
 | locked_until | timestamptz | nullable (NFR-14) |
@@ -291,10 +291,16 @@ database that predates it remains an explicit `alembic upgrade head`.
 Each failed sign-in outside a lock removes failures at least `VLM_AUTH_FAILED_LOGIN_WINDOW_MINUTES` old
 (default 15) and records the new attempt. The account stores fewer than `VLM_AUTH_MAX_FAILED_LOGINS`
 timestamps because reaching the threshold clears the history and sets `locked_until`. A successful sign-in,
-password reset or reactivation also clears the history. Attempts during a lock leave it unchanged.
+password reset or reactivation also clears the history. Attempts during a lock leave it unchanged. Failures dated
+in the future are stored but not counted until the clock reaches them.
+
+An unreadable `additional_failed_login_times` value does not prevent the account from loading. Damaged entries are
+ignored with a warning in the server log; readable entries, the first failure and the lock still apply. The next
+counted failure, successful sign-in, password reset or reactivation rewrites the column, which repairs it.
 
 Migration `c5e8a2d4f6b1` adds the first timestamp after `b7f3e1a9c5d2`. Migration `a6d9c3e71b42` adds
-the remaining timestamps and drops undated failures from the count. Both preserve existing locks.
+the remaining timestamps and drops undated failures from the count. Both preserve existing locks. Each one runs in
+a single transaction on SQLite too, so an interrupted upgrade or downgrade changes nothing and can be run again.
 
 ## 2026-12-22 update — IDs are never reused
 

@@ -64,6 +64,30 @@ class UTCDateTime(TypeDecorator):
         return value.astimezone(UTC)
 
 
+class LenientJSON(TypeDecorator):
+    """JSON whose unreadable stored text loads as is instead of failing the whole row.
+
+    The reader validates the value. Loading the raw text rather than ``None`` lets
+    SQLAlchemy see the next assignment as a change, which repairs the row.
+    """
+
+    impl = JSON(none_as_null=True)
+    cache_ok = True
+
+    def result_processor(self, dialect: Any, coltype: Any) -> Any:
+        process = super().result_processor(dialect, coltype)
+        if process is None:
+            return None
+
+        def lenient(value: Any) -> Any:
+            try:
+                return process(value)
+            except (TypeError, ValueError):
+                return value
+
+        return lenient
+
+
 def utcnow() -> datetime:
     return datetime.now(UTC)
 
@@ -537,8 +561,9 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     failed_login_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # Oldest retained failure, followed by the remaining UTC timestamps in ISO format.
+    # failed_login_count is how many of them were in the window at the last update.
     first_failed_login_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
-    additional_failed_login_times: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True))
+    additional_failed_login_times: Mapped[list[str] | None] = mapped_column(LenientJSON)
     locked_until: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(

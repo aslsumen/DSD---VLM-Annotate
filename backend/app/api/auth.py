@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import logging
 import secrets
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, Header, Request, Response, status
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from ..config import Settings
-from ..db import reserve_sqlite_writer
+from ..db import bounded_lock_wait, is_lock_timeout, reserve_sqlite_writer
 from ..deps import (
     MEDIA_COOKIE,
     Principal,
@@ -126,12 +127,68 @@ def _invalid_credentials() -> ApiError:
     )
 
 
-def _count_failed_login(user: User, settings: Settings, now: datetime) -> None:
-    """Keep failures in (now - window, now], including attempts at identical times."""
-    cutoff = now - timedelta(minutes=settings.auth_failed_login_window_minutes)
+# A sign-in waits this long for a concurrent change to the account or, on SQLite, for
+# any other writer. The transactions it waits for normally last milliseconds.
+SIGN_IN_LOCK_WAIT_SECONDS = 5.0
+
+
+def _lock_for_sign_in(session: Session, user_id: int | None) -> User | None:
+    """``_lock_account`` with a bounded wait whose failure does not reveal the account.
+
+    SQLite has one lock for all writers, so an unknown email (``None``) waits for it too
+    and everyone gets the same 503. A PostgreSQL row lock exists only for a known account:
+    its timeout gets the answer an unknown email gets. The attempt is then not evaluated,
+    even with the right password, so not recording it gives no free guess.
+    """
+    try:
+        with bounded_lock_wait(session, SIGN_IN_LOCK_WAIT_SECONDS):
+            if user_id is None:
+                reserve_sqlite_writer(session)
+                return None
+            return _lock_account(session, user_id)
+    except DBAPIError as exc:
+        session.rollback()
+        if not is_lock_timeout(exc):
+            raise
+        logger.warning("sign-in not evaluated: no database lock within %ss", SIGN_IN_LOCK_WAIT_SECONDS)
+        if session.get_bind().dialect.name == "sqlite":
+            raise ApiError(
+                503, "SIGN_IN_BUSY", "sign-in is temporarily unavailable; try again in a moment"
+            ) from exc
+        raise _invalid_credentials() from exc
+
+
+def _stored_failures(user: User) -> list[datetime]:
+    """The readable failure times of the account, oldest first.
+
+    A damaged entry is dropped and the others still count. The next change to the
+    history rewrites the column, which repairs it.
+    """
     failures = [user.first_failed_login_at] if user.first_failed_login_at is not None else []
-    failures.extend(datetime.fromisoformat(value) for value in user.additional_failed_login_times or ())
-    recent = [stamp for stamp in failures if stamp > cutoff]
+    stored = user.additional_failed_login_times
+    entries = stored if isinstance(stored, list) else []
+    damaged = stored is not None and not isinstance(stored, list)
+    for value in entries:
+        try:
+            stamp = datetime.fromisoformat(value)
+            # No offset means UTC, as in every other timestamp column.
+            failures.append(stamp.replace(tzinfo=UTC) if stamp.tzinfo is None else stamp.astimezone(UTC))
+        except (TypeError, ValueError, OverflowError):
+            damaged = True
+    if damaged:
+        logger.warning("user %s: unreadable failed sign-in times ignored", user.id)
+    return sorted(failures)
+
+
+def _count_failed_login(user: User, settings: Settings, now: datetime) -> None:
+    """Count the failures in (now - window, now], including attempts at identical times.
+
+    A failure dated after ``now`` means the clock moved back, or another server's clock is
+    ahead. It does not count yet, but is kept: it counts once the clock reaches it.
+    """
+    cutoff = now - timedelta(minutes=settings.auth_failed_login_window_minutes)
+    kept = [stamp for stamp in _stored_failures(user) if stamp > cutoff]
+    recent = [stamp for stamp in kept if stamp <= now]
     recent.append(now)
     if len(recent) >= settings.auth_max_failed_logins:
         _clear_failed_logins(user)
@@ -140,8 +197,11 @@ def _count_failed_login(user: User, settings: Settings, now: datetime) -> None:
 
     user.locked_until = None
     user.failed_login_count = len(recent)
-    user.first_failed_login_at = recent[0]
-    user.additional_failed_login_times = [stamp.isoformat() for stamp in recent[1:]] or None
+    # Later failures give way first, so the history never exceeds the threshold.
+    later = [stamp for stamp in kept if stamp > now]
+    history = (recent + later)[: settings.auth_max_failed_logins - 1]
+    user.first_failed_login_at = history[0]
+    user.additional_failed_login_times = [stamp.isoformat() for stamp in history[1:]] or None
 
 
 def _clear_failed_logins(user: User) -> None:
@@ -230,12 +290,14 @@ def login(
     # NFR-14: use one password check and the same response for all three failures.
     if user is None:
         verify_password(payload.password, DUMMY_PASSWORD_HASH)
+        _lock_for_sign_in(session, None)
+        session.rollback()
         raise _invalid_credentials()
 
     # Keep the expensive password check outside the SQLite write lock.
     checked_hash = user.password_hash
     valid = verify_password(payload.password, checked_hash)
-    user = _lock_account(session, user.id)
+    user = _lock_for_sign_in(session, user.id)
     if user is None or user.password_hash != checked_hash:
         raise _invalid_credentials()
     # Password verification and waiting for the account lock can cross a boundary.
