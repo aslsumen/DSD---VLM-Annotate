@@ -8,20 +8,34 @@ import re
 import secrets
 import signal
 import smtplib
+import sqlite3
 import subprocess
 import sys
 import threading
 import traceback
 from concurrent.futures import Future
+from contextlib import closing
 from datetime import datetime, timedelta
+from io import StringIO
 from pathlib import Path
 
 import pytest
+from alembic import command
+from alembic.config import Config
+from alembic.util import CommandError
 from app import db
 from app.api import auth as auth_api
 from app.config import Settings
 from app.main import create_app
-from app.models import Base, OutboxEmail, OutboxEmailStatus, PasswordResetToken, User, utcnow
+from app.models import (
+    Base,
+    Invitation,
+    OutboxEmail,
+    OutboxEmailStatus,
+    PasswordResetToken,
+    User,
+    utcnow,
+)
 from app.security import hash_token
 from app.services import mail
 from app.services.mail import SmtpSender, deliver_pending_emails, queue_email
@@ -181,14 +195,14 @@ def test_email_settings_defaults(settings: Settings) -> None:
 
 def test_invitation_email_carries_a_working_single_use_link(mail_client, mail_settings, smtp) -> None:
     admin = bootstrap_admin(mail_client)
-    created = invite_user(mail_client, admin["access_token"], "new.person@example.com")
+    created = invite_user(mail_client, admin["access_token"], "new.person+tag@example.com")
     assert created["email_delivery"] == "queued"
     assert smtp.messages == []  # the request only queues; the worker sends
 
     assert _deliver(mail_settings) == 1
     assert _outbox() == []  # a delivered email leaves no copy of its link behind
     [received] = smtp.messages
-    assert received.recipients == ["new.person@example.com"]
+    assert received.recipients == ["new.person+tag@example.com"]
     message = received.message
     assert message["From"] == "VLM Annotate <noreply@example.com>"
     assert message["Subject"] == "You are invited to VLM Annotate"
@@ -198,7 +212,57 @@ def test_invitation_email_carries_a_working_single_use_link(mail_client, mail_se
     route, token = _link(message)
     assert (route, token) == ("invite", created["token"])
     accept_invitation(mail_client, token, password="invited-password")
-    login_user(mail_client, "new.person@example.com", "invited-password")
+    login_user(mail_client, "new.person+tag@example.com", "invited-password")
+
+
+@pytest.mark.parametrize("recipient", [
+    "alice,bob@example.org", "alice@example.org,bob", "alice@example.org(comment)",
+    "=?utf-8?q?alice=2Cbob?=@example.org",
+    "alice<other@example.org>", "group:alice@example.org;", "a@b..c",
+    "alice\r\nBcc:other@example.org", "a" * 65 + "@example.org",
+])
+def test_mail_accepts_only_one_bare_recipient(settings, recipient):
+    config = _mail_settings(settings, email_backend="console")
+    with db.SessionLocal() as session, pytest.raises(mail.InvalidRecipient):
+        queue_email(
+            session, config, kind="test", recipient=recipient, values={}, token_hash="unused"
+        )
+    with pytest.raises(mail.InvalidRecipient):
+        mail.send_test_email(config, recipient)
+
+
+def test_invalid_delivery_address_keeps_legacy_login_but_cannot_receive_links(mail_client, smtp):
+    address = "alice,bob@example.org"
+    headers = auth_header(bootstrap_admin(mail_client, email=address)["access_token"])
+    for route, payload in (
+        ("auth/invitations", {"email": "alice,other@example.org", "role": "annotator"}),
+        ("admin/email/test", {"to": address}),
+        ("auth/password-reset/request", {"email": address}),
+        ("auth/password-reset/request", {"email": "alice,unknown@example.org"}),
+    ):
+        result = mail_client.post(f"/api/v1/{route}", json=payload, headers=headers)
+        assert result.status_code == 422
+        assert result.json()["code"] == "INVALID_EMAIL"
+    with db.SessionLocal() as session:
+        assert session.scalar(select(Invitation)) is None
+        assert session.scalar(select(PasswordResetToken)) is None
+    assert _outbox() == []
+    assert smtp.messages == []
+
+
+def test_preexisting_ambiguous_recipient_is_scrubbed_without_sending(app, mail_settings, smtp):
+    email_id = _queue(mail_settings)
+    with db.SessionLocal() as session:
+        row = session.get(OutboxEmail, email_id)
+        user = session.scalar(select(User).where(User.email == row.recipient))
+        user.email = row.recipient = "alice,bob@example.org"
+        session.commit()
+    assert _deliver(mail_settings) == 0
+    assert smtp.messages == []
+    [row] = _outbox()
+    assert row.status == OutboxEmailStatus.failed
+    assert row.last_error == "Invalid email recipient"
+    assert row.body_text is row.body_html is row.token_hash is None
 
 
 def test_invitation_without_email_backend_queues_nothing(auth_client) -> None:
@@ -517,7 +581,8 @@ def test_smtp_sender_authenticates_over_the_configured_security(settings, smtp, 
         def login(self, user, password) -> None:
             calls.append(f"login {user}")
 
-        def send_message(self, message) -> None:
+        def send_message(self, message, *, to_addrs) -> None:
+            assert to_addrs == ["ops@example.com"]
             calls.append(f"send {message['To']}")
 
     monkeypatch.setattr(smtplib, "SMTP", FakeSmtp)
@@ -843,18 +908,59 @@ def test_invalid_delivery_limits_are_rejected(settings, invalid):
         _mail_settings(settings, **invalid)
 
 
-def test_upgrade_recovers_identifiable_links_and_scrubs_old_subjects(tmp_path, settings, monkeypatch):
-    import sqlite3
-    from contextlib import closing
-    from pathlib import Path
-
-    from alembic import command
-    from alembic.config import Config
-
-    config = Config()
+@pytest.fixture()
+def migration_db(tmp_path, settings, monkeypatch):
+    config = Config(output_buffer=StringIO())
     config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
     database = tmp_path / "outbox.sqlite"
     monkeypatch.setattr(settings, "database_url", f"sqlite:///{database}")
+    return config, database
+
+
+@pytest.mark.parametrize("offline", [False, True])
+def test_upgrade_never_requeues_legacy_sends(migration_db, offline):
+    config, database = migration_db
+    command.upgrade(config, "e92bc34a1f08")
+    with closing(sqlite3.connect(database)) as conn:
+        conn.executemany(
+            "INSERT INTO email_outbox (kind,recipient,subject,body_text,body_html,token_hash,status,"
+            "attempts,next_attempt_at,created_at,updated_at) VALUES "
+            "('invitation','person@example.org','Hi','link','html','hash',?,1,"
+            "CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+            [("sending",), ("pending",)],
+        )
+        conn.commit()
+        if offline:
+            command.upgrade(config, "e92bc34a1f08:head", sql=True)
+            conn.executescript(config.output_buffer.getvalue())
+        else:
+            command.upgrade(config, "head")
+        assert conn.execute(
+            "SELECT status, body_text, body_html, token_hash, last_error FROM email_outbox ORDER BY id"
+        ).fetchall() == [
+            ("failed", None, None, None, UNKNOWN),
+            ("pending", "link", "html", "hash", None),
+        ]
+
+
+def test_email_migration_sql_round_trip(migration_db):
+    config, database = migration_db
+    command.upgrade(config, "b7f3e1a9c5d2")
+    with closing(sqlite3.connect(database)) as conn:
+        command.upgrade(config, "b7f3e1a9c5d2:head", sql=True)
+        conn.executescript(config.output_buffer.getvalue())
+        assert "transport_started_at" in {r[1] for r in conn.execute("PRAGMA table_info(email_outbox)")}
+        config.output_buffer = StringIO()
+        command.downgrade(config, "head:b7f3e1a9c5d2", sql=True)
+        conn.executescript(config.output_buffer.getvalue())
+        assert not conn.execute("PRAGMA table_info(email_outbox)").fetchall()
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == ("b7f3e1a9c5d2",)
+    with pytest.raises(CommandError, match="without --sql"):
+        command.upgrade(config, "c6e2a8f4b1d3:head", sql=True)
+
+
+def test_upgrade_recovers_identifiable_links_and_scrubs_old_subjects(migration_db):
+    config, database = migration_db
     command.upgrade(config, "c6e2a8f4b1d3")
     token = secrets.token_urlsafe(32)
     link = f"https://example.org/#/invite/{token}"
@@ -1631,22 +1737,13 @@ def test_a_future_counts_only_once_its_work_is_over(app, settings, state):
     ("c6e2a8f4b1d3", "ALTER TABLE email_outbox ADD COLUMN token_hash"),
     ("c6e2a8f4b1d3", "UPDATE email_outbox SET token_hash"),
     ("e92bc34a1f08", "ALTER TABLE email_outbox ADD COLUMN transport_started_at"),
+    ("e92bc34a1f08", "UPDATE email_outbox SET status"),
 ])
-def test_interrupted_email_migrations_can_be_run_again(
-    tmp_path, settings, monkeypatch, previous, statement
-):
-    import sqlite3
-    from contextlib import closing
-
-    from alembic import command
-    from alembic.config import Config
+def test_interrupted_email_migrations_can_be_run_again(migration_db, previous, statement):
     from sqlalchemy import event
     from sqlalchemy.engine import Engine
 
-    config = Config()
-    config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
-    database = tmp_path / "interrupted.sqlite"
-    monkeypatch.setattr(settings, "database_url", f"sqlite:///{database}")
+    config, database = migration_db
     command.upgrade(config, previous)
     token = secrets.token_urlsafe(32)
 

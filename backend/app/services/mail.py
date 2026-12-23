@@ -33,6 +33,7 @@ from concurrent.futures import Future
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from email.headerregistry import Address
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid, parseaddr
 from pathlib import Path
@@ -85,6 +86,33 @@ class EmailSender(Protocol):
     """Send synchronously and raise on failure. Returning acknowledges delivery."""
 
     def send(self, message: EmailMessage) -> None: ...
+
+
+class InvalidRecipient(ValueError):
+    """The account identifier cannot be used as a single delivery address."""
+
+
+_LOCAL_ATOM = re.compile(r"[\w!#$%&'*+/=?^`{|}~-]+")
+_DOMAIN_LABEL = re.compile(r"[^\W_](?:[^\W_]|-){0,62}(?<!-)")
+
+
+def recipient_address(value: str) -> Address:
+    """Accept one bare mailbox, never display names, comments or address lists.
+
+    Login also accepts legacy identifiers. Do not let an email header parser
+    reinterpret those identifiers as different or additional recipients.
+    """
+    local, _, domain = value.partition("@")
+    if (
+        len(value.encode("utf-8")) > 254
+        or len(local.encode("utf-8")) > 64
+        or "=?" in local  # A header reader may decode an encoded word into an address list.
+        or not all(_LOCAL_ATOM.fullmatch(atom) for atom in local.split("."))
+        or "." not in domain
+        or not all(_DOMAIN_LABEL.fullmatch(label) for label in domain.split("."))
+    ):
+        raise InvalidRecipient("a single email address is required")
+    return Address(username=local, domain=domain)
 
 
 class _AsyncSenderError(ValueError):
@@ -169,7 +197,9 @@ class SmtpSender:
                 client.ehlo()
             if self.username:
                 client.login(self.username, self.password)
-            client.send_message(message)
+            # Keep the SMTP envelope independent of header address-list parsing.
+            (recipient,) = message["To"].addresses
+            client.send_message(message, to_addrs=[recipient.addr_spec])
         finally:
             # QUIT cannot undo acceptance of DATA or change a prior refusal.
             # The SMTP context manager would raise on a non-221 reply here.
@@ -238,6 +268,7 @@ _OUTCOME_UNKNOWN = "delivery outcome unknown, not sent again to avoid a duplicat
 # Never persist or display provider text. Exceptions may include a complete
 # payload, an SMTP transcript or the provider's authenticated request URL.
 _DELIVERY_ERRORS = {
+    InvalidRecipient: "Invalid email recipient",
     _AsyncSenderError: "Custom email backend must send synchronously",
     _OutcomeUnknownError: _OUTCOME_UNKNOWN,
     smtplib.SMTPRecipientsRefused: "SMTPRecipientsRefused: recipient refused",
@@ -377,6 +408,7 @@ def queue_email(
     expires_at: datetime | None = None,
 ) -> OutboxEmail:
     """Add the email to the caller's transaction; the worker sends it after the commit."""
+    recipient_address(recipient)
     context = {"recipient": recipient, **values}
     if expires_at is not None:
         context["expires"] = format_utc(expires_at)
@@ -402,7 +434,7 @@ def build_message(
 ) -> EmailMessage:
     message = EmailMessage()
     message["From"] = settings.mail_from or ""
-    message["To"] = recipient
+    message["To"] = recipient_address(recipient)
     message["Subject"] = subject
     message["Date"] = formatdate(usegmt=True)
     domain = parseaddr(settings.mail_from or "")[1].rpartition("@")[2]
@@ -497,7 +529,7 @@ def _give_up(session: Session, email_id: int, attempt: int, reason: str, now: da
 
 def _is_permanent(exc: Exception) -> bool:
     """Retrying cannot help (recipient refused for good) or could send a duplicate."""
-    if isinstance(exc, _OutcomeUnknownError):
+    if isinstance(exc, (_OutcomeUnknownError, InvalidRecipient)):
         return True
     if isinstance(exc, smtplib.SMTPRecipientsRefused):
         return all(code >= 500 for code, _ in exc.recipients.values())

@@ -321,4 +321,6 @@ database that predates it remains an explicit `alembic upgrade head`.
 - Migration `f3b86d0c7e15` adds nullable `transport_started_at`, set in the transaction that rechecks the
   reservation and the link just before the sender runs, and cleared by the next claim. A `sending` row not renewed
   for 10 minutes returns to `pending` if it is null; otherwise the row becomes `failed`, because the mail server may
-  already have the message. The migrations that change the `email_outbox` schema run in one transaction on SQLite too.
+  already have the message. The upgrade marks all pre-existing `sending` rows as `failed` with an unknown
+  delivery outcome and erases their bodies and token hashes. It preserves `pending` rows.
+  The migrations that change the `email_outbox` schema run in one transaction on SQLite too.

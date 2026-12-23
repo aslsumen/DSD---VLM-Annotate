@@ -45,7 +45,13 @@ from ..security import (
     new_session_token,
     verify_password,
 )
-from ..services.mail import app_link, discard_link_emails, queue_email
+from ..services.mail import (
+    InvalidRecipient,
+    app_link,
+    discard_link_emails,
+    queue_email,
+    recipient_address,
+)
 
 public_router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -69,10 +75,15 @@ def _is_email(email: str) -> bool:
     )
 
 
-def normalise_email(value: str) -> str:
+def normalise_email(value: str, *, for_delivery: bool = False) -> str:
     email = value.strip().lower()
     if len(email) > 320 or not _is_email(email):
         raise ApiError(422, "INVALID_EMAIL", "a valid email address is required")
+    if for_delivery:
+        try:
+            recipient_address(email)
+        except InvalidRecipient as exc:
+            raise ApiError(422, "INVALID_EMAIL", str(exc)) from None
     return email
 
 
@@ -419,7 +430,7 @@ def create_invitation(
             "FORBIDDEN",
             "dataset administrators can only invite annotators",
         )
-    email = normalise_email(payload.email)
+    email = normalise_email(payload.email, for_delivery=settings.email_enabled)
     if session.scalar(select(User).where(User.email == email)) is not None:
         raise ApiError(409, "EMAIL_ALREADY_EXISTS", "an account with this email already exists")
 
@@ -672,7 +683,7 @@ def request_password_reset(
             "automatic password-reset email is not configured; ask an Administrator "
             "to generate a single-use reset link from Users -> Reset password",
         )
-    email = normalise_email(payload.email)
+    email = normalise_email(payload.email, for_delivery=settings.email_enabled)
     background.add_task(_issue_requested_reset, settings, email)
     return PASSWORD_RESET_RESPONSE
 

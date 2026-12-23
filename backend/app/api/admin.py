@@ -73,7 +73,7 @@ def admin_email_test(
         raise ApiError(
             409, "EMAIL_DISABLED", "email is disabled: set VLM_EMAIL_BACKEND (see INSTALLATION_MANUAL)"
         )
-    to = normalise_email(payload.to)
+    to = normalise_email(payload.to, for_delivery=True)
     try:
         sender = send_test_email(settings, to)
     except Exception as exc:

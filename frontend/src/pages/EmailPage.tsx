@@ -123,7 +123,8 @@ function Queue({ service, onChanged }: { service: EmailService; onChanged: () =>
       {service.stuck_since ? (
         <Notice tone="warning" title="Delivery may be stuck">
           An email has been marked as sending since {formatDateTime(service.stuck_since)}.
-          Check the worker and its logs. A running worker will retry abandoned deliveries.
+          Check the worker and its logs. The worker retries abandoned reservations only if sending
+          had not started and attempts remain.
         </Notice>
       ) : service.delivery_late && service.oldest_due_at ? (
         <Notice tone="warning" title="Emails are waiting">

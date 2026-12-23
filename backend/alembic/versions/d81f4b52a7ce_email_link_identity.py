@@ -6,6 +6,7 @@ from collections.abc import Sequence
 
 import sqlalchemy as sa
 from alembic import op
+from alembic.util import CommandError
 
 revision: str = "d81f4b52a7ce"
 down_revision: str | Sequence[str] | None = "c6e2a8f4b1d3"
@@ -17,9 +18,22 @@ def upgrade() -> None:
     # Python's sqlite3 opens no transaction before DDL. Open one, so an interrupted
     # upgrade leaves the schema and alembic_version as they were and can be run again.
     bind = op.get_bind()
-    if bind.dialect.name == "sqlite" and not bind.connection.driver_connection.in_transaction:
+    if (
+        not op.get_context().as_sql
+        and bind.dialect.name == "sqlite"
+        and not bind.connection.driver_connection.in_transaction
+    ):
         bind.exec_driver_sql("BEGIN IMMEDIATE")
+    context = op.get_context()
+    if context.as_sql and down_revision in context.get_current_heads():
+        raise CommandError(
+            "Existing email_outbox links need an online migration from c6e2a8f4b1d3. "
+            "Run alembic upgrade d81f4b52a7ce without --sql."
+        )
     op.add_column("email_outbox", sa.Column("token_hash", sa.String(64), nullable=True))
+    if context.as_sql:
+        # The same script just created the table, so there are no links to recover.
+        return
     # Older custom subjects could contain a link, even on failed rows.
     op.execute(
         "UPDATE email_outbox SET subject = 'Account notification' "
@@ -67,6 +81,10 @@ def downgrade() -> None:
     # Python's sqlite3 opens no transaction before DDL. Open one, so an interrupted
     # downgrade leaves the schema and alembic_version as they were and can be run again.
     bind = op.get_bind()
-    if bind.dialect.name == "sqlite" and not bind.connection.driver_connection.in_transaction:
+    if (
+        not op.get_context().as_sql
+        and bind.dialect.name == "sqlite"
+        and not bind.connection.driver_connection.in_transaction
+    ):
         bind.exec_driver_sql("BEGIN IMMEDIATE")
     op.drop_column("email_outbox", "token_hash")
