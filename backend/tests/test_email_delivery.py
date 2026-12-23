@@ -162,6 +162,29 @@ def test_smtp_trims_only_the_host_and_allows_relays_without_login(settings):
     assert not SmtpSender(_mail_settings(settings, smtp_username="", smtp_password="")).username
 
 
+@pytest.mark.parametrize("host", [
+    "smtp://user:private-host-value@relay.example.org:587",
+    "user:private-host-value@relay.example.org",
+    "user@relay.example.org", "relay.example.org:587", "relay.example.org/path",
+    "relay.example.org?password=private-host-value", "relay.example.org#private-host-value",
+    "relay.example.org\nprivate-host-value", "relay..example.org", "relay host",
+    "fe80::1%user:private-host-value@relay.example.org",
+])
+def test_invalid_smtp_host_rejected_without_echoing_credentials(settings, host):
+    with pytest.raises(ValidationError, match="VLM_SMTP_HOST") as error:
+        _mail_settings(settings, smtp_host=host)
+    output = "".join(traceback.format_exception(error.value))
+    assert host not in output
+    assert "private-host-value" not in output
+
+
+@pytest.mark.parametrize("host", [
+    "localhost", "mail-relay.example.org.", "bücher.example", "127.0.0.1", "::1", "2001:db8::1",
+])
+def test_smtp_accepts_bare_hosts(settings, host):
+    assert _mail_settings(settings, smtp_host=host).smtp_host == host
+
+
 def test_invalid_settings_do_not_print_credentials(settings, monkeypatch) -> None:
     monkeypatch.setenv("VLM_SMTP_PASSWORD", "private-smtp-value")
     invalid_url = "https://login:private-url-value@example.test"

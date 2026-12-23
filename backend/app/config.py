@@ -54,6 +54,24 @@ def _valid_encoded_label(label: str) -> bool:
     )
 
 
+def _valid_smtp_host(host: str) -> bool:
+    """Only bare hosts may appear in the worker log and the admin response."""
+    # IPv6 scope IDs accept arbitrary text, including credentials.
+    if "%" in host:
+        return False
+    if ":" in host or re.fullmatch(r"[0-9.]+", host):
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            return False
+        return True
+    try:
+        name = host.encode("idna").decode("ascii").removesuffix(".")
+    except UnicodeError:
+        return False
+    return len(name) <= 253 and all(_HOST_LABEL.fullmatch(label) for label in name.split("."))
+
+
 def normalise_public_url(value: str) -> str:
     """Check that ``VLM_PUBLIC_URL`` makes links a browser can open; drop a trailing slash.
 
@@ -326,8 +344,8 @@ class Settings(BaseSettings):
             problems.append('VLM_MAIL_FROM (e.g. "VLM Annotate <noreply@example.com>")')
         if self.email_backend == "smtp":
             self.smtp_host = (self.smtp_host or "").strip()
-            if not self.smtp_host:
-                problems.append("VLM_SMTP_HOST")
+            if not _valid_smtp_host(self.smtp_host):
+                problems.append("VLM_SMTP_HOST (hostname or IP address only, without credentials or port)")
             has_password = self.smtp_password is not None and bool(self.smtp_password.get_secret_value())
             if self.smtp_username and not has_password:
                 problems.append("VLM_SMTP_PASSWORD (VLM_SMTP_USERNAME is set)")

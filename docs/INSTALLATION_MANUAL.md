@@ -331,7 +331,7 @@ same values: the API writes the emails, the worker sends them.
 | `VLM_EMAIL_BACKEND` | `disabled` | `smtp` to send through your server; `console` to write each email to the worker log (development); `package.module:ClassName` for a custom sender (see below) |
 | `VLM_PUBLIC_URL` | *(empty)* | **Required.** The address people open in their browser, e.g. `https://annotate.example.com`, `https://[2001:db8::1]:8443` or `https://tools.example.com/vlm` behind a path prefix. Links in emails start with it. It is never taken from the request, which a client controls. An invalid host (including a malformed `xn--` name), port (1–65535) or path, credentials, a `?query` or a `#fragment` stop startup |
 | `VLM_MAIL_FROM` | *(empty)* | **Required** for `smtp`. Sender, e.g. `VLM Annotate <noreply@example.com>`. Use an address your server may send from (SPF/DKIM) |
-| `VLM_SMTP_HOST` | *(empty)* | **Required** for `smtp`. Server name |
+| `VLM_SMTP_HOST` | *(empty)* | **Required** for `smtp`. Use a hostname or IP address only (e.g. `smtp.example.com` or `::1`). The worker logs this value and the Email page displays it. Set the port and credentials separately. |
 | `VLM_SMTP_SECURITY` | `starttls` | `starttls` (port 587), `ssl` (implicit TLS, port 465) or `none` (only for a relay on a trusted network, port 25). Certificates are verified |
 | `VLM_SMTP_PORT` | by security | Override the port (1–65535) |
 | `VLM_SMTP_USERNAME` / `VLM_SMTP_PASSWORD` | *(empty)* | Set both for an authenticated relay or leave both empty for a relay without login. The password is used exactly as provided. Keep credentials in `.env`, never in git. |
