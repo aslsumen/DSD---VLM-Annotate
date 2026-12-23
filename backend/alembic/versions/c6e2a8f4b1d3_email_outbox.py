@@ -22,6 +22,11 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
+    # Python's sqlite3 opens no transaction before DDL. Open one, so an interrupted
+    # upgrade leaves the schema and alembic_version as they were and can be run again.
+    bind = op.get_bind()
+    if bind.dialect.name == "sqlite" and not bind.connection.driver_connection.in_transaction:
+        bind.exec_driver_sql("BEGIN IMMEDIATE")
     op.create_table(
         "email_outbox",
         sa.Column("id", sa.Integer(), primary_key=True),
@@ -47,5 +52,10 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Python's sqlite3 opens no transaction before DDL. Open one, so an interrupted
+    # downgrade leaves the schema and alembic_version as they were and can be run again.
+    bind = op.get_bind()
+    if bind.dialect.name == "sqlite" and not bind.connection.driver_connection.in_transaction:
+        bind.exec_driver_sql("BEGIN IMMEDIATE")
     op.drop_index("ix_email_outbox_due", table_name="email_outbox")
     op.drop_table("email_outbox")

@@ -303,13 +303,17 @@ With email configured:
   expired, whose recipient the server refused for good, or that ran out of attempts is given up: its row stays
   for the operator, without the body and its link. Using or revoking a link cancels queued deliveries.
   Once the relay accepts the message, a failed SMTP `QUIT` only produces a warning. The worker does
-  not resend the message because of that warning. A worker interruption after acceptance by the
-  relay and before recording success can result in duplicate delivery.
-- When upgrading from `c6e2a8f4b1d3` or `d81f4b52a7ce`, stop the API and workers and run `alembic upgrade head` in
+  not resend the message because of that warning. If a worker stops after it has started to send, the
+  relay may already have the message: the email is given up as "delivery outcome unknown" instead of
+  being sent twice. Create a new invitation or reset link if it did not arrive. A connection lost while the
+  relay is answering is retried, so it can still cause a duplicate.
+- When upgrading from `c6e2a8f4b1d3`, `d81f4b52a7ce` or `e92bc34a1f08`, stop the API and workers and run `alembic upgrade head` in
   `backend/` before restarting them. Migration `d81f4b52a7ce` preserves identifiable links. Check
   `email-status` for custom messages whose original link could not be identified and issue fresh links.
   Migration `e92bc34a1f08` permanently replaces previous provider errors in the database with a generic
   diagnostic because they may contain credentials or links. Existing logs and backups are unchanged.
+  Migration `f3b86d0c7e15` records when a send starts. If one of these migrations is interrupted, run
+  `alembic upgrade head` again: SQLite and PostgreSQL both undo the unfinished step.
 
 **1. Set the variables** in `.env` (or the file given to `--env-file`). The API and the worker must read the
 same values: the API writes the emails, the worker sends them.
@@ -317,7 +321,7 @@ same values: the API writes the emails, the worker sends them.
 | Variable | Default | Purpose |
 |---|---|---|
 | `VLM_EMAIL_BACKEND` | `disabled` | `smtp` to send through your server; `console` to write each email to the worker log (development); `package.module:ClassName` for a custom sender (see below) |
-| `VLM_PUBLIC_URL` | *(empty)* | **Required.** The address people open in their browser, e.g. `https://annotate.example.com`, `https://[2001:db8::1]:8443` or `https://tools.example.com/vlm` behind a path prefix. Links in emails start with it. It is never taken from the request, which a client controls. A host, port (1–65535) or path a browser would reject, credentials, a `?query` or a `#fragment` stop startup |
+| `VLM_PUBLIC_URL` | *(empty)* | **Required.** The address people open in their browser, e.g. `https://annotate.example.com`, `https://[2001:db8::1]:8443` or `https://tools.example.com/vlm` behind a path prefix. Links in emails start with it. It is never taken from the request, which a client controls. An invalid host (including a malformed `xn--` name), port (1–65535) or path, credentials, a `?query` or a `#fragment` stop startup |
 | `VLM_MAIL_FROM` | *(empty)* | **Required** for `smtp`. Sender, e.g. `VLM Annotate <noreply@example.com>`. Use an address your server may send from (SPF/DKIM) |
 | `VLM_SMTP_HOST` | *(empty)* | **Required** for `smtp`. Server name |
 | `VLM_SMTP_SECURITY` | `starttls` | `starttls` (port 587), `ssl` (implicit TLS, port 465) or `none` (only for a relay on a trusted network, port 25). Certificates are verified |
@@ -325,7 +329,7 @@ same values: the API writes the emails, the worker sends them.
 | `VLM_SMTP_USERNAME` / `VLM_SMTP_PASSWORD` | *(empty)* | Set both for an authenticated relay or leave both empty for a relay without login. The password is used exactly as provided. Keep credentials in `.env`, never in git. |
 | `VLM_SMTP_TIMEOUT_SECONDS` | `15` | Positive, finite connection and command timeout in seconds |
 | `VLM_EMAIL_TEMPLATE_DIR` | *(empty)* | Folder of templates that replace the built-in ones (see below) |
-| `VLM_EMAIL_MAX_ATTEMPTS` | `6` | Attempts before an email is given up (1–24). A send interrupted by a worker crash counts as an attempt: if it was the last one, the email is given up rather than sent again. Lowering the value also gives up waiting emails that already used the new limit |
+| `VLM_EMAIL_MAX_ATTEMPTS` | `6` | Attempts before an email is given up (1–24). An attempt interrupted by a worker crash counts, even if sending had not started. Lowering the value also gives up waiting emails that already used the new limit |
 
 **Reverse proxies and path prefixes.** `VLM_PUBLIC_URL` controls links in outgoing messages. With
 `https://tools.example.com/vlm`, the browser opens `/vlm/#/invite/…` or `/vlm/#/reset-password/…`.
@@ -379,9 +383,11 @@ web test writes to the API log, and queued messages go to the worker log. No ema
 Run `python -m app.cli email-status` to see queue counts and recent failures. Administrators can also open
 **Email** (`#/email`) to view read-only settings, inspect the queue and send a test. Check the worker if a
 message is overdue by at least five minutes or has been marked as sending for more than ten minutes.
-A worker renews its reservation every minute while the mail server answers, so a slow server never makes a
-second worker send the same email. Only a stopped worker, or a send still running after an hour, lets the
-reservation lapse after ten minutes. Only the worker recovers abandoned deliveries. Confirming **Clear all** permanently deletes all given-up
+Just before sending, the worker checks again that it still holds the email and that the link still works, and
+records that sending has started. From then on, no other worker sends that email. If the worker stops before
+this point, another one takes the email over after ten minutes. If it stops later, the email is given up with an
+unknown outcome. A send still running after an hour is given up in the same way, and the worker moves on to
+the next email. Only the worker recovers abandoned deliveries. Confirming **Clear all** permanently deletes all given-up
 messages and their diagnostics, including those outside the latest 20 issues. To retry a given-up email,
 create a new invitation or reset link. Change settings in the environment and restart the API and worker.
 
@@ -402,8 +408,11 @@ a link in a subject or an unknown placeholder. Test emails need no link. HTML va
 `VLM_EMAIL_BACKEND=your_package.module:YourSender`. The class is built with the app settings. Implement
 **synchronous** `def send(self, message)` accepting a standard `email.message.EmailMessage`. Wait for
 the provider to accept the message before returning and raise an exception on failure. The API and
-worker reject `async def send` at startup. If a wrapper returns an awaitable at runtime, the test
-reports a failure and queued deliveries follow the normal retry policy.
+worker reject `async def send` and a `send` that uses `yield` at startup. If a wrapper returns an awaitable, a
+generator or an unfinished `Future` at runtime, the test reports a failure and queued deliveries follow the
+normal retry policy. A `Future` that is already running cannot be recalled, so its email is given up instead of
+retried. Set a timeout on every network call: the worker stops waiting for `send` after an hour, but
+cannot stop it.
 
 ## 6. Verify the installation
 

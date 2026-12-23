@@ -733,6 +733,9 @@ class OutboxEmail(Base):
     )
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     next_attempt_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)
+    # Set just before the sender runs. The mail server may have the message from then
+    # on, so an attempt abandoned after this is given up instead of sent again.
+    transport_started_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     # The link inside stops working at this time, so sending later is pointless.
     expires_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)

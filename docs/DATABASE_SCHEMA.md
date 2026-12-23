@@ -318,3 +318,7 @@ database that predates it remains an explicit `alembic upgrade head`.
 - Migration `e92bc34a1f08` replaces legacy provider messages in `last_error` with a generic diagnostic.
   It preserves reservation times, retry dates and all queue states. Downgrading cannot restore the original
   messages. New failures store a predefined diagnostic and, when available, a numeric SMTP error code.
+- Migration `f3b86d0c7e15` adds nullable `transport_started_at`, set in the transaction that rechecks the
+  reservation and the link just before the sender runs, and cleared by the next claim. A `sending` row not renewed
+  for 10 minutes returns to `pending` if it is null; otherwise the row becomes `failed`, because the mail server may
+  already have the message. The migrations that change the `email_outbox` schema run in one transaction on SQLite too.

@@ -14,6 +14,11 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
+    # Python's sqlite3 opens no transaction before DDL. Open one, so an interrupted
+    # upgrade leaves the schema and alembic_version as they were and can be run again.
+    bind = op.get_bind()
+    if bind.dialect.name == "sqlite" and not bind.connection.driver_connection.in_transaction:
+        bind.exec_driver_sql("BEGIN IMMEDIATE")
     op.add_column("email_outbox", sa.Column("token_hash", sa.String(64), nullable=True))
     # Older custom subjects could contain a link, even on failed rows.
     op.execute(
@@ -22,10 +27,9 @@ def upgrade() -> None:
     )
     # Both original routes used token_urlsafe(32). Recover unambiguous links
     # only. The worker checks the hash, recipient and validity before sending.
-    conn = op.get_bind()
     last_id = 0
     while True:
-        rows = conn.execute(
+        rows = bind.execute(
             sa.text(
                 "SELECT id, kind, body_text, body_html FROM email_outbox "
                 "WHERE id > :last_id AND status IN ('pending', 'sending') ORDER BY id LIMIT 200"
@@ -44,12 +48,12 @@ def upgrade() -> None:
             )
             if len(tokens) == 1:
                 digest = hashlib.sha256(tokens.pop().encode()).hexdigest()
-                conn.execute(
+                bind.execute(
                     sa.text("UPDATE email_outbox SET token_hash = :digest WHERE id = :id"),
                     {"id": row.id, "digest": digest},
                 )
             else:
-                conn.execute(
+                bind.execute(
                     sa.text(
                         "UPDATE email_outbox SET status = 'failed', body_text = NULL, body_html = NULL, "
                         "last_error = 'Cannot identify the original link' WHERE id = :id"
@@ -60,4 +64,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Python's sqlite3 opens no transaction before DDL. Open one, so an interrupted
+    # downgrade leaves the schema and alembic_version as they were and can be run again.
+    bind = op.get_bind()
+    if bind.dialect.name == "sqlite" and not bind.connection.driver_connection.in_transaction:
+        bind.exec_driver_sql("BEGIN IMMEDIATE")
     op.drop_column("email_outbox", "token_hash")

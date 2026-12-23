@@ -10,6 +10,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+import unicodedata
 from email.utils import parseaddr
 from functools import lru_cache
 from pathlib import Path
@@ -24,6 +25,33 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 _HOST_LABEL = re.compile(r"(?!-)[A-Za-z0-9_-]{1,63}(?<!-)")
 _URL_PATH = re.compile(r"(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/]|%[0-9A-Fa-f]{2})*")
+
+
+def _valid_encoded_label(label: str) -> bool:
+    """Whether a browser accepts this ``xn--`` label (UTS #46, without its joiner and bidi rules).
+
+    The standard library only knows IDNA 2003, which refuses valid names such as
+    ``xn--strae-oqa`` (straße).
+    """
+    try:
+        encoded = label[4:].lower()
+        text = encoded.encode("ascii").decode("punycode")
+        canonical = text.encode("punycode").decode("ascii") == encoded
+    except (UnicodeError, ValueError, OverflowError):
+        return False
+    if not canonical or text.isascii() or unicodedata.normalize("NFC", text) != text:
+        return False
+    if unicodedata.category(text[0]).startswith("M"):
+        return False
+    return all(
+        # ß, final sigma and the two joiners are kept as they are by browsers.
+        char in "ß\u03c2\u200c\u200d"
+        or (
+            unicodedata.category(char)[0] not in "CZ"
+            and unicodedata.normalize("NFKC", char.casefold()) == char
+        )
+        for char in text
+    )
 
 
 def normalise_public_url(value: str) -> str:
@@ -75,6 +103,8 @@ def normalise_public_url(value: str) -> str:
         labels = name.split(".")
         if not name or len(name) > 253 or not all(_HOST_LABEL.fullmatch(label) for label in labels):
             raise invalid("invalid host name")
+        if not all(_valid_encoded_label(x) for x in labels if x.lower().startswith("xn--")):
+            raise invalid("invalid internationalised host name")
         if labels[-1].isdigit() or re.fullmatch(r"0[xX][0-9a-fA-F]*", labels[-1]):
             # Browsers interpret numeric endings, including hex, as IPv4.
             # Only allow unambiguous dotted decimal addresses.

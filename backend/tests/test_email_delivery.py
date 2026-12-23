@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import secrets
+import signal
 import smtplib
+import subprocess
+import sys
+import threading
 import traceback
+from concurrent.futures import Future
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 from app import db
@@ -31,6 +38,7 @@ from tests.conftest import (
 )
 from tests.mail_helpers import RecordingSender, SmtpStub
 
+UNKNOWN = "delivery outcome unknown, not sent again to avoid a duplicate"
 LINK = re.compile(r"https://annotate\.example\.com/#/(invite|reset-password)/(\S+)")
 
 
@@ -653,28 +661,34 @@ def test_cli_send_test_email_and_status(app, mail_settings, smtp, monkeypatch, c
 
 
 @pytest.mark.parametrize("outcome", ["sent", "retry", "refused"])
-def test_late_worker_cannot_finish_a_reclaimed_attempt(app, settings, outcome):
+def test_late_worker_settles_an_attempt_given_up_by_a_peer(app, settings, outcome):
     config = _mail_settings(settings)
     email_id = _queue(config)
     start = utcnow()
     recovered_at = start + mail.SENDING_TIMEOUT + timedelta(seconds=1)
+    RecordingSender.sent.clear()
 
     class DelayedSender:
         def send(self, message):
             with db.SessionLocal() as peer:
-                # Recover the abandoned reservation, then pause the new sender.
-                deliver_pending_emails(peer, self, config, limit=0, now=recovered_at)
-                assert mail.claim_email(peer, email_id, recovered_at, max_attempts=config.email_max_attempts) == 2
+                # The reservation lapsed, but the transport had started: never sent again.
+                assert deliver_pending_emails(peer, RecordingSender(config), config, now=recovered_at) == 0
+                assert mail.claim_email(peer, email_id, recovered_at, max_attempts=24) is None
             if outcome == "retry":
                 raise OSError("timeout")
             if outcome == "refused":
                 raise smtplib.SMTPRecipientsRefused({message["To"]: (550, b"refused")})
 
     with db.SessionLocal() as session:
-        assert deliver_pending_emails(session, DelayedSender(), config, now=start) == 0
+        delivered = deliver_pending_emails(session, DelayedSender(), config, now=start)
+    assert RecordingSender.sent == []
+    if outcome == "sent":
+        assert delivered == 1 and _outbox() == []
+        return
     [row] = _outbox()
-    assert (row.status, row.attempts) == (OutboxEmailStatus.sending, 2)
-    assert row.updated_at == recovered_at and row.last_error is None and row.body_text
+    assert delivered == 0 and (row.status, row.attempts) == (OutboxEmailStatus.failed, 1)
+    assert row.body_text is row.body_html is row.token_hash is None
+    assert row.last_error == mail._stored_error(row.last_error) == UNKNOWN
 
 
 def test_slow_failure_starts_backoff_at_failure_and_blocks_a_stale_claim(app, settings, monkeypatch):
@@ -1290,6 +1304,9 @@ def test_reservation_renewal_stops_when_lost_or_hung(app, settings):
     "https://[not-ipv6]",
     "https://[fe80::1%25en0]",
     "https://example.test/my tool",
+    "https://xn--a.example/vlm",
+    "https://xn--.example",
+    "https://xn--abc-.example",
     "ftp://example.test",
 ])
 def test_malformed_public_urls_stop_the_app_at_startup(settings, address):
@@ -1305,6 +1322,366 @@ def test_malformed_public_urls_stop_the_app_at_startup(settings, address):
     ("https://tools.example.com/annotation/vlm", "https://tools.example.com/annotation/vlm"),
     ("http://localhost:5173", "http://localhost:5173"),
     ("https://bücher.example", "https://bücher.example"),
+    ("https://xn--bcher-kva.example", "https://xn--bcher-kva.example"),
+    ("https://xn--strae-oqa.example", "https://xn--strae-oqa.example"),
+    ("https://XN--BCHER-KVA.example", "https://XN--BCHER-KVA.example"),
 ])
 def test_valid_public_urls_keep_ipv6_and_path_prefixes(settings, address, stored):
     assert _mail_settings(settings, public_url=address).public_url == stored
+
+
+# --------------------------------------------------------------------------- #
+# Second review of #139: transport start (E3), deferred senders (E5), migrations (E7)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("cause", ["cutoff", "renewal_failure"])
+def test_a_live_transport_is_never_duplicated_after_its_reservation_lapses(
+    app, settings, monkeypatch, cause
+):
+    config = _mail_settings(settings)
+    _queue(config)
+    start = utcnow()
+    clock = {"now": start}
+    monkeypatch.setattr(mail, "utcnow", lambda: clock["now"])
+    monkeypatch.setattr(mail, "RESERVATION_RENEWAL", timedelta(milliseconds=5))
+    sending, release, renewals = threading.Event(), threading.Event(), threading.Semaphore(0)
+    renew = mail._Reservation.renew
+
+    def observed_renew(self):
+        try:
+            if cause == "renewal_failure":
+                raise OSError("database unreachable")
+            return renew(self)
+        finally:
+            renewals.release()
+
+    monkeypatch.setattr(mail._Reservation, "renew", observed_renew)
+    sends, delivered = [], []
+
+    class SlowSender:
+        def send(self, message):
+            sends.append(message["To"])
+            sending.set()
+            assert release.wait(10)
+
+    def first_worker():
+        with db.SessionLocal() as session:
+            delivered.append(deliver_pending_emails(session, SlowSender(), config))
+
+    worker = threading.Thread(target=first_worker)
+    worker.start()
+    RecordingSender.sent.clear()
+    try:
+        assert sending.wait(10)
+        # Walk through the whole cutoff and recovery interval with a polling peer.
+        for minutes in (11, 59, 60, 61, 71, 82, 180):
+            clock["now"] = start + timedelta(minutes=minutes)
+            if cause == "renewal_failure":
+                assert renewals.acquire(timeout=10)
+            with db.SessionLocal() as peer:
+                assert deliver_pending_emails(peer, RecordingSender(config), config) == 0
+        [row] = _outbox()
+        assert (row.status, row.last_error) == (OutboxEmailStatus.failed, UNKNOWN)
+    finally:
+        release.set()
+        worker.join(10)
+    # The slow send succeeded after all: the row is settled, not left as a failure.
+    assert RecordingSender.sent == [] and len(sends) == 1
+    assert delivered == [1] and _outbox() == []
+
+
+@pytest.mark.parametrize("meanwhile", ["delivered", "requeued", "revoked", "used", "expired"])
+def test_a_worker_paused_before_transport_rechecks_ownership_and_link(
+    app, settings, monkeypatch, meanwhile
+):
+    config = _mail_settings(settings)
+    email_id = _queue(config)
+    start = utcnow()
+    clock = {"now": start}
+    monkeypatch.setattr(mail, "utcnow", lambda: clock["now"])
+    build = mail.build_message
+    paused, peer_sent = [], []
+
+    class Peer:
+        def send(self, message):
+            peer_sent.append(message["To"])
+            if meanwhile == "requeued":
+                raise OSError("busy")
+
+    def pause(*args, **kwargs):
+        message = build(*args, **kwargs)
+        if paused:
+            return message
+        paused.append(True)
+        with db.SessionLocal() as peer:
+            if meanwhile in {"delivered", "requeued"}:
+                clock["now"] = start + mail.SENDING_TIMEOUT + timedelta(seconds=1)
+                deliver_pending_emails(peer, Peer(), config)
+            elif meanwhile == "revoked":
+                mail.discard_link_emails(peer, "password_reset", "person@example.com")
+            elif meanwhile == "used":
+                peer.scalar(select(PasswordResetToken)).used_at = start
+            else:
+                clock["now"] = start + timedelta(days=2)
+            peer.commit()
+        return message
+
+    monkeypatch.setattr(mail, "build_message", pause)
+    RecordingSender.sent.clear()
+    with db.SessionLocal() as session:
+        assert deliver_pending_emails(session, RecordingSender(config), config) == 0
+    assert paused and RecordingSender.sent == []
+    assert len(peer_sent) == (meanwhile in {"delivered", "requeued"})
+    rows = [(row.id, row.status, row.attempts) for row in _outbox()]
+    assert rows == {
+        "delivered": [],
+        "requeued": [(email_id, OutboxEmailStatus.pending, 2)],
+        "revoked": [],
+        "used": [(email_id, OutboxEmailStatus.failed, 1)],
+        "expired": [(email_id, OutboxEmailStatus.failed, 1)],
+    }[meanwhile]
+
+
+def test_nothing_is_sent_when_the_last_check_cannot_be_recorded(app, settings, monkeypatch):
+    config = _mail_settings(settings)
+    _queue(config)
+
+    def unavailable(*_args):
+        raise OSError("database unreachable")
+
+    RecordingSender.sent.clear()
+    with monkeypatch.context() as patch, db.SessionLocal() as session:
+        patch.setattr(mail, "_link_valid", unavailable)
+        assert deliver_pending_emails(session, RecordingSender(config), config) == 0
+    [row] = _outbox()
+    assert RecordingSender.sent == []
+    assert row.status == OutboxEmailStatus.pending and row.transport_started_at is None and row.body_text
+    with db.SessionLocal() as session:
+        assert deliver_pending_emails(session, RecordingSender(config), config, now=row.next_attempt_at) == 1
+
+
+def test_a_hung_transport_is_given_up_and_frees_the_mail_lane(app, settings, monkeypatch):
+    config = _mail_settings(settings)
+    _queue(config)
+    _queue(config)
+    monkeypatch.setattr(mail, "SENDING_MAX_DURATION", timedelta(milliseconds=200))
+    release, calls = threading.Event(), []
+
+    class HungOnce:
+        def send(self, message):
+            calls.append(message["To"])
+            if len(calls) == 1:
+                release.wait(10)
+
+    try:
+        with db.SessionLocal() as session:
+            assert deliver_pending_emails(session, HungOnce(), config) == 1
+            later = utcnow() + timedelta(hours=3)
+            assert deliver_pending_emails(session, HungOnce(), config, now=later) == 0
+    finally:
+        release.set()
+    [row] = _outbox()
+    assert len(calls) == 2
+    assert (row.status, row.last_error, row.body_text) == (OutboxEmailStatus.failed, UNKNOWN, None)
+
+
+_PAUSED_WORKER = """
+import sys
+from app import db
+from app.config import Settings
+from app.services import mail
+
+build = mail.build_message
+
+def pause(*args, **kwargs):
+    message = build(*args, **kwargs)
+    print("ready", flush=True)
+    sys.stdin.readline()
+    return message
+
+class Sender:
+    def send(self, message):
+        print("sent", flush=True)
+
+mail.build_message = pause
+config = Settings(email_backend="console", public_url="https://annotate.example.com")
+with db.SessionLocal() as session:
+    print("done", mail.deliver_pending_emails(session, Sender(), config), flush=True)
+"""
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGSTOP"), reason="needs POSIX job control")
+@pytest.mark.parametrize("meanwhile", ["recovered", "confirmed"])
+def test_a_suspended_process_does_not_send_once_resumed(mail_client, mail_settings, meanwhile):
+    email_id = _queue(mail_settings)
+    token = _link_token(email_id)
+    environment = {**os.environ, "VLM_DATABASE_URL": str(db.engine.url)}
+    process = subprocess.Popen(
+        [sys.executable, "-c", _PAUSED_WORKER],
+        cwd=Path(__file__).resolve().parents[1],
+        env=environment,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert process.stdout.readline() == "ready\n"
+        process.send_signal(signal.SIGSTOP)
+        if meanwhile == "recovered":
+            RecordingSender.sent.clear()
+            later = utcnow() + mail.SENDING_TIMEOUT + timedelta(seconds=1)
+            with db.SessionLocal() as session:
+                sender = RecordingSender(mail_settings)
+                assert deliver_pending_emails(session, sender, mail_settings, now=later) == 1
+        else:
+            response = mail_client.post(
+                "/api/v1/auth/password-reset/confirm",
+                json={"token": token, "new_password": "a-new-password"},
+            )
+            assert response.status_code == 200
+        assert _outbox() == []
+        process.send_signal(signal.SIGCONT)
+        output, _ = process.communicate("\n", timeout=30)
+    finally:
+        process.kill()
+        process.wait()
+    assert output == "done 0\n"
+
+
+def _link_token(email_id: int) -> str:
+    with db.SessionLocal() as session:
+        return LINK.search(session.get(OutboxEmail, email_id).body_text)[2]
+
+
+def _generator_send(message):
+    yield message
+
+
+@pytest.mark.parametrize("form", ["function", "callable", "async_generator"])
+def test_generator_senders_are_rejected_at_startup(settings, monkeypatch, form):
+    class Callable:
+        def __call__(self, message):
+            yield message
+
+    async def async_generator(self, message):
+        yield message
+
+    send = {
+        "function": lambda: staticmethod(_generator_send),
+        "callable": Callable,
+        "async_generator": lambda: async_generator,
+    }[form]()
+    monkeypatch.setattr(RecordingSender, "send", send)
+    config = _mail_settings(settings, email_backend="tests.mail_helpers:RecordingSender")
+    with pytest.raises(ValueError, match="synchronous send"):
+        create_app(config)
+    with pytest.raises(ValueError, match="synchronous send"):
+        MailWorker(config)
+
+
+@pytest.mark.parametrize("form", ["generator", "future"])
+def test_deferred_results_keep_the_email_queued(app, settings, monkeypatch, form):
+    results = []
+
+    def send(self, message):
+        results.append(_generator_send(message) if form == "generator" else Future())
+        return results[-1]
+
+    monkeypatch.setattr(RecordingSender, "send", send)
+    config = _mail_settings(settings, email_backend="tests.mail_helpers:RecordingSender")
+    _queue(config)
+    assert MailWorker(config).run_once() == 0
+    [row] = _outbox()
+    assert row.status == OutboxEmailStatus.pending and row.body_text and row.token_hash
+    assert row.last_error == "Custom email backend must send synchronously"
+    [result] = results
+    assert result.gi_frame is None if form == "generator" else result.cancelled()
+
+
+@pytest.mark.parametrize("state", ["running", "succeeded", "failed"])
+def test_a_future_counts_only_once_its_work_is_over(app, settings, state):
+    future = Future()
+    future.set_running_or_notify_cancel()
+    if state == "succeeded":
+        future.set_result(None)
+    elif state == "failed":
+        future.set_exception(ConnectionRefusedError())
+
+    class Sender:
+        def send(self, _message):
+            return future
+
+    config = _mail_settings(settings)
+    _queue(config)
+    with db.SessionLocal() as session:
+        delivered = deliver_pending_emails(session, Sender(), config)
+    assert delivered == (state == "succeeded")
+    # Running work cannot be recalled, so a retry could send the email twice.
+    assert [(row.status, row.last_error) for row in _outbox()] == {
+        "running": [(OutboxEmailStatus.failed, UNKNOWN)],
+        "succeeded": [],
+        "failed": [(OutboxEmailStatus.pending, "Mail server connection refused")],
+    }[state]
+
+
+@pytest.mark.parametrize(("previous", "statement"), [
+    ("b7f3e1a9c5d2", "CREATE TABLE email_outbox"),
+    ("b7f3e1a9c5d2", "CREATE INDEX ix_email_outbox_due"),
+    ("c6e2a8f4b1d3", "ALTER TABLE email_outbox ADD COLUMN token_hash"),
+    ("c6e2a8f4b1d3", "UPDATE email_outbox SET token_hash"),
+    ("e92bc34a1f08", "ALTER TABLE email_outbox ADD COLUMN transport_started_at"),
+])
+def test_interrupted_email_migrations_can_be_run_again(
+    tmp_path, settings, monkeypatch, previous, statement
+):
+    import sqlite3
+    from contextlib import closing
+
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    config = Config()
+    config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
+    database = tmp_path / "interrupted.sqlite"
+    monkeypatch.setattr(settings, "database_url", f"sqlite:///{database}")
+    command.upgrade(config, previous)
+    token = secrets.token_urlsafe(32)
+
+    def state():
+        with closing(sqlite3.connect(database)) as conn:
+            return list(conn.iterdump())
+
+    if previous != "b7f3e1a9c5d2":
+        with closing(sqlite3.connect(database)) as conn:
+            conn.execute(
+                "INSERT INTO email_outbox (kind,recipient,subject,body_text,status,attempts,"
+                "next_attempt_at,created_at,updated_at) VALUES ('invitation','p@example.org','Hi',?,"
+                "'pending',0,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+                (f"https://example.org/#/invite/{token}",),
+            )
+            conn.commit()
+    before = state()
+    reached = []
+
+    def interrupt(_conn, _cursor, sql, *_rest):
+        if " ".join(sql.split()).startswith(statement):
+            reached.append(sql)
+            raise KeyboardInterrupt
+
+    event.listen(Engine, "after_cursor_execute", interrupt)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            command.upgrade(config, "head")
+    finally:
+        event.remove(Engine, "after_cursor_execute", interrupt)
+    assert reached
+    assert state() == before
+    command.upgrade(config, "head")
+    with closing(sqlite3.connect(database)) as conn:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(email_outbox)")}
+        assert {"token_hash", "transport_started_at"} <= columns
+        if previous == "c6e2a8f4b1d3":
+            assert conn.execute("SELECT token_hash FROM email_outbox").fetchall() == [(hash_token(token),)]
