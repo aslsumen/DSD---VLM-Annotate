@@ -300,3 +300,27 @@ database that predates it remains an explicit `alembic upgrade head`.
   `finished_at`; no new search columns are required.
 - `dataset_exports.format` now accepts `zip`, `openlabel`, `activitynet`, `thumos` (stored in the existing
   non-native enum/varchar column). Existing `zip` rows remain the OpenLABEL bundle.
+
+## 2026-12-22 update — email outbox
+
+- Migration `c6e2a8f4b1d3_email_outbox` (after `b7f3e1a9c5d2`) adds `email_outbox`: `id` (AUTOINCREMENT), `kind`
+  (`invitation`, `password_reset`), `recipient`, `subject`, `body_text`, `body_html`, `status` (`pending`,
+  `sending`, `failed`), `attempts`, `next_attempt_at`, `expires_at`, `last_error`, `created_at`, `updated_at`; index
+  `ix_email_outbox_due (status, next_attempt_at)`. Migration `d81f4b52a7ce` adds nullable `token_hash` to match
+  the invitation or reset record. It recovers existing hashes from unambiguous links, marks unidentifiable
+  messages as failed and removes links from legacy subjects.
+- Accepting an invitation or revoking reset links removes outstanding messages in the same transaction.
+  The worker checks the matching record, account, recipient and expiry before delivery. Only the worker
+  holding the current attempt number may reschedule, fail or remove a claimed row.
+- A row is written in the same transaction as the invitation or reset token it announces, and only while
+  `VLM_EMAIL_BACKEND` is set. The worker deletes it once delivered. A row given up (expired link, refused recipient,
+  attempts exhausted) keeps its metadata and `last_error` but loses both bodies and the token hash.
+- Migration `e92bc34a1f08` replaces legacy provider messages in `last_error` with a generic diagnostic.
+  It preserves reservation times, retry dates and all queue states. Downgrading cannot restore the original
+  messages. New failures store a predefined diagnostic and, when available, a numeric SMTP error code.
+- Migration `f3b86d0c7e15` adds nullable `transport_started_at`, set in the transaction that rechecks the
+  reservation and the link just before the sender runs, and cleared by the next claim. A `sending` row not renewed
+  for 10 minutes returns to `pending` if it is null; otherwise the row becomes `failed`, because the mail server may
+  already have the message. The upgrade marks all pre-existing `sending` rows as `failed` with an unknown
+  delivery outcome and erases their bodies and token hashes. It preserves `pending` rows.
+  The migrations that change the `email_outbox` schema run in one transaction on SQLite too.

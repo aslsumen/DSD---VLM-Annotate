@@ -148,7 +148,7 @@ Backups contain personal data/credentials; keep them local and gitignored (never
 
 ### 2.2 Alembic migrations
 
-Run from **`backend/`** (where `alembic.ini` lives). Alembic reads the active database URL from application settings (`VLM_DATA_DIR`, `VLM_DATABASE_URL` or `VLM_ENV_FILE`), not from the placeholder in `alembic.ini`. Default DB: `data/vlm_annotate.db`; single current head: **`b7f3e1a9c5d2`**.
+Run from **`backend/`** (where `alembic.ini` lives). Alembic reads the active database URL from application settings (`VLM_DATA_DIR`, `VLM_DATABASE_URL` or `VLM_ENV_FILE`), not from the placeholder in `alembic.ini`. Default DB: `data/vlm_annotate.db`; single current head: **`e92bc34a1f08`** (email diagnostic cleanup, after `d81f4b52a7ce`).
 
 Before upgrading an existing SQLite database to `b7f3e1a9c5d2`, stop the API and workers, back up the
 database and storage, and check free space for table copies and the transaction journal. The migration
@@ -186,7 +186,7 @@ cd <repo-root>/backend
 cd ..
 ```
 
-- `alembic heads` should show one head (`b7f3e1a9c5d2`). `alembic check` should report no new upgrade operations. CI additionally runs `alembic upgrade head`, `alembic current --check-heads` and `alembic check` on a clean DB.
+- `alembic heads` should show one head (`e92bc34a1f08`). `alembic check` should report no new upgrade operations. CI additionally runs `alembic upgrade head`, `alembic current --check-heads` and `alembic check` on a clean DB.
 - `VLM_AUTO_CREATE_SCHEMA=false` is the default, `.env.example` baseline and launcher default; do not run the API before `upgrade head` on a real data dir. Never delete a real DB to recover from a migration-order mistake; stop services, restore the backup, fix, migrate.
 - `VLM_DATABASE_URL` example: `sqlite:///C:/path/to/vlm_annotate.db` (Windows, forward slashes) or `sqlite:////abs/path/vlm_annotate.db` (Linux). Prefer changing `VLM_DATA_DIR` for routine separate test data. PostgreSQL is not verified and its driver is not pinned.
 
@@ -227,6 +227,17 @@ cd ..
 - Only options: `--email`, `--name`, `--password-stdin`. There is no inline `--password` or role option; the CLI always creates a global **Administrator**. Run it per data source (use `-EnvFile`/`--env-file` or `VLM_DATA_DIR`). It writes directly to the configured DB and does not need a bootstrap token. Duplicate email returns `EMAIL_ALREADY_EXISTS`. Use a password that meets the shared policy (minimum 8 characters by default); prompts are the safest form. On Windows PowerShell pipeline input is `... | .\scripts\vlm.ps1 admin ... -PasswordStdin`; bash uses `< <password-file>`.
 - **HTTP bootstrap alternative:** set `VLM_BOOTSTRAP_TOKEN` in the server environment/env file, then `POST /api/v1/auth/bootstrap` with header `X-Bootstrap-Token: <token>` and JSON `{ "email": "...", "full_name": "...", "password": "..." }`. It works only while **no user exists**; with the token unset it returns 403 `BOOTSTRAP_DISABLED`. Not needed for launcher/CLI setup.
 - WSL2 fresh data dir: run the direct CLI from `backend/` with the §3.5 exports and the engine venv, e.g. `../video_grounding/.venv/bin/python -m app.cli create-admin`. Otherwise sign-in against an account-less DB is impossible.
+
+### 2.4 Email delivery checks
+
+With `VLM_EMAIL_BACKEND` configured (INSTALLATION_MANUAL §5.3), from `backend/`:
+
+```bash
+../.venv/bin/python -m app.cli send-test-email --to you@example.com   # tests the sender and reports a safe diagnostic
+../.venv/bin/python -m app.cli email-status                           # queued / sending / failed counts and latest errors
+```
+
+Windows: `..\.venv\Scripts\python.exe -m app.cli ...`. The worker sends queued emails; `email-status` never prints a body or a link. In the web app, Administrators see the same checks on the **Email** page (`#/email`).
 
 ---
 
@@ -729,4 +740,3 @@ node frontend/qa/record_demo_video.cjs && .venv/bin/python scripts/build_demo_vi
 ---
 
 *Source of truth for results and scope boundaries:* [`ACCEPTANCE_TEST_REPORT_2026-12.md`](ACCEPTANCE_TEST_REPORT_2026-12.md), [`KPI_AND_PIPELINE_SLIDES_JAN8.md`](KPI_AND_PIPELINE_SLIDES_JAN8.md), [`FINAL_MVP_SCOPE_AND_FUTURE_WORK.md`](FINAL_MVP_SCOPE_AND_FUTURE_WORK.md), [`FINAL_DEMO_VIDEO_SCRIPT.md`](FINAL_DEMO_VIDEO_SCRIPT.md), [`TEST_PLAN.md`](TEST_PLAN.md), [`INSTALLATION_MANUAL.md`](INSTALLATION_MANUAL.md), [`ACCEPTANCE_TEST_PLAN_2026-12.md`](ACCEPTANCE_TEST_PLAN_2026-12.md), [`MODEL_EVALUATION.md`](MODEL_EVALUATION.md), [`BENCHMARK_ADAPTER_CONTRACT.md`](BENCHMARK_ADAPTER_CONTRACT.md), [`video_grounding/docs/COMPATIBILITY.md`](../video_grounding/docs/COMPATIBILITY.md), [`video_grounding/docs/USAGE.md`](../video_grounding/docs/USAGE.md), [`video_grounding/docs/EVALUATION.md`](../video_grounding/docs/EVALUATION.md).
-

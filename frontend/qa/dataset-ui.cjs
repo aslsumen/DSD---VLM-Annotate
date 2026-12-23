@@ -62,7 +62,7 @@ exports.runDatasetUi = async function runDatasetUi({
     // Closing while the invitation is created would hide its link, which is shown only once.
     const invited = await holdDialogRequest(p, 'POST', '/auth/invitations', 'Create invitation');
     await invited();
-    await dialog(p).getByText('Invitation emails are not sent yet', {exact: false}).waitFor();
+    await dialog(p).getByText('This server does not send emails', {exact: false}).waitFor();
     await dialog(p).getByText('An invitation does not add the person to this dataset.', {exact: false}).waitFor();
     const link = (await dialog(p).locator('.copy-box__text').innerText()).trim();
     assert.match(link, new RegExp('^' + s.base + '/#/invite/[\\w-]+$'));
@@ -701,6 +701,30 @@ c.commit()
     await p.waitForFunction(n => document.querySelectorAll('.cand-list li').length === n, await searchTotal(), {timeout: 20_000});
   });
   console.log('PASS a list that keeps changing gives the known count and offers Retry');
+
+  // Without email delivery, Forgot password points to an Administrator instead of offering a form.
+  await context(async (_, p) => {
+    await p.goto(s.base + '/#/forgot-password');
+    await p.getByText('This server does not send password-reset emails', {exact: false}).waitFor();
+    await p.getByText('use Reset password on your account', {exact: false}).waitFor();
+    assert.equal(await p.locator('#forgot-email').count(), 0);
+  });
+  console.log('PASS Forgot password without email delivery explains the Administrator link');
+
+  // The Email page says email is off and offers no test email; a Dataset Administrator has no Email page.
+  await context(async (_, p) => {
+    await open(s, p, '#/email', await login(s));
+    await p.getByText('Email is off', {exact: true}).waitFor();
+    await p.locator('dl.facts').getByText('Off', {exact: true}).waitFor();
+    assert.ok(await p.getByRole('button', {name: 'Send test email'}).isDisabled());
+    if (process.env.QA_SHOTS) await p.screenshot({path: process.env.QA_SHOTS + '/email-page-off.png'});
+  });
+  await context(async (_, p) => {
+    await open(s, p, '#/', await login(s, manager));
+    await p.getByRole('link', {name: 'Users', exact: true}).waitFor();
+    assert.equal(await p.getByRole('link', {name: 'Email', exact: true}).count(), 0);
+  });
+  console.log('PASS the Email page explains that email is off; only Administrators see it');
 
   // Datasets list: search by name, ignoring case and accents.
   for (const name of ['Kitchen Vidéos QA', 'Warehouse QA']) await s.json('post', '/datasets', 201, {...admin, data: {name}});

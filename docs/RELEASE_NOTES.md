@@ -4,7 +4,44 @@
 
 The release candidate on `main` (branch `fix/audit-remediation` merged after the Session-3 merge `1896816`) closes the
 independent audit findings and prepares the remaining course deliverables as Markdown. It is a **self-hosted/local
-MVP**: no managed cloud deployment, mail transport or full Verifier workflow is included.
+MVP**: no managed cloud deployment, bundled mail server or full Verifier workflow is included.
+
+### Email delivery (USR-5, USR-6, 2026-12-22)
+
+- The app can now **email invitations and password-reset links** through the deploying organisation's own mail
+  server (SMTP: Microsoft 365, Google Workspace, Amazon SES, Postfix...). It ships no mail server. Email is **off by
+  default** (`VLM_EMAIL_BACKEND=disabled`), and nothing changes until it is configured (INSTALLATION_MANUAL §5.3).
+- With email on, the invitation dialog confirms queuing and still shows the link once
+  as a fallback. **Forgot password?** becomes a form: people receive a 30-minute single-use link. The answer is
+  the same for unknown addresses and is sent before the account is looked up, so its timing reveals nothing (#99).
+- Requests never wait for the mail server: emails are queued in the new `email_outbox` table (migration
+  `c6e2a8f4b1d3`) and sent by the worker, with retries and backoff. Migration `d81f4b52a7ce` associates each
+  message with its link so the worker can skip expired or revoked links. Migration `e92bc34a1f08`
+  permanently removes raw provider errors from the queue. See INSTALLATION_MANUAL §5.3.
+- Operators check their settings with `python -m app.cli send-test-email --to ...` and the queue with
+  `python -m app.cli email-status`. Administrators also have an **Email** page (`#/email`): the settings in
+  read-only form, queue counts and recent failures from one snapshot, warnings for overdue or stuck deliveries,
+  a sender test and confirmation before clearing given-up emails. `GET /api/v1/health` reports `email_delivery`. Wording and branding can be
+  changed with `VLM_EMAIL_TEMPLATE_DIR`; an HTTP mail API can be plugged in as a custom sender class.
+- Incomplete settings stop the API and the worker at startup with a message naming the missing variable.
+  Settings validation hides input values, and database errors hide SQL parameters containing email bodies.
+- Custom invitation and password-reset templates must include `$link` in each text and HTML body.
+  Reset emails now show the UTC expiry time (`$expires`). Existing templates can still use `$lifetime`.
+- A failed SMTP `QUIT` after the relay accepts a message no longer triggers another delivery.
+- Custom senders must complete delivery synchronously. A coroutine or a generator counts as a failed attempt.
+  An unfinished `Future` or `Task`, or a cancelled send, may already have delivered the email: it is given up
+  with an unknown outcome, and the worker continues with the next one. SMTP configuration rejects blank hosts and incomplete login credentials.
+- The invitation dialog displays the server's expiry date. Test emails explain that queued
+  invitations and password resets require a running worker.
+- Just before sending, the worker checks again that it still holds the email and that the link works, then
+  records the start of the send (migration `f3b86d0c7e15`). No other worker sends the email after that. If the
+  worker stops or hangs mid-send, the email is given up with an unknown outcome instead of being sent twice.
+  An interrupted attempt counts toward `VLM_EMAIL_MAX_ATTEMPTS`. Stopping the worker finishes the current email
+  and leaves the others queued. The log counts the sends that never returned.
+- An interrupted email migration on SQLite leaves the database unchanged and can be run again.
+- `VLM_PUBLIC_URL` is fully checked at startup (host, port 1–65535, path), with IPv6
+  addresses and path prefixes supported. A prefixed deployment must also route `/assets/*` and
+  `/api/v1/*` at the origin root (INSTALLATION_MANUAL §5.3).
 
 ### Datasets: search by name and deletion (2026-12-21)
 

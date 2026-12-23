@@ -14,6 +14,9 @@ job that can run for an hour; every other kind runs on the main thread, still on
 job at a time, which is what keeps a single job on the GPU.  Each lane is a full
 :class:`JobWorker`: it claims atomically, heart-beats and fences its own job, and
 stops on the shared stop event once its current job has finished.
+
+When ``VLM_EMAIL_BACKEND`` is set, a third thread hands queued emails to the mail
+server, so a slow or unreachable server never delays a job.
 """
 
 from __future__ import annotations
@@ -33,6 +36,13 @@ from .config import Settings, get_settings
 from .db import SessionLocal
 from .errors import ApiError
 from .models import JobKind, ProcessingJob
+from .services.mail import (
+    EmailSender,
+    deliver_pending_emails,
+    describe_sender,
+    get_sender,
+    has_due_email,
+)
 from .services.media import FFmpegClipExtractor, FFmpegMediaProbe
 from .services.pipeline import (
     claim_next_job,
@@ -174,6 +184,42 @@ class JobWorker:
         logger.info("worker lane %s stopped", lane)
 
 
+class MailWorker:
+    """Deliver the queued emails (invitations, password resets) to the mail server."""
+
+    def __init__(self, settings: Settings, sender: EmailSender | None = None) -> None:
+        self.settings = settings
+        self.sender = sender if sender is not None else get_sender(settings)
+
+    def run_once(self, stop: threading.Event | None = None) -> int:
+        if self.sender is None:
+            return 0
+        with SessionLocal() as session:
+            return deliver_pending_emails(session, self.sender, self.settings, stop=stop)
+
+    def drain(self) -> None:
+        if self.sender is None:
+            return
+        while True:
+            self.run_once()
+            # A whole batch can expire or fail while later messages are still due.
+            with SessionLocal() as session:
+                if not has_due_email(session):
+                    return
+
+    def run_forever(self, stop: threading.Event) -> None:
+        if self.sender is None:
+            return
+        logger.info("mail lane started (%s)", describe_sender(self.sender))
+        while not stop.is_set():
+            try:
+                self.run_once(stop)
+            except Exception:
+                logger.exception("mail delivery iteration failed")
+            stop.wait(self.settings.worker_poll_interval_seconds)
+        logger.info("mail lane stopped")
+
+
 def run_lanes(settings: Settings, stop: threading.Event) -> None:
     """Run the CPU lane on a thread and the GPU lane on the caller's thread until ``stop``.
 
@@ -186,12 +232,17 @@ def run_lanes(settings: Settings, stop: threading.Event) -> None:
         args=(stop,),
         name="worker-cpu-lane",
     )
+    mail_lane = threading.Thread(
+        target=MailWorker(settings).run_forever, args=(stop,), name="worker-mail-lane"
+    )
     cpu_lane.start()
+    mail_lane.start()
     try:
         JobWorker(settings, kinds=GPU_LANE_KINDS).run_forever(stop)
     finally:
         stop.set()
         cpu_lane.join()
+        mail_lane.join()
 
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -214,11 +265,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.once:
         JobWorker(settings).run_once()
+        MailWorker(settings).run_once()
         return 0
     if args.drain:
         worker = JobWorker(settings)
         while worker.run_once():
             pass
+        # Due emails only: one waiting for its retry backoff stays queued for --loop.
+        MailWorker(settings).drain()
         return 0
 
     stop = threading.Event()
