@@ -125,3 +125,68 @@ def test_exported_clip_is_exactly_the_selected_frames(
         if got != list(range(first, last + 1)):
             failures.append((first, last, got[:3], got[-3:], len(got)))
     assert not failures, failures
+
+
+def test_one_frame_clip_at_240_fps_is_ready(tmp_path: Path) -> None:
+    """A valid 4 ms clip has a duration ffmpeg reports as 0.00 s, not zero frames."""
+    source = frame_source(tmp_path / "src_240.mp4", "240", 1)
+    storage = LocalStorage(tmp_path)
+    assert _export_cut(storage, source.name, 240.0, 1, 0, 0, tmp_path) == [0]
+
+
+class _TruncatingExtractor(FFmpegClipExtractor):
+    """Cuts a valid clip, then keeps only a prefix of its bytes (a truncated file)."""
+
+    def __init__(self, keep: float) -> None:
+        super().__init__()
+        self.keep = keep
+
+    def _run(self, command, destination) -> None:
+        super()._run(command, destination)
+        data = destination.read_bytes()
+        destination.write_bytes(data[: max(1, int(len(data) * self.keep))])
+
+
+def _item(candidate_id: int, fps: float, frames: int, first: int, last: int) -> dict:
+    start, end = frame_edge(first, fps), frame_edge(last + 1, fps)
+    return {
+        "candidate_id": candidate_id,
+        "clip": {"file": None, "status": "failed", "start_seconds": start, "end_seconds": end},
+        "final": {
+            "start_seconds": start,
+            "end_seconds": end,
+            "start_frame": first,
+            "end_frame": last,
+        },
+        "video": {"fps": fps, "frame_count": frames},
+    }
+
+
+@pytest.mark.parametrize("frame_accurate", [True, False])
+def test_truncated_clip_that_keeps_its_metadata_is_not_ready(
+    tmp_path: Path, frame_accurate: bool
+) -> None:
+    """A truncated MP4 still probes as h264/320x240/2 s; only decoding reveals the loss."""
+    source = frame_source(tmp_path / "src.mp4", "25", 50)
+    storage = LocalStorage(tmp_path)
+    candidate_id = next(_candidate_ids)
+    fps = 25.0
+    item = _item(candidate_id, fps, 50, 0, 49)
+    if not frame_accurate:
+        # Seconds mode: no frame numbers, so the check compares decoded duration.
+        item["final"]["start_frame"] = item["final"]["end_frame"] = None
+        item["video"]["fps"] = fps
+    archive_path = tmp_path / "a.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        _cut_export_clip(
+            item,
+            archive,
+            tmp_path,
+            storage,
+            _TruncatingExtractor(1 / 3),
+            {candidate_id: source.name},
+            probe=FFmpegMediaProbe(),
+        )
+    assert item["clip"]["status"] == "failed", item
+    with zipfile.ZipFile(archive_path) as archive:
+        assert not [n for n in archive.namelist() if n.startswith("clips/")]

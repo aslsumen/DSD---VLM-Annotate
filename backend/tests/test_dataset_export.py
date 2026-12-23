@@ -9,7 +9,6 @@ import zipfile
 
 from app import db
 from app.models import DatasetExport, ProcessingJob, Video
-from app.services.media import MediaError, VideoMetadata
 from app.services.storage import StorageError
 from app.worker import JobWorker
 from sqlalchemy import select
@@ -498,22 +497,16 @@ def test_export_leaves_no_temp_files_and_reports_missing_source(
 
 
 class _AudioOnlyProbe(FakeProbe):
-    """Valid for the source video, but reports no video stream for one cut clip."""
+    """Valid for the source video, but decodes no video frames for one cut clip."""
 
     def __init__(self, reject_name: str) -> None:
         super().__init__()
         self.reject_name = reject_name
 
-    def probe(self, path):
+    def decode_frame_count(self, path):
         if path.name == self.reject_name:
-            return VideoMetadata(
-                duration_seconds=0.0,
-                width=None,
-                height=None,
-                fps=None,
-                codec=None,
-            )
-        return super().probe(path)
+            return 0
+        return super().decode_frame_count(path)
 
 
 class _EmptyClipExtractor(FakeExtractor):
@@ -526,12 +519,12 @@ class _EmptyClipExtractor(FakeExtractor):
 
 
 class _EmptyClipProbe(FakeProbe):
-    """Rejects an empty cut the way FFmpegMediaProbe rejects an unreadable file."""
+    """Reports zero decoded frames for an empty cut, like FFmpegMediaProbe."""
 
-    def probe(self, path):
+    def decode_frame_count(self, path):
         if path.name.startswith("cut_") and path.stat().st_size == 0:
-            raise MediaError("MEDIA_PROBE_FAILED", "video duration is missing or zero")
-        return super().probe(path)
+            return 0
+        return super().decode_frame_count(path)
 
 
 def test_export_rejects_clip_without_a_video_stream(client, worker, app, settings, extractor) -> None:

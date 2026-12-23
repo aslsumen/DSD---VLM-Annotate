@@ -22,12 +22,12 @@ No binary ZIPs or MP4 clips are committed; only this text record is stored.
 - Rejected candidates exported with `label_polarity: "negative"`.
 - A candidate reviewed by two reviewers (`annotation_count: 2`) was deduplicated to 1 entry using the latest verdict (`false_positive` / `negative`).
 - Unreviewed candidates appeared only when "Also include unreviewed candidates" was toggled ON.
-- Zero PII: no `@`, reviewer names, or reviewer emails found in any extracted JSON/CSV/TXT file.
+- No PII observed in the tested archives: no `@`, reviewer names, or reviewer emails appeared in the extracted JSON/CSV/TXT files. Free-text reviewer notes are user-provided and were not classified.
 - Frame-accurate `.mp4` clip durations matched adjusted review boundaries (`AT-20`), e.g. 190 frames / 6.333 s for a 6.334 s adjusted interval.
 
 ## 3. UI text review (`ExportPage.tsx`)
 
-No copy changes were applied during this dry-run. The on-screen labels, role notice, and mock warning were audited and verified:
+The UI copy was verified as present in `88bd98f` (the commit tested by this dry-run); no copy changes were applied during the dry-run itself. The on-screen labels, role notice, and mock warning were audited and verified:
 
 - Format selector labels and hints: OpenLABEL 1.0.0 default, ActivityNet-style JSON, THUMOS-style CSV (`frontend/src/lib/exportFormats.ts:12-28`, rendered at `frontend/src/pages/ExportPage.tsx:124-142`).
 - Unreviewed toggle and polarity explanation: `frontend/src/pages/ExportPage.tsx:150-157`.

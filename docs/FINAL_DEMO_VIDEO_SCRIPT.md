@@ -159,7 +159,7 @@ Storyboard plan (the actual measured timings, manifest and exact final subtitle 
 | 3 | Async queue, progress, cancel/restart & real timings | 43.83 s |
 | 4 | Admin Benchmarks & real-model evidence | 28.13 s |
 | 5 | Precision review, multi-tab/multi-user protection & mobile | 46.87 s |
-| 6 | Exports, ML formats, review consolidation & privacy | 30.83 s |
+| 6 | Exports, ML formats, Verifier placeholder & privacy | 30.83 s |
 | 7 | Closing summary | 16.00 s |
 | **Total** | **7 scenes / 16 film segments** | **258.80 s** |
 
@@ -229,11 +229,11 @@ Independent `ffprobe` (WSL Ubuntu) output saved at `eval_results/demo_video/ffpr
 | 50 | 208370 ms | 211970 ms | 1 line(s), 14.7 cps | Readable banner explains the sign-out; sign in again. |
 | 51 | 212010 ms | 214337 ms | 1 line(s), 18.9 cps | Export: OpenLABEL plus ActivityNet / THUMOS. |
 | 52 | 214377 ms | 222840 ms | 2 line(s), 8.3 cps | Rejected candidates export as negatives; worker builds the THUMOS ZIP. |
-| 53 | 222880 ms | 227800 ms | 2 line(s), 15.7 cps | Read-only note: each candidate uses its latest saved verdict; adjudication is deferred. |
+| 53 | 222880 ms | 227800 ms | 2 line(s), 15.7 cps | Read-only Verifier note: latest reviewed_at wins; no verifier workflow ships. |
 | 54 | 228250 ms | 232000 ms | 2 line(s), 17.9 cps | Real exports: OpenLABEL, ActivityNet and THUMOS ZIPs, 3.39 MB each. |
 | 55 | 232150 ms | 235860 ms | 2 line(s), 18.1 cps | All carry final clips, canonical labels, no duplicate action names. |
 | 56 | 235900 ms | 239350 ms | 2 line(s), 18.0 cps | No account PII; only annotation_count; note policy documented. |
-| 57 | 239500 ms | 242500 ms | 1 line(s), 17.0 cps | Adjudication is deferred; the latest saved verdict wins. |
+| 57 | 239500 ms | 242500 ms | 1 line(s), 17.0 cps | Verifier stays a placeholder; latest decision wins. |
 | 58 | 243120 ms | 248120 ms | 2 line(s), 18.0 cps | Final MVP: 501 backend, 323 frontend and 97 engine tests pass; zero open critical defects. |
 | 59 | 248240 ms | 253360 ms | 2 line(s), 17.6 cps | Real evidence is traceable: Admin Benchmarks, real-model smoke and a verified demo bundle. |
 | 60 | 253520 ms | 258480 ms | 2 line(s), 17.7 cps | Run it live, split speaking parts, explain the algorithm — and keep this film as backup. |

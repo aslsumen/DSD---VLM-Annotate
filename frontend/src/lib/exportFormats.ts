@@ -13,7 +13,7 @@ export const EXPORT_FORMATS: ExportFormatOption[] = [
   {
     value: "openlabel",
     label: "OpenLABEL 1.0.0 bundle (default)",
-    hint: "A ZIP with manifest.json, labels.csv, openlabel.json and one clip per candidate at its final interval.",
+    hint: "A ZIP with manifest.json, labels.csv, openlabel.json and one clip per candidate at its final interval when it can be cut. Missing clips are marked failed in manifest.json.",
   },
   {
     value: "activitynet",

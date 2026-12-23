@@ -79,6 +79,14 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def _format_byte_limit(value: int) -> str:
+    """Human-readable byte limit for job error messages (``8589934592`` -> ``8 GiB``)."""
+    for unit, size in (("GiB", 1024**3), ("MiB", 1024**2), ("KiB", 1024)):
+        if value >= size and value % size == 0:
+            return f"{value // size} {unit}"
+    return f"{value} bytes"
+
+
 def enqueue_candidate_job(
     session: Session,
     *,
@@ -459,10 +467,10 @@ def execute_job(
             if isinstance(exc, StorageLimitError):
                 code = "EXPORT_TOO_LARGE"
                 message = (
-                    f"The export archive exceeds the configured limit of "
-                    f"{settings.max_export_bytes} bytes. Reduce the number of "
-                    f"candidates or shorten corrected intervals, or raise "
-                    f"VLM_MAX_EXPORT_BYTES."
+                    "The export archive exceeds the configured limit of "
+                    f"{_format_byte_limit(settings.max_export_bytes)}. Reduce the number of "
+                    "candidates or shorten corrected intervals, or raise "
+                    "VLM_MAX_EXPORT_BYTES."
                 )
             else:
                 code = "STORAGE_ERROR"
@@ -1159,18 +1167,21 @@ def _cut_export_clip(
             extractor.extract_frames(source, cut, final["start_frame"], final["end_frame"], fps)
         else:
             extractor.extract(source, cut, clip["start_seconds"], clip["end_seconds"])
-        # A cut that produced no usable video stream (empty file, audio-only
-        # output, truncated container) must not be archived as a "ready" clip.
-        metadata = probe.probe(cut)
-        if (
-            not metadata.codec
-            or not metadata.width
-            or not metadata.height
-            or metadata.duration_seconds <= 0
-        ):
-            raise MediaError(
-                "CLIP_EXTRACTION_FAILED", "extracted clip has no usable video stream"
-            )
+        # Verify the *decoded* content, not metadata: a truncated MP4 keeps its
+        # header (codec, size, duration), and a 4 ms single frame rounds to a
+        # 0.00 s duration, so neither a metadata probe nor a packet count can tell
+        # a complete clip from a broken one.
+        expected_frames = (
+            final["end_frame"] - final["start_frame"] + 1
+            if final["start_frame"] is not None and fps
+            else None
+        )
+        probe.verify_clip(
+            cut,
+            expected_frames=expected_frames,
+            requested_seconds=clip["end_seconds"] - clip["start_seconds"],
+            fps=fps,
+        )
         # H.264 does not compress further; skip the deflate pass.
         archive.write(cut, arcname=name, compress_type=zipfile.ZIP_STORED)
         clip["file"], clip["status"] = name, "ready"

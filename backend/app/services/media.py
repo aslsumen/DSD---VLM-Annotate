@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import re
 import shutil
 import subprocess
 import tempfile
@@ -27,6 +28,9 @@ logger = logging.getLogger(__name__)
 
 #: A demux-only pass reads container metadata, not pixels: seconds for an 800 MB file.
 FRAME_INDEX_TIMEOUT_SECONDS = 180
+
+#: A full decode pass (used to verify an exported clip) is bounded by the clip length.
+DECODE_COUNT_TIMEOUT_SECONDS = 300
 
 
 class MediaError(Exception):
@@ -49,6 +53,17 @@ class VideoMetadata:
 
 class MediaProbe(Protocol):
     def probe(self, path: Path) -> VideoMetadata: ...
+
+    def verify_clip(
+        self,
+        path: Path,
+        *,
+        expected_frames: int | None,
+        requested_seconds: float,
+        fps: float | None,
+    ) -> None:
+        """Raise :class:`MediaError` unless the clip decodes completely."""
+        ...
 
 
 class ClipExtractor(Protocol):
@@ -123,6 +138,85 @@ class FFmpegMediaProbe:
             codec=meta.get("codec"),
             frame_count=frame_count,
         )
+
+    def verify_clip(
+        self,
+        path: Path,
+        *,
+        expected_frames: int | None,
+        requested_seconds: float,
+        fps: float | None,
+    ) -> None:
+        """Fail unless every frame the clip should hold actually decodes.
+
+        The check is on the *decoded* content, not metadata: a truncated MP4 keeps
+        its header (codec, size, duration), and a 4 ms single frame rounds to a
+        0.00 s duration, so neither a metadata probe nor a packet count can tell
+        a complete clip from a broken one.
+        """
+        decoded = self.decode_frame_count(path)
+        if decoded <= 0:
+            raise MediaError("CLIP_EXTRACTION_FAILED", "extracted clip has no usable video stream")
+        if expected_frames is not None and decoded != expected_frames:
+            raise MediaError(
+                "CLIP_EXTRACTION_FAILED",
+                f"extracted clip is incomplete: {decoded} of {expected_frames} frames decoded",
+            )
+        if expected_frames is None and fps:
+            expected = round(requested_seconds * fps)
+            # Allow one frame of rounding slack at the cut edges; a truncated
+            # clip or source loses far more.
+            if decoded < expected - 1:
+                raise MediaError(
+                    "CLIP_EXTRACTION_FAILED",
+                    f"extracted clip is incomplete: {decoded} of about "
+                    f"{expected} frames decoded",
+                )
+
+    def decode_frame_count(self, path: Path) -> int:
+        """Number of video frames that actually decode from ``path``.
+
+        A full decode pass, not a metadata read: a truncated MP4 can still report
+        its original codec, size and duration from the header while only the frames
+        present before the truncation point decode.  ffmpeg's packet count is not
+        used either (it counts demuxed packets, which can exceed decoded frames).
+        """
+        try:
+            ffmpeg = resolve_ffmpeg_binary(self._ffmpeg)
+            result = subprocess.run(
+                [
+                    ffmpeg,
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-nostdin",
+                    "-i",
+                    str(path),
+                    "-map",
+                    "0:v:0",
+                    "-an",
+                    "-f",
+                    "null",
+                    "-progress",
+                    "pipe:1",
+                    "-",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=DECODE_COUNT_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise MediaError("CLIP_EXTRACTION_TIMEOUT", "clip verification timed out") from exc
+        except OSError as exc:
+            raise MediaError("FFMPEG_NOT_FOUND", f"could not start ffmpeg: {exc}") from exc
+        if result.returncode != 0:
+            tail = (result.stderr or "").strip().splitlines()[-3:]
+            raise MediaError(
+                "CLIP_EXTRACTION_FAILED", "could not decode clip: " + " | ".join(tail)
+            )
+        matches = re.findall(r"^frame=(\d+)$", result.stdout or "", flags=re.MULTILINE)
+        return int(matches[-1]) if matches else 0
 
     def frame_index(self, path: Path) -> FrameIndex | None:
         """Frame count and exact fps if the video is frame-accurate, else ``None``.
@@ -315,6 +409,16 @@ class UnavailableMediaProbe:
     """Explicit stub used when tests want to bypass ffmpeg."""
 
     def probe(self, path: Path) -> VideoMetadata:  # pragma: no cover - test helper
+        raise MediaError("MEDIA_PROBE_UNAVAILABLE", "media probing is not configured")
+
+    def verify_clip(  # pragma: no cover - test helper
+        self,
+        path: Path,
+        *,
+        expected_frames: int | None,
+        requested_seconds: float,
+        fps: float | None,
+    ) -> None:
         raise MediaError("MEDIA_PROBE_UNAVAILABLE", "media probing is not configured")
 
 

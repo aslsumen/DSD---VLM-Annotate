@@ -68,9 +68,11 @@ class FakeProbe:
         height: int = 1080,
         fps: float = 30.0,
         frame_count: int | None = None,
+        decoded_frames: int | None = None,
     ) -> None:
         self.fps = fps
         self.frame_count = frame_count
+        self.decoded_frames = decoded_frames
         self.duration = duration
         self.width = width
         self.height = height
@@ -87,6 +89,37 @@ class FakeProbe:
             codec="h264",
             frame_count=self.frame_count,
         )
+
+    def decode_frame_count(self, path: Path) -> int:
+        if self.fail_with is not None:
+            raise self.fail_with
+        if self.decoded_frames is not None:
+            return self.decoded_frames
+        return max(1, round(self.duration * self.fps))
+
+    def verify_clip(
+        self,
+        path: Path,
+        *,
+        expected_frames: int | None,
+        requested_seconds: float,
+        fps: float | None,
+    ) -> None:
+        if self.fail_with is not None:
+            raise self.fail_with
+        decoded = self.decode_frame_count(path)
+        if decoded <= 0:
+            raise MediaError("CLIP_EXTRACTION_FAILED", "extracted clip has no usable video stream")
+        if self.decoded_frames is None:
+            # Synthetic clips are assumed complete unless a test says otherwise.
+            return
+        if expected_frames is not None and decoded != expected_frames:
+            raise MediaError(
+                "CLIP_EXTRACTION_FAILED",
+                f"extracted clip is incomplete: {decoded} of {expected_frames} frames decoded",
+            )
+        if expected_frames is None and fps and decoded < round(requested_seconds * fps) - 1:
+            raise MediaError("CLIP_EXTRACTION_FAILED", "extracted clip is incomplete")
 
 
 class FakeExtractor:

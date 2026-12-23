@@ -150,8 +150,9 @@ export function ExportPage({ initialDatasetId }: { initialDatasetId: number | nu
                 Also include unreviewed candidates
               </label>
               <p className="muted small">
-                Rejected candidates are always exported with their clips and marked{" "}
+                Rejected candidates are always exported (with a clip when it can be cut) and marked{" "}
                 <code>label_polarity: &quot;negative&quot;</code> so they can be reused as negative examples.
+                Missing clips are marked failed in <code>manifest.json</code>.
                 Accepted candidates are marked <code>positive</code>, and unreviewed ones are{" "}
                 <code>unreviewed</code>.
               </p>
@@ -213,6 +214,9 @@ export function ExportPage({ initialDatasetId }: { initialDatasetId: number | nu
                           <span className={`chip chip--export-${item.status}`} title={item.error_message ?? undefined}>
                             {EXPORT_LABEL[item.status]}
                           </span>
+                          {item.status === "failed" && item.error_message ? (
+                            <div className="field-error small">{item.error_message}</div>
+                          ) : null}
                         </td>
                         <td className="right tabular">{item.item_count}</td>
                         <td className="right tabular">{formatBytes(item.size_bytes)}</td>
