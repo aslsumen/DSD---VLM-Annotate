@@ -395,7 +395,8 @@ Just before sending, the worker checks again that it still holds the email and t
 records that sending has started. From then on, no other worker sends that email. If the worker stops before
 this point, another one takes the email over after ten minutes. If it stops later, the email is given up with an
 unknown outcome. A send still running after an hour is given up in the same way, and the worker moves on to
-the next email. Only the worker recovers abandoned deliveries. Confirming **Clear all** permanently deletes all given-up
+the next email. When you stop the worker, it finishes the email it is sending and leaves the others queued
+for the next start. Only the worker recovers abandoned deliveries. Confirming **Clear all** permanently deletes all given-up
 messages and their diagnostics, including those outside the latest 20 issues. To retry a given-up email,
 create a new invitation or reset link. Change settings in the environment and restart the API and worker.
 
@@ -416,12 +417,20 @@ a link in a subject or an unknown placeholder. Test emails need no link. HTML va
 `VLM_EMAIL_BACKEND=your_package.module:YourSender`. The class is built with the app settings. Implement
 **synchronous** `def send(self, message)` accepting a standard `email.message.EmailMessage`. Wait for
 the provider to accept the message before returning and raise an exception on failure. The API and
-worker reject `async def send` and a `send` that uses `yield` at startup. If a wrapper returns an awaitable, a
-generator or an unfinished `Future` at runtime, the test reports a failure and queued deliveries follow the
-normal retry policy. The worker also checks the result inside each completed `Future` before it counts
-the email as delivered. If a `Future` is already running and cannot be cancelled, the worker gives up
-the email to avoid sending it twice. Set a timeout on every network call. The worker stops waiting for
-`send` after an hour but cannot stop it.
+worker reject `async def send` and a `send` that uses `yield` at startup. If a wrapper returns a coroutine or
+a generator at runtime, the test reports a failure and queued deliveries follow the normal retry policy.
+The worker checks the result inside each completed `Future` (`concurrent.futures` or `asyncio`) before it
+counts the email as delivered.
+
+The worker gives up an email with an unknown outcome, without a retry, when it may already have been sent:
+`send` returns an unfinished `Future` or `Task`, is cancelled (`CancelledError`) or tries to exit the
+process. The worker then continues with the next email. Create a new invitation or reset link if the
+message did not arrive.
+
+Set a timeout on every network call. The worker stops waiting for `send` after an hour but cannot stop it:
+its thread stays in memory until the worker restarts. Each time, the worker log reports
+`email transport still running` with the number of threads left behind. If that number grows, fix the
+timeout and restart the worker.
 
 ## 6. Verify the installation
 

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
+from idna.core import valid_contextj
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import make_url
@@ -27,8 +28,20 @@ _HOST_LABEL = re.compile(r"(?!-)[A-Za-z0-9_-]{1,63}(?<!-)")
 _URL_PATH = re.compile(r"(?:[A-Za-z0-9\-._~!$&'()*+,;=:@/]|%[0-9A-Fa-f]{2})*")
 
 
+def _valid_joiners(text: str) -> bool:
+    """Whether each invisible joiner is where browsers allow it (RFC 5892, ContextJ rules)."""
+    try:
+        return all(
+            valid_contextj(text, index)
+            for index, char in enumerate(text)
+            if char in "\u200c\u200d"
+        )
+    except ValueError:  # next to a character this Python does not know
+        return False
+
+
 def _valid_encoded_label(label: str) -> bool:
-    """Whether a browser accepts this ``xn--`` label (UTS #46, without its joiner and bidi rules).
+    """Whether a browser accepts this ``xn--`` label (UTS #46, without its bidi rule).
 
     The standard library only knows IDNA 2003, which refuses valid names such as
     ``xn--strae-oqa`` (straße).
@@ -41,7 +54,7 @@ def _valid_encoded_label(label: str) -> bool:
         return False
     if not canonical or text.isascii() or unicodedata.normalize("NFC", text) != text:
         return False
-    if unicodedata.category(text[0]).startswith("M"):
+    if unicodedata.category(text[0]).startswith("M") or not _valid_joiners(text):
         return False
     return all(
         # ß, final sigma and the two joiners are kept as they are by browsers.
@@ -121,7 +134,10 @@ def normalise_public_url(value: str) -> str:
         labels = name.split(".")
         if not name or len(name) > 253 or not all(_HOST_LABEL.fullmatch(label) for label in labels):
             raise invalid("invalid host name")
-        if not all(_valid_encoded_label(x) for x in labels if x.lower().startswith("xn--")):
+        # The conversion above drops the joiners of a name that is not encoded yet.
+        if not _valid_joiners(host) or not all(
+            _valid_encoded_label(x) for x in labels if x.lower().startswith("xn--")
+        ):
             raise invalid("invalid internationalised host name")
         if labels[-1].isdigit() or re.fullmatch(r"0[xX][0-9a-fA-F]*", labels[-1]):
             # Browsers interpret numeric endings, including hex, as IPv4.

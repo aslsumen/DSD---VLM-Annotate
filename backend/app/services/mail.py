@@ -19,6 +19,7 @@ started is given up instead: the mail server may already have the message.
 
 from __future__ import annotations
 
+import asyncio
 import html
 import importlib
 import inspect
@@ -30,7 +31,7 @@ import ssl
 import string
 import threading
 from collections.abc import Callable
-from concurrent.futures import Future
+from concurrent.futures import CancelledError, Future
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -126,15 +127,18 @@ class _OutcomeUnknownError(Exception):
 
 def _require_sync_result(result: object) -> None:
     # A completed wrapper may itself have returned deferred work.
-    seen: set[Future] = set()
-    while isinstance(result, Future):
+    seen: set[Future | asyncio.Future] = set()
+    while isinstance(result, Future) or asyncio.isfuture(result):
         if result in seen:
             raise _AsyncSenderError("VLM_EMAIL_BACKEND returned a cyclic Future")
         seen.add(result)
         if not result.done():
-            if not result.cancel():
-                raise _OutcomeUnknownError("VLM_EMAIL_BACKEND returned while still sending")
-            raise _AsyncSenderError("VLM_EMAIL_BACKEND returned an unfinished Future")
+            # Already scheduled: it may have sent the message, and even a successful
+            # cancel() proves nothing (asyncio.run_coroutine_threadsafe). An asyncio
+            # Future must not be cancelled from this thread at all.
+            if isinstance(result, Future):
+                result.cancel()
+            raise _OutcomeUnknownError("VLM_EMAIL_BACKEND returned while still sending")
         result = result.result()  # propagate any failure before acknowledging delivery
 
     if inspect.iscoroutine(result) or inspect.isgenerator(result):
@@ -145,8 +149,21 @@ def _require_sync_result(result: object) -> None:
 
 
 def _send(sender: EmailSender, message: EmailMessage) -> None:
-    """Use the same acknowledgement rule for immediate tests and queued deliveries."""
-    _require_sync_result(sender.send(message))
+    """Use the same acknowledgement rule for immediate tests and queued deliveries.
+
+    A cancelled transport may have sent the message already. ``asyncio.CancelledError``
+    is not an ``Exception``: left as it is, it would end the mail lane.
+    """
+    try:
+        _require_sync_result(sender.send(message))
+    except (asyncio.CancelledError, CancelledError) as exc:
+        raise _OutcomeUnknownError("the transport was cancelled") from exc
+    except SystemExit as exc:
+        # One email must not stop the worker, nor a test email the API.
+        raise _OutcomeUnknownError("the transport tried to exit the process") from exc
+
+
+_TRANSPORT_THREAD = "email-transport"
 
 
 def _send_within_limit(sender: EmailSender, message: EmailMessage) -> None:
@@ -154,6 +171,9 @@ def _send_within_limit(sender: EmailSender, message: EmailMessage) -> None:
 
     Python cannot kill that thread. It may still deliver after the limit, which is why
     the email is then given up and never sent again.
+
+    Signals reach the main thread, never this one, so whatever ends the transport
+    concerns this email only and is reported as an ``Exception``.
     """
     outcome: list[BaseException | None] = []
 
@@ -165,13 +185,23 @@ def _send_within_limit(sender: EmailSender, message: EmailMessage) -> None:
         else:
             outcome.append(None)
 
-    transport = threading.Thread(target=run, name="email-transport", daemon=True)
+    transport = threading.Thread(target=run, name=_TRANSPORT_THREAD, daemon=True)
     transport.start()
     transport.join(SENDING_MAX_DURATION.total_seconds())
     if not outcome:
+        logger.error(
+            "email transport still running after %s: abandoned. %s transport thread(s) of this "
+            "worker never returned. Set a network timeout in the sender and restart the worker.",
+            SENDING_MAX_DURATION,
+            sum(thread.name == _TRANSPORT_THREAD for thread in threading.enumerate()),
+        )
         raise _OutcomeUnknownError(f"still sending after {SENDING_MAX_DURATION}")
-    if outcome[0] is not None:
-        raise outcome[0]
+    error = outcome[0]
+    if error is None:
+        return
+    if not isinstance(error, Exception):
+        raise _OutcomeUnknownError("the transport was interrupted") from error
+    raise error
 
 
 class SmtpSender:
@@ -717,8 +747,12 @@ def deliver_pending_emails(
     *,
     limit: int = 20,
     now: datetime | None = None,
+    stop: threading.Event | None = None,
 ) -> int:
-    """Send due emails oldest first. An explicit now freezes the clock for tests."""
+    """Send due emails oldest first. An explicit now freezes the clock for tests.
+
+    Once ``stop`` is set, the email being sent is finished and no other is claimed.
+    """
     def clock() -> datetime:
         return now if now is not None else utcnow()
 
@@ -734,6 +768,8 @@ def deliver_pending_emails(
 
     delivered = 0
     for email_id in due:
+        if stop is not None and stop.is_set():
+            break
         attempt = claim_email(session, email_id, clock(), max_attempts=settings.email_max_attempts)
         if attempt is None:
             continue

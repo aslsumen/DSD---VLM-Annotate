@@ -28,14 +28,16 @@ MVP**: no managed cloud deployment, bundled mail server or full Verifier workflo
 - Custom invitation and password-reset templates must include `$link` in each text and HTML body.
   Reset emails now show the UTC expiry time (`$expires`). Existing templates can still use `$lifetime`.
 - A failed SMTP `QUIT` after the relay accepts a message no longer triggers another delivery.
-- Custom senders must complete delivery synchronously. An awaitable, a generator or an unfinished `Future`
-  counts as a failed attempt. SMTP configuration rejects blank hosts and incomplete login credentials.
+- Custom senders must complete delivery synchronously. A coroutine or a generator counts as a failed attempt.
+  An unfinished `Future` or `Task`, or a cancelled send, may already have delivered the email: it is given up
+  with an unknown outcome, and the worker continues with the next one. SMTP configuration rejects blank hosts and incomplete login credentials.
 - The invitation dialog displays the server's expiry date. Test emails explain that queued
   invitations and password resets require a running worker.
 - Just before sending, the worker checks again that it still holds the email and that the link works, then
   records the start of the send (migration `f3b86d0c7e15`). No other worker sends the email after that. If the
   worker stops or hangs mid-send, the email is given up with an unknown outcome instead of being sent twice.
-  An interrupted attempt counts toward `VLM_EMAIL_MAX_ATTEMPTS`.
+  An interrupted attempt counts toward `VLM_EMAIL_MAX_ATTEMPTS`. Stopping the worker finishes the current email
+  and leaves the others queued. The log counts the sends that never returned.
 - An interrupted email migration on SQLite leaves the database unchanged and can be run again.
 - `VLM_PUBLIC_URL` is fully checked at startup (host, port 1–65535, path), with IPv6
   addresses and path prefixes supported. A prefixed deployment must also route `/assets/*` and

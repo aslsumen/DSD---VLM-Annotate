@@ -191,11 +191,11 @@ class MailWorker:
         self.settings = settings
         self.sender = sender if sender is not None else get_sender(settings)
 
-    def run_once(self) -> int:
+    def run_once(self, stop: threading.Event | None = None) -> int:
         if self.sender is None:
             return 0
         with SessionLocal() as session:
-            return deliver_pending_emails(session, self.sender, self.settings)
+            return deliver_pending_emails(session, self.sender, self.settings, stop=stop)
 
     def drain(self) -> None:
         if self.sender is None:
@@ -213,7 +213,7 @@ class MailWorker:
         logger.info("mail lane started (%s)", describe_sender(self.sender))
         while not stop.is_set():
             try:
-                self.run_once()
+                self.run_once(stop)
             except Exception:
                 logger.exception("mail delivery iteration failed")
             stop.wait(self.settings.worker_poll_interval_seconds)

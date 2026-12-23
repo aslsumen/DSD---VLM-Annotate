@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import re
@@ -12,8 +13,9 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 import traceback
-from concurrent.futures import Future
+from concurrent.futures import CancelledError, Future
 from contextlib import closing
 from datetime import datetime, timedelta
 from io import StringIO
@@ -1436,6 +1438,11 @@ def test_reservation_renewal_stops_when_lost_or_hung(app, settings):
     "https://xn--a.example/vlm",
     "https://xn--.example",
     "https://xn--abc-.example",
+    # A joiner between two Latin letters, encoded or not.
+    "https://xn--ab-m1t.example/vlm",
+    "https://a\u200db.example/vlm",
+    "https://xn--ab-j1t.example",
+    "https://a\u200cb.example",
     "ftp://example.test",
 ])
 def test_malformed_public_urls_stop_the_app_at_startup(settings, address):
@@ -1454,6 +1461,10 @@ def test_malformed_public_urls_stop_the_app_at_startup(settings, address):
     ("https://xn--bcher-kva.example", "https://xn--bcher-kva.example"),
     ("https://xn--strae-oqa.example", "https://xn--strae-oqa.example"),
     ("https://XN--BCHER-KVA.example", "https://XN--BCHER-KVA.example"),
+    # Joiners that Persian and Sinhala spelling requires.
+    ("https://xn--mgba3gch31f060k.example", "https://xn--mgba3gch31f060k.example"),
+    ("https://\u0646\u0627\u0645\u0647\u200c\u0627\u06cc.example", "https://\u0646\u0627\u0645\u0647\u200c\u0627\u06cc.example"),
+    ("https://xn--10cl1a0b660p.example", "https://xn--10cl1a0b660p.example"),
 ])
 def test_valid_public_urls_keep_ipv6_and_path_prefixes(settings, address, stored):
     assert _mail_settings(settings, public_url=address).public_url == stored
@@ -1750,7 +1761,7 @@ def _completed_future(result):
 
 
 @pytest.mark.parametrize("wrapped", [False, True])
-@pytest.mark.parametrize("form", ["generator", "coroutine", "future"])
+@pytest.mark.parametrize("form", ["generator", "coroutine"])
 def test_deferred_results_keep_the_email_queued(app, settings, monkeypatch, form, wrapped):
     results = []
 
@@ -1758,8 +1769,7 @@ def test_deferred_results_keep_the_email_queued(app, settings, monkeypatch, form
         return message
 
     def send(self, message):
-        factory = {"generator": _generator_send, "coroutine": deferred, "future": lambda _: Future()}
-        result = factory[form](message)
+        result = {"generator": _generator_send, "coroutine": deferred}[form](message)
         results.append(result)
         return _completed_future(result) if wrapped else result
 
@@ -1771,9 +1781,7 @@ def test_deferred_results_keep_the_email_queued(app, settings, monkeypatch, form
     assert row.status == OutboxEmailStatus.pending and row.body_text and row.token_hash
     assert row.last_error == "Custom email backend must send synchronously"
     [result] = results
-    if form == "future":
-        assert result.cancelled()
-    elif form == "coroutine":
+    if form == "coroutine":
         assert result.cr_frame is None
     else:
         assert result.gi_frame is None
@@ -1787,11 +1795,17 @@ def test_cyclic_future_is_not_an_acknowledgement():
 
 
 @pytest.mark.parametrize("wrapped", [False, True])
-@pytest.mark.parametrize("state", ["running", "succeeded", "failed"])
-def test_a_future_counts_only_once_its_work_is_over(app, settings, state, wrapped):
-    future = Future()
-    future.set_running_or_notify_cancel()
-    if state == "succeeded":
+@pytest.mark.parametrize("state", ["unfinished", "running", "cancelled", "succeeded", "failed"])
+@pytest.mark.parametrize("kind", ["thread", "asyncio"])
+def test_a_future_counts_only_once_its_work_is_over(app, settings, kind, state, wrapped):
+    loop = asyncio.new_event_loop()
+    loop.close()  # nothing here needs it to run
+    future = Future() if kind == "thread" else asyncio.Future(loop=loop)
+    if state == "running" and kind == "thread":
+        future.set_running_or_notify_cancel()
+    elif state == "cancelled":
+        future.cancel()
+    elif state == "succeeded":
         future.set_result(None)
     elif state == "failed":
         future.set_exception(ConnectionRefusedError())
@@ -1805,12 +1819,11 @@ def test_a_future_counts_only_once_its_work_is_over(app, settings, state, wrappe
     with db.SessionLocal() as session:
         delivered = deliver_pending_emails(session, Sender(), config)
     assert delivered == (state == "succeeded")
-    # Running work cannot be recalled, so a retry could send the email twice.
+    # Scheduled work may have sent the email: a retry could send it twice.
     assert [(row.status, row.last_error) for row in _outbox()] == {
-        "running": [(OutboxEmailStatus.failed, UNKNOWN)],
         "succeeded": [],
         "failed": [(OutboxEmailStatus.pending, "Mail server connection refused")],
-    }[state]
+    }.get(state, [(OutboxEmailStatus.failed, UNKNOWN)])
 
 
 @pytest.mark.parametrize(("previous", "statement"), [
@@ -1864,3 +1877,159 @@ def test_interrupted_email_migrations_can_be_run_again(migration_db, previous, s
         assert {"token_hash", "transport_started_at"} <= columns
         if previous == "c6e2a8f4b1d3":
             assert conn.execute("SELECT token_hash FROM email_outbox").fetchall() == [(hash_token(token),)]
+
+
+# --------------------------------------------------------------------------- #
+# Third review of #139: cancelled transports (E9), scheduled work (E5), hung
+# transports and shutdown (E10)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("error", [
+    asyncio.CancelledError("https://provider.example/?key=secret"),
+    CancelledError(),
+    SystemExit(3),
+    KeyboardInterrupt(),
+], ids=lambda error: f"{type(error).__module__}.{type(error).__name__}")
+def test_a_cancelled_transport_never_ends_the_mail_lane(app, settings, caplog, error):
+    config = _mail_settings(settings, worker_poll_interval_seconds=0.01)
+    cancelled, _ = _queue(config), _queue(config)
+    calls, stop = [], threading.Event()
+
+    class Sender:
+        def send(self, message):
+            calls.append(message)
+            if len(calls) == 1:
+                raise error
+            if len(calls) == 3:
+                stop.set()
+
+    lane = threading.Thread(target=MailWorker(config, Sender()).run_forever, args=(stop,))
+    lane.start()
+    try:
+        _wait_until(lambda: len(_outbox()) == 1)
+        assert lane.is_alive()
+        _queue(config)  # queued after the cancellation: the same lane still sends it
+        lane.join(10)
+        assert not lane.is_alive()  # and a normal shutdown still ends it
+    finally:
+        stop.set()
+        lane.join(10)
+    [row] = _outbox()
+    assert len(calls) == 3
+    assert (row.id, row.status, row.last_error) == (cancelled, OutboxEmailStatus.failed, UNKNOWN)
+    assert row.body_text is row.body_html is row.token_hash is None
+    assert "secret" not in caplog.text
+
+
+def _wait_until(condition) -> None:
+    deadline = time.monotonic() + 10
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.01)
+
+
+@pytest.mark.parametrize("error", [asyncio.CancelledError(), SystemExit(0)], ids=["cancelled", "exit"])
+def test_a_cancelled_test_email_is_reported_not_raised(relay_client, monkeypatch, error):
+    def send(_self, _message):
+        raise error
+
+    monkeypatch.setattr(SmtpSender, "send", send)
+    response = relay_client.post(
+        "/api/v1/admin/email/test", json={"to": "a@example.com"}, headers=_admin_headers(relay_client)
+    )
+    assert (response.status_code, response.json()["message"]) == (502, UNKNOWN)
+
+
+def test_ctrl_c_still_interrupts_a_send_on_the_main_thread(settings):
+    class Interrupted:
+        def send(self, _message):
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        mail._send(Interrupted(), None)
+
+
+@pytest.mark.parametrize("form", ["task", "threadsafe", "threadsafe_cancelled"])
+def test_scheduled_asyncio_work_is_never_sent_twice(app, settings, form):
+    config = _mail_settings(settings)
+    _queue(config)
+    loop, effects = asyncio.new_event_loop(), []
+    runner = threading.Thread(target=loop.run_forever)
+    runner.start()
+
+    async def deliver():
+        effects.append("sent")
+        if form == "threadsafe_cancelled":
+            raise asyncio.CancelledError
+        await asyncio.sleep(0.05)
+
+    async def schedule():
+        return asyncio.create_task(deliver())
+
+    class Sender:
+        def send(self, _message):
+            if form == "task":
+                return asyncio.run_coroutine_threadsafe(schedule(), loop).result(10)
+            future = asyncio.run_coroutine_threadsafe(deliver(), loop)
+            _wait_until(lambda: effects)
+            return future.result(10) if form == "threadsafe_cancelled" else future
+
+    async def settle():
+        others = asyncio.all_tasks() - {asyncio.current_task()}
+        await asyncio.gather(*others, return_exceptions=True)
+
+    try:
+        with db.SessionLocal() as session:
+            assert deliver_pending_emails(session, Sender(), config) == 0
+            later = utcnow() + timedelta(hours=3)
+            assert deliver_pending_emails(session, Sender(), config, now=later) == 0
+        asyncio.run_coroutine_threadsafe(settle(), loop).result(10)
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        runner.join(10)
+        loop.close()
+    assert effects == ["sent"]
+    assert [(row.status, row.last_error) for row in _outbox()] == [(OutboxEmailStatus.failed, UNKNOWN)]
+
+
+def test_abandoned_transports_are_counted_in_the_log(app, settings, monkeypatch, caplog):
+    config = _mail_settings(settings)
+    for _ in range(3):
+        _queue(config)
+    monkeypatch.setattr(mail, "SENDING_MAX_DURATION", timedelta(milliseconds=100))
+    release, calls = threading.Event(), []
+
+    class HungTwice:
+        def send(self, _message):
+            calls.append(threading.current_thread())
+            if len(calls) <= 2:
+                release.wait(10)
+
+    try:
+        with db.SessionLocal() as session:
+            assert deliver_pending_emails(session, HungTwice(), config) == 1
+    finally:
+        release.set()
+        for transport in calls:
+            transport.join(10)
+    counts = [int(n) for n in re.findall(r"(\d+) transport thread\(s\)", caplog.text)]
+    assert counts == [1, 2]
+
+
+def test_shutdown_finishes_the_current_email_and_starts_no_other(app, settings):
+    config = _mail_settings(settings)
+    first, *_ = [_queue(config) for _ in range(4)]
+    stop, calls = threading.Event(), []
+
+    class Sender:
+        def send(self, message):
+            calls.append(message)
+            stop.set()
+
+    MailWorker(config, Sender()).run_forever(stop)
+    rows = _outbox()
+    assert len(calls) == 1 and first not in [row.id for row in rows]
+    # The others were not even claimed: the next worker sends them at once.
+    assert [(row.status, row.attempts) for row in rows] == [(OutboxEmailStatus.pending, 0)] * 3
+    assert MailWorker(config, RecordingSender(config)).run_once() == 3

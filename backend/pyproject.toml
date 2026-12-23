@@ -17,6 +17,7 @@ dependencies = [
   "python-multipart>=0.0.9",
   "imageio-ffmpeg>=0.5,<1.0",
   "google-genai>=3.2,<4.0",
+  "idna>=3.7,<4.0",
 ]
 
 [project.optional-dependencies]
