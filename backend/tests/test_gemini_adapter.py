@@ -7,8 +7,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from app.adapters import AdapterError, AdapterUnavailable, InvalidProposal, ProposalRequest
-from app.adapters.gemini import GeminiAdapter
+from app.adapters import (
+    AdapterError,
+    AdapterUnavailable,
+    InvalidProposal,
+    JobInterrupted,
+    ProposalRequest,
+)
+from app.adapters.gemini import GeminiAdapter, _parse_retry_delay_seconds
 
 
 class _FakeModels:
@@ -206,3 +212,127 @@ def test_adapter_maps_transport_errors_as_retryable(tmp_path: Path) -> None:
     )
     with pytest.raises(AdapterError):
         adapter.propose(_request(tmp_path))
+
+
+def test_parse_retry_delay_seconds_handles_hints_and_fallback() -> None:
+    assert _parse_retry_delay_seconds("Please retry in 12.5s.", 0) == pytest.approx(14.5)
+    assert _parse_retry_delay_seconds("{'retryDelay': '38s'}", 0) == pytest.approx(40.0)
+    assert _parse_retry_delay_seconds("Please retry in 250ms.", 0) == pytest.approx(5.0)
+    assert _parse_retry_delay_seconds("no hint", 0) == pytest.approx(35.0)
+    assert _parse_retry_delay_seconds("no hint", 2) == pytest.approx(90.0)
+
+
+def test_multibatch_recovers_from_transient_429_rate_limit(tmp_path: Path) -> None:
+    sleeps: list[float] = []
+    frames = [(float(i), f"frame{i}".encode()) for i in range(8)]
+    first = _event_json([{"start_seconds": 1.0, "end_seconds": 2.0, "confidence": 0.8}])
+    second = _event_json([{"start_seconds": 5.0, "end_seconds": 6.0, "confidence": 0.9}])
+
+    class FlakyRateLimitModels:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def generate_content(self, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                text = first
+            elif self.calls == 2:
+                raise RuntimeError("429 RESOURCE_EXHAUSTED: Please retry in 12.5s.")
+            else:
+                text = second
+            return SimpleNamespace(
+                text=text,
+                usage_metadata=SimpleNamespace(
+                    prompt_token_count=1000, candidates_token_count=50, total_token_count=1050
+                ),
+            )
+
+    client = SimpleNamespace(models=FlakyRateLimitModels())
+    adapter = GeminiAdapter(
+        api_key="test-key",
+        client_factory=lambda: client,
+        frame_extractor=lambda *_: frames,
+        frames_per_request=4,
+        rate_limit_max_retries=2,
+        sleep_fn=sleeps.append,
+    )
+    intervals = adapter.propose(_request(tmp_path))
+
+    assert [(i.start_seconds, i.end_seconds) for i in intervals] == [(1.0, 2.0), (5.0, 6.0)]
+    assert sleeps == [pytest.approx(14.5)]
+    assert adapter.last_diagnostics["rate_limit_retries"] == 1
+    assert adapter.last_diagnostics["provider_requests"] == 2
+    assert adapter.last_usage["total_token_count"] == 2100
+
+
+def test_rate_limit_exhausted_raises_adapter_error(tmp_path: Path) -> None:
+    sleeps: list[float] = []
+
+    class Always429Models:
+        def generate_content(self, **kwargs):
+            raise RuntimeError("429 RESOURCE_EXHAUSTED: Please retry in 10s.")
+
+    client = SimpleNamespace(models=Always429Models())
+    adapter = GeminiAdapter(
+        api_key="test-key",
+        client_factory=lambda: client,
+        frame_extractor=_frames,
+        rate_limit_max_retries=2,
+        sleep_fn=sleeps.append,
+    )
+    with pytest.raises(AdapterError, match="Gemini quota or rate limit"):
+        adapter.propose(_request(tmp_path))
+    assert len(sleeps) == 2
+    assert adapter.last_diagnostics["rate_limit_retries"] == 2
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "404 NOT_FOUND: models/x is not found or is not supported for generateContent.",
+        "400 INVALID_ARGUMENT: temperature must be in the range [0.0, 2.0]",
+    ],
+)
+def test_other_provider_errors_are_not_treated_as_rate_limits(tmp_path: Path, message: str) -> None:
+    sleeps: list[float] = []
+
+    class FailingModels:
+        def generate_content(self, **kwargs):
+            raise RuntimeError(message)
+
+    adapter = GeminiAdapter(
+        api_key="test-key",
+        client_factory=lambda: SimpleNamespace(models=FailingModels()),
+        frame_extractor=_frames,
+        sleep_fn=sleeps.append,
+    )
+    with pytest.raises(AdapterError, match="Gemini request failed"):
+        adapter.propose(_request(tmp_path))
+    assert sleeps == []
+
+
+def test_job_interrupted_during_rate_limit_backoff_propagates(tmp_path: Path) -> None:
+    calls = 0
+
+    def cancel_on_second_progress(_value: float) -> None:
+        nonlocal calls
+        calls += 1
+        if calls >= 2:
+            raise JobInterrupted("canceled")
+
+    class Always429Models:
+        def generate_content(self, **kwargs):
+            raise RuntimeError("429 RESOURCE_EXHAUSTED: Please retry in 10s.")
+
+    client = SimpleNamespace(models=Always429Models())
+    adapter = GeminiAdapter(
+        api_key="test-key",
+        client_factory=lambda: client,
+        frame_extractor=_frames,
+        rate_limit_max_retries=2,
+        sleep_fn=lambda _s: None,
+    )
+    req = _request(tmp_path)
+    req = ProposalRequest(**{**req.__dict__, "progress": cancel_on_second_progress})
+    with pytest.raises(JobInterrupted):
+        adapter.propose(req)

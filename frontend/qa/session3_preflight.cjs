@@ -359,11 +359,11 @@ async function main() {
       await imageCheck(t.page, 'dataset');
       await overflowCheck(t.page, 'dataset');
       const text = await t.page.locator('body').innerText();
-      assert.match(text, /Review consolidation · future Verifier extension point/);
-      assert.match(text, /latest saved verdict/);
+      assert.doesNotMatch(text, /future Verifier extension point/);
+      assert.doesNotMatch(text, /latest saved verdict/);
       await shot(t.page, '04_dataset.png', { fullPage: true });
       expectClean(t.state, 'dataset');
-      ok('Dataset view shows videos, searches, admin verifier placeholder note, no broken images');
+      ok('Dataset view shows videos, searches, no verifier placeholder note, no broken images');
       await t.context.close();
 
       const n = await newPage({ token: admin.access_token, label: 'new search' });
@@ -376,8 +376,8 @@ async function main() {
       assert.equal(optionsText.some((v) => /qwen/i.test(v)), false);
       assert.ok(optionsText.some((v) => /mock/i.test(v)));
       const nText = await n.page.locator('body').innerText();
-      assert.match(nText, /does not look at the video|does not analyse pixels|not real AI detection/i);
-      assert.match(nText, /random synthetic placeholders/i);
+      assert.ok(optionsText.some((v) => /mock \(test\)/i.test(v)), 'the mock adapter is labelled as a test option');
+      assert.doesNotMatch(nText, /random synthetic placeholders/i);
       assert.ok(await n.page.getByRole('button', { name: 'Improve prompt', exact: true }).isVisible());
       assert.ok(await n.page.locator('#search-instructions').isVisible());
       await overflowCheck(n.page, 'new search');
@@ -395,7 +395,7 @@ async function main() {
       await overflowCheck(n.page, 'new search improved preview');
       await shot(n.page, '04c_new_search_improved.png', { fullPage: true });
       expectClean(n.state, 'new search');
-      ok('New Search shows mock disclaimer, no Qwen option, default Improve Prompt + custom instruction, Apply/Discard preview');
+      ok('New Search labels the mock option as a test, no Qwen option, default Improve Prompt + custom instruction, Apply/Discard preview');
       await n.context.close();
     }
 
@@ -555,6 +555,8 @@ async function main() {
       const t = await newPage({ token: admin.access_token, label: 'export' });
       await go(t.page, `export?dataset=${ds.id}`);
       await t.page.getByRole('heading', { name: 'Export dataset', exact: true }).waitFor();
+      // The heading renders before the datasets load; the format options appear only after.
+      await t.page.getByText('Export format', { exact: true }).waitFor();
       const text = await t.page.locator('body').innerText();
       for (const required of [
         'OpenLABEL 1.0.0', 'ActivityNet', 'THUMOS', 'label_polarity: "negative"',

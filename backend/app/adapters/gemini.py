@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import logging
 import re
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -25,9 +27,12 @@ from . import (
     AdapterError,
     AdapterUnavailable,
     InvalidProposal,
+    JobInterrupted,
     ProposalRequest,
     ProposedInterval,
 )
+
+logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """\
 You are a temporal action localization model. You receive chronological video frames,
@@ -42,8 +47,36 @@ event never occurs. confidence is 0..1. Do not add markdown or commentary.
 """
 
 _JSON_FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
+_RETRY_IN_SECONDS = re.compile(r"Please retry in (\d+(?:\.\d+)?)s", re.IGNORECASE)
+_RETRY_IN_MS = re.compile(r"Please retry in (\d+(?:\.\d+)?)ms", re.IGNORECASE)
+_RETRY_DELAY_FIELD = re.compile(r"""['"]retryDelay['"]\s*:\s*['"](\d+(?:\.\d+)?)s['"]""", re.IGNORECASE)
 # Gemini bills an image at roughly this many input tokens up to 512x512 px.
 IMAGE_TOKENS = 258
+
+
+# Whole phrases only: a bare "rate" also matches "generateContent" and "temperature",
+# which would make permanent errors wait through every retry.
+_RATE_LIMIT_TEXT = re.compile(r"\b429\b|resource_exhausted|quota|rate[ _-]?limit|too many requests")
+
+
+def _is_rate_limit_error(exc: Exception) -> bool:
+    code = getattr(exc, "code", None)
+    if code == 429:
+        return True
+    text = str(exc).lower()
+    return _RATE_LIMIT_TEXT.search(text) is not None
+
+
+def _parse_retry_delay_seconds(message: str, attempt: int) -> float:
+    """Parse provider retry hints with a 2 s safety cushion for TPM refill."""
+    delay: float | None = None
+    if (match := _RETRY_IN_SECONDS.search(message)) or (match := _RETRY_DELAY_FIELD.search(message)):
+        delay = float(match.group(1))
+    elif match := _RETRY_IN_MS.search(message):
+        delay = float(match.group(1)) / 1000.0
+    if delay is not None:
+        return min(90.0, max(5.0, delay + 2.0))
+    return min(90.0, 35.0 * (attempt + 1))
 
 
 def _parse_events(text: str) -> list[dict[str, Any]]:
@@ -95,6 +128,8 @@ class GeminiAdapter:
         max_frames: int = 3600,
         max_request_bytes: int = 12 * 1024 * 1024,
         window_seconds: float | None = None,
+        rate_limit_max_retries: int = 3,
+        sleep_fn: Callable[[float], None] | None = None,
         client_factory: Callable[[], Any] | None = None,
         frame_extractor: Callable[[Path, float, float, int, int], list[tuple[float, bytes]]] | None = None,
     ) -> None:
@@ -107,6 +142,8 @@ class GeminiAdapter:
         self.max_frames = max(1, max_frames)
         self.max_request_bytes = max(1, max_request_bytes)
         self.window_seconds = None if window_seconds is None else max(0.1, window_seconds)
+        self.rate_limit_max_retries = max(0, rate_limit_max_retries)
+        self._sleep_fn = sleep_fn
         self._client_factory = client_factory
         self._frame_extractor = frame_extractor
         self.version = f"gemini-{model}"
@@ -241,6 +278,29 @@ class GeminiAdapter:
         )
         return _parse_events(getattr(response, "text", "") or ""), _usage(response)
 
+    def _sleep_cooperative(
+        self,
+        seconds: float,
+        progress_cb: Callable[[float], None] | None,
+        fraction: float,
+    ) -> None:
+        """Sleep before retrying a 429 while still honoring job cancellation."""
+        if self._sleep_fn is not None:
+            self._sleep_fn(seconds)
+            if progress_cb is not None:
+                progress_cb(fraction)
+            return
+        remaining = max(0.0, seconds)
+        elapsed = 0.0
+        while remaining > 0.0:
+            step = min(1.0, remaining)
+            time.sleep(step)
+            remaining -= step
+            elapsed += step
+            if progress_cb is not None and (elapsed >= 2.0 or remaining <= 0.0):
+                progress_cb(fraction)
+                elapsed = 0.0
+
     def propose(self, request: ProposalRequest) -> list[ProposedInterval]:
         if not self._api_key and self._client_factory is None:
             raise AdapterUnavailable(
@@ -260,6 +320,7 @@ class GeminiAdapter:
             "worker_ranked_count": 0,
             "adapter_batches": 0,
             "provider_requests": 0,
+            "rate_limit_retries": 0,
         }
         self.last_provider_events = []
         self.last_validated_intervals = []
@@ -271,22 +332,43 @@ class GeminiAdapter:
             batches = self._batches(frames)
             self.last_diagnostics["adapter_batches"] = len(batches)
             processed = 0
-            for batch in batches:
+            for batch_index, batch in enumerate(batches):
+                fraction = min(0.9, processed / max(len(frames), 1))
                 if request.progress:
-                    request.progress(min(0.9, processed / max(len(frames), 1)))
-                parsed, usage = self._generate_batch(client, genai_types, batch, request.action_text)
+                    request.progress(fraction)
+                for attempt in range(self.rate_limit_max_retries + 1):
+                    try:
+                        parsed, usage = self._generate_batch(
+                            client, genai_types, batch, request.action_text
+                        )
+                        break
+                    except (AdapterUnavailable, InvalidProposal, JobInterrupted):
+                        raise
+                    except Exception as exc:
+                        if not _is_rate_limit_error(exc) or attempt >= self.rate_limit_max_retries:
+                            raise
+                        delay = _parse_retry_delay_seconds(str(exc), attempt)
+                        self.last_diagnostics["rate_limit_retries"] += 1
+                        logger.warning(
+                            "Gemini batch %s/%s hit rate limit (retry %s/%s); waiting %.1fs",
+                            batch_index + 1,
+                            len(batches),
+                            attempt + 1,
+                            self.rate_limit_max_retries,
+                            delay,
+                        )
+                        self._sleep_cooperative(delay, request.progress, fraction)
                 events.extend(parsed)
                 self.last_diagnostics["provider_raw_count"] += len(parsed)
                 self.last_requests += 1
                 for key, value in usage.items():
                     self.last_usage[key] = self.last_usage.get(key, 0) + value
                 processed += len(batch)
-        except (AdapterUnavailable, InvalidProposal):
+        except (AdapterUnavailable, InvalidProposal, JobInterrupted):
             raise
         except Exception as exc:  # network/quota/decoding are retryable model failures
             name = type(exc).__name__
-            text = str(exc).lower()
-            if "quota" in text or "rate" in text or "429" in text:
+            if _is_rate_limit_error(exc):
                 raise AdapterError(f"Gemini quota or rate limit: {name}: {exc}") from exc
             raise AdapterError(f"Gemini request failed: {name}: {exc}") from exc
 

@@ -1,0 +1,88 @@
+{
+  "schema": "issue_120_search_acceptance_v1",
+  "date": "2026-12-21",
+  "issue": "https://github.com/aslsumen/DSD---VLM-Annotate/issues/120",
+  "base_commit": "55061ee",
+  "environments": {
+    "gpu_host": "gamebook (WSL2 Ubuntu, NVIDIA GeForce RTX 3070 Laptop GPU 8192 MiB, torch 2.8.0+cu128, flash_attn 2.8.3.post2, causal_conv1d 1.7.0, dev_low_vram 5GiB GPU / 12GiB CPU)",
+    "gemini_model": "gemini-3.5-flash-lite",
+    "gemini_fallback_model": "gemini-3.1-flash-lite",
+    "browser": "Playwright Chromium 159.0.8154.108 (1440x900 desktop, 390x844 mobile)"
+  },
+  "format_matrix": [
+    { "ext": ".mp4", "mime": "video/mp4", "size_bytes": 971066, "frame_count": 450, "clips_ready": "6/6", "thumbnail_http": 200, "ready_state": 4, "seek_ok": true, "mode": "frame", "result": "PASS" },
+    { "ext": ".mov", "mime": "video/quicktime", "size_bytes": 971116, "frame_count": 450, "clips_ready": "3/3", "thumbnail_http": 200, "ready_state": 4, "seek_ok": true, "mode": "frame", "result": "PASS" },
+    { "ext": ".m4v", "mime": "video/x-m4v", "size_bytes": 971035, "frame_count": 450, "clips_ready": "5/5", "thumbnail_http": 200, "ready_state": 4, "seek_ok": true, "mode": "frame", "result": "PASS" },
+    { "ext": ".webm", "mime": "video/webm", "size_bytes": 2102653, "frame_count": null, "clips_ready": "6/6", "thumbnail_http": 200, "ready_state": 4, "seek_ok": true, "mode": "seconds", "result": "PASS" },
+    { "ext": ".mkv", "mime": "video/matroska", "size_bytes": 962043, "frame_count": null, "clips_ready": "6/6", "thumbnail_http": 200, "ready_state": 4, "seek_ok": true, "mode": "seconds", "result": "PASS (after adding video/matroska to allowed_video_content_types)" }
+  ],
+  "ws1_new_search": {
+    "qwen_stub_present": false,
+    "dropdown_gemini_default": ["Mock (test)", "Gemini · gemini-3.5-flash-lite (default)", "VideoJev-4B (unavailable)"],
+    "dropdown_videojev_default": ["Mock (test)", "Gemini · gemini-3.5-flash-lite (unavailable)", "VideoJev-4B · 0.1.0 (default)"],
+    "live_default_refine_ms": 4855,
+    "live_default_refine_input": "the prof is holding some handouts in front of the board",
+    "live_default_refine_output": "The professor is holding handouts in front of the board.",
+    "live_default_discard_kept_original": true,
+    "live_custom_refine_ms": 1322,
+    "live_custom_refine_instruction": "Rewrite as one concise visual sentence.",
+    "live_custom_refine_output": "The professor holds handouts in front of the board.",
+    "live_custom_apply_updated_prompt": true,
+    "error_429_preserved_prompt": true,
+    "ui_file_picker_uploaded": ["sample_15s.mov", "sample_15s.webm", "sample_15s.mkv"],
+    "desktop_overflow": false,
+    "mobile_overflow": false,
+    "result": "PASS"
+  },
+  "ws2_ws4_mixed_batch": {
+    "videos": [
+      { "file": "cooking_1m.mp4", "duration_s": 60.06, "size_mb": 6.34 },
+      { "file": "cs106a_20m.mp4", "duration_s": 1200.07, "size_mb": 323.89 }
+    ],
+    "progressive_review_and_accept_while_queued": "PASS",
+    "navigate_away_and_return_preserved_state": "PASS",
+    "cancel_mid_batch_partial_1_canceled": "PASS",
+    "history_canceled_display": "PASS",
+    "retry_canceled_http": 202,
+    "final_status": "done",
+    "final_done_videos": 2,
+    "final_candidates_total": 11,
+    "final_elapsed_s": 7.1
+  },
+  "ws3_gemini_1fps_gamebook_post_fix": {
+    "prompt": "The professor holds paper handouts in his hand.",
+    "fps": 1.0,
+    "runs": [
+      { "video": "cs106a_10m.mp4", "duration_s": 600.07, "size_mb": 162.07, "status": "done", "attempts": 1, "elapsed_s": 42.5, "analyzing_s": 39.5, "clips_s": 2.9, "provider_requests": 1, "rate_limit_retries": 0, "total_tokens": 638735, "candidates": 2, "kept_running_after_reopen": true, "error": null },
+      { "video": "cs106a_20m.mp4", "duration_s": 1200.07, "size_mb": 323.89, "status": "done", "attempts": 1, "elapsed_s": 178.9, "analyzing_s": 135.1, "clips_s": 43.7, "provider_requests": 2, "rate_limit_retries": 1, "backoff_waits_s": [56.4], "total_tokens": 1279137, "candidates": 40, "kept_running_after_reopen": true, "survived_tunnel_drop": true, "error": null },
+      { "video": "cs106a_30m.mp4", "duration_s": 1800.07, "size_mb": 485.75, "status": "done", "attempts": 1, "elapsed_s": 288.3, "analyzing_s": 231.0, "clips_s": 57.0, "provider_requests": 3, "rate_limit_retries": 2, "backoff_waits_s": [45.4, 32.7], "total_tokens": 1919071, "candidates": 71, "kept_running_after_reopen": true, "error": null }
+    ]
+  },
+  "ws3_gemini_02fps_comparison": {
+    "prompt": "The professor holds paper handouts in his hand.",
+    "fps": 0.2,
+    "runs": [
+      { "video": "cs106a_20m.mp4", "duration_s": 1200.07, "size_mb": 323.89, "status": "done", "elapsed_s": 36.4, "provider_requests": 1, "prompt_tokens": 255607, "output_tokens": 762, "candidates": 17 },
+      { "video": "cs106a_30m.mp4", "duration_s": 1800.07, "size_mb": 485.75, "status": "done", "elapsed_s": 71.6, "provider_requests": 1, "prompt_tokens": 383287, "output_tokens": 409, "candidates": 9 }
+    ]
+  },
+  "ws3_videojev_gpu_gamebook": {
+    "runs": [
+      { "video": "cooking_5m.mp4", "prompt": "A person folds a dumpling wrapper in their hands.", "duration_s": 307.55, "size_mb": 43.7, "status": "done", "elapsed_s": 402.5, "model_load_s": 186.309, "scan_s": 133.529, "refine_s": 68.694, "clips_s": 9.0, "coarse_windows": 15, "refine_windows": 9, "peak_vram_bytes": 6955465216, "oom_downgrades": 0, "permanent_failed": 0, "coverage_gaps": 0, "candidates": 5 },
+      { "video": "cs106a_10m.mp4", "prompt": "The professor holds paper handouts in his hand.", "duration_s": 600.07, "size_mb": 162.07, "status": "done", "elapsed_s": 353.7, "model_load_s": 0.0, "scan_s": 153.681, "refine_s": 180.567, "clips_s": 16.0, "coarse_windows": 30, "refine_windows": 29, "peak_vram_bytes": 6721683456, "oom_downgrades": 0, "permanent_failed": 0, "coverage_gaps": 0, "candidates": 6 },
+      { "video": "cs106a_20m.mp4", "prompt": "The professor holds paper handouts in his hand.", "duration_s": 1200.07, "size_mb": 323.89, "status": "done", "elapsed_s": 780.7, "model_load_s": 36.145, "scan_s": 338.686, "refine_s": 383.213, "clips_s": 21.8, "coarse_windows": 60, "refine_windows": 59, "peak_vram_bytes": 6721683456, "oom_downgrades": 0, "permanent_failed": 0, "coverage_gaps": 0, "candidates": 8 },
+      { "video": "cs106a_30m.mp4", "prompt": "The professor holds paper handouts in his hand.", "duration_s": 1800.07, "size_mb": 485.75, "status": "done", "elapsed_s": 1063.1, "model_load_s": 0.0, "scan_s": 459.292, "refine_s": 565.545, "clips_s": 37.6, "coarse_windows": 90, "refine_windows": 89, "peak_vram_bytes": 6721683456, "oom_downgrades": 0, "permanent_failed": 0, "coverage_gaps": 0, "candidates": 13 }
+    ],
+    "cancel_retry_probe": {
+      "cancel_http": 200,
+      "cancel_latency_ms": 49,
+      "after_cancel_status": "failed",
+      "after_cancel_canceled_videos": 1,
+      "after_cancel_error_message": "Job canceled",
+      "retry_http": 202,
+      "retry_latency_ms": 42,
+      "after_retry_status": "queued",
+      "after_retry_queued_videos": 1
+    }
+  }
+}

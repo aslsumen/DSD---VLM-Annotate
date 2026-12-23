@@ -2022,7 +2022,7 @@ a.dataset-card:hover {
 @media (max-width: 1080px) {
   .export-grid,
   .review__extra {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -2431,7 +2431,7 @@ a.dataset-card:hover {
   border-left: 3px solid var(--color-accent-600);
 }
 
-/* Read-only Verifier architectural placeholder (Export + admin Dataset view) */
+/* Read-only Verifier architectural placeholder (Export) */
 .verifier-note {
   display: flex;
   gap: 9px;
@@ -2458,9 +2458,6 @@ a.dataset-card:hover {
 .verifier-note p {
   margin: 0;
   overflow-wrap: anywhere;
-}
-.verifier-note--inline {
-  margin-bottom: var(--space-4);
 }
 
 @media (max-width: 1080px) {
