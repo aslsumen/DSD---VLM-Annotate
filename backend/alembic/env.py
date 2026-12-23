@@ -34,6 +34,8 @@ def run_migrations_offline() -> None:
     context.configure(
         url=config.get_main_option("sqlalchemy.url"),
         target_metadata=target_metadata,
+        # Include the schema and version changes in one transaction on SQLite too.
+        transactional_ddl=True,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
         render_as_batch=True,

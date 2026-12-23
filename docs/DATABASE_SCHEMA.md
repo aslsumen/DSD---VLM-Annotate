@@ -289,14 +289,18 @@ database that predates it remains an explicit `alembic upgrade head`.
 ## 2026-12-23 update — sliding sign-in window (NFR-14)
 
 Each failed sign-in outside a lock removes failures at least `VLM_AUTH_FAILED_LOGIN_WINDOW_MINUTES` old
-(default 15) and records the new attempt. The account stores fewer than `VLM_AUTH_MAX_FAILED_LOGINS`
-timestamps because reaching the threshold clears the history and sets `locked_until`. A successful sign-in,
-password reset or reactivation also clears the history. Attempts during a lock leave it unchanged. Failures dated
-in the future are stored but not counted until the clock reaches them.
+(default 15) and records the new attempt. For a threshold of N, the account retains up to N − 1 failures in
+the current window and up to N − 1 future failures in the same ordered history. If the clock moves back,
+the nearest future timestamps are retained first, including duplicates. They count only when the clock
+reaches them. At the default threshold of five, the history holds at most eight timestamps.
 
-An unreadable `additional_failed_login_times` value does not prevent the account from loading. Damaged entries are
-ignored with a warning in the server log; readable entries, the first failure and the lock still apply. The next
-counted failure, successful sign-in, password reset or reactivation rewrites the column, which repairs it.
+Reaching the threshold clears the history and sets `locked_until`. A successful sign-in, password reset or
+reactivation also clears the history. Attempts during a lock leave it unchanged.
+
+An unreadable `first_failed_login_at` or `additional_failed_login_times` value does not prevent the account
+from loading. When counting a failure, the server logs a warning and ignores damaged entries. Valid
+timestamps and active locks still apply. The next counted failure, successful sign-in, password reset or
+reactivation rewrites the history, repairing it.
 
 Migration `c5e8a2d4f6b1` adds the first timestamp after `b7f3e1a9c5d2`. Migration `a6d9c3e71b42` adds
 the remaining timestamps and drops undated failures from the count. Both preserve existing locks. Each one runs in

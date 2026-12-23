@@ -64,28 +64,41 @@ class UTCDateTime(TypeDecorator):
         return value.astimezone(UTC)
 
 
-class LenientJSON(TypeDecorator):
-    """JSON whose unreadable stored text loads as is instead of failing the whole row.
+def _history_processor(process: Any) -> Any:
+    """Preserve unreadable history as raw data so the next assignment repairs it.
 
-    The reader validates the value. Loading the raw text rather than ``None`` lets
-    SQLAlchemy see the next assignment as a change, which repairs the row.
+    Returning None for a damaged value would make SQLAlchemy skip the write
+    when a successful login clears the history to NULL.
     """
+    if process is None:
+        return None
+
+    def lenient(value: Any) -> Any:
+        try:
+            return process(value)
+        except (TypeError, ValueError, OverflowError):
+            return value
+
+    return lenient
+
+
+class LoginFailureTime(UTCDateTime):
+    """Tolerate SQLite conversion errors only for the first failed login."""
+
+    cache_ok = True
+
+    def result_processor(self, dialect: Any, coltype: Any) -> Any:
+        return _history_processor(super().result_processor(dialect, coltype))
+
+
+class LenientJSON(TypeDecorator):
+    """The login history reader validates the contents after loading."""
 
     impl = JSON(none_as_null=True)
     cache_ok = True
 
     def result_processor(self, dialect: Any, coltype: Any) -> Any:
-        process = super().result_processor(dialect, coltype)
-        if process is None:
-            return None
-
-        def lenient(value: Any) -> Any:
-            try:
-                return process(value)
-            except (TypeError, ValueError):
-                return value
-
-        return lenient
+        return _history_processor(super().result_processor(dialect, coltype))
 
 
 def utcnow() -> datetime:
@@ -562,7 +575,7 @@ class User(Base):
     failed_login_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     # Oldest retained failure, followed by the remaining UTC timestamps in ISO format.
     # failed_login_count is how many of them were in the window at the last update.
-    first_failed_login_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    first_failed_login_at: Mapped[datetime | None] = mapped_column(LoginFailureTime, nullable=True)
     additional_failed_login_times: Mapped[list[str] | None] = mapped_column(LenientJSON)
     locked_until: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, nullable=False)

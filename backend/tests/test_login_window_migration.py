@@ -2,6 +2,7 @@
 
 import sqlite3
 from contextlib import closing
+from io import StringIO
 from pathlib import Path
 
 import pytest
@@ -53,6 +54,34 @@ def test_login_window_migrations_preserve_locks_and_deleted_ids(settings, tmp_pa
 
 
 BASE, FIRST, SLIDING = "b7f3e1a9c5d2", "c5e8a2d4f6b1", "a6d9c3e71b42"
+
+
+def test_offline_sql_round_trip_preserves_users_and_locks(settings, tmp_path, monkeypatch):
+    database = tmp_path / "offline.db"
+    monkeypatch.setattr(settings, "database_url", f"sqlite:///{database}")
+    config = Config()
+    config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
+    command.upgrade(config, BASE)
+    with closing(sqlite3.connect(database)) as conn:
+        conn.execute(
+            "INSERT INTO users (email, full_name, password_hash, role, is_active, failed_login_count, "
+            "locked_until, created_at, updated_at) VALUES ('a@example.org', 'Test', 'fixture', "
+            "'annotator', 1, 4, '2030-01-01 10:00:00', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+        )
+        conn.commit()
+        for migrate, start, end in ((command.upgrade, BASE, SLIDING), (command.downgrade, SLIDING, BASE)):
+            config.output_buffer = StringIO()
+            migrate(config, f"{start}:{end}", sql=True)
+            sql = config.output_buffer.getvalue().strip()
+            assert sql.startswith("BEGIN;") and sql.endswith("COMMIT;")
+            conn.executescript(sql)
+            assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == (end,)
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
+            for name in ("first_failed_login_at", "additional_failed_login_times"):
+                assert (name in columns) == (end == SLIDING)
+            assert conn.execute("SELECT failed_login_count, locked_until FROM users").fetchall() == [
+                (0, "2030-01-01 10:00:00")
+            ]
 
 
 @pytest.mark.parametrize(("direction", "start", "target", "statement"), [

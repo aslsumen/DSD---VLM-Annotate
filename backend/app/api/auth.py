@@ -164,10 +164,13 @@ def _stored_failures(user: User) -> list[datetime]:
     A damaged entry is dropped and the others still count. The next change to the
     history rewrites the column, which repairs it.
     """
-    failures = [user.first_failed_login_at] if user.first_failed_login_at is not None else []
+    first = user.first_failed_login_at
     stored = user.additional_failed_login_times
+    failures = [first] if isinstance(first, datetime) else []
     entries = stored if isinstance(stored, list) else []
-    damaged = stored is not None and not isinstance(stored, list)
+    damaged = (first is not None and not isinstance(first, datetime)) or (
+        stored is not None and not isinstance(stored, list)
+    )
     for value in entries:
         try:
             stamp = datetime.fromisoformat(value)
@@ -197,9 +200,10 @@ def _count_failed_login(user: User, settings: Settings, now: datetime) -> None:
 
     user.locked_until = None
     user.failed_login_count = len(recent)
-    # Later failures give way first, so the history never exceeds the threshold.
+    # After a clock rollback the current failures may expire before the clock
+    # catches up. Give the nearest future failures their own bounded space.
     later = [stamp for stamp in kept if stamp > now]
-    history = (recent + later)[: settings.auth_max_failed_logins - 1]
+    history = recent + later[: settings.auth_max_failed_logins - 1]
     user.first_failed_login_at = history[0]
     user.additional_failed_login_times = [stamp.isoformat() for stamp in history[1:]] or None
 

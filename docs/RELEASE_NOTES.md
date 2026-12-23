@@ -17,13 +17,16 @@ MVP**: no managed cloud deployment, mail transport or full Verifier workflow is 
 - By default, **5 failures in a sliding 15-minute window block sign-in for 15 minutes**. Each failure expires
   independently when it reaches the configured window length. All three settings must be positive integers:
   at most 100 failures and 10080 minutes (7 days). **A larger value now stops the server at startup.**
-- A backward clock correction no longer locks an account early: failures dated in the future are not counted yet.
+- After a backward clock correction, the server keeps future failures separately so earlier attempts
+  cannot displace them. They count only once the clock reaches them.
 - Sign-in waits at most 5 seconds for a busy database. On SQLite it then answers `503 SIGN_IN_BUSY` for every
   email, so the answer does not reveal whether the account exists.
-- A damaged failure history no longer blocks sign-in or the users list. It is repaired at the next sign-in.
+- A damaged first timestamp or list of failures no longer blocks sign-in or the users list. The next
+  successful sign-in or counted failure repairs the history.
 - Run `alembic upgrade head` from `backend/`. Migrations `c5e8a2d4f6b1` and `a6d9c3e71b42` preserve active locks.
   The upgrade keeps the first failure if its timestamp is known and discards undated failures. If it is
-  interrupted, the database is unchanged and the command can be run again.
+  interrupted, the database is unchanged and the command can be run again. To generate a SQL script for
+  these two migrations, run `alembic upgrade b7f3e1a9c5d2:a6d9c3e71b42 --sql`.
 
 ### Datasets: search by name and deletion (2026-12-21)
 

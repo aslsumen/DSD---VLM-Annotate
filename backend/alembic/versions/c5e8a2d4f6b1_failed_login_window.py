@@ -26,20 +26,22 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
-def upgrade() -> None:
-    # Python's sqlite3 opens no transaction before DDL. Open one, so an interrupted
-    # upgrade leaves the schema, the data and alembic_version as they were.
+def _begin_sqlite_transaction() -> None:
+    # sqlite3 opens no transaction before DDL. Keep schema, data and version
+    # changes atomic. Offline scripts already include BEGIN and COMMIT.
+    if op.get_context().as_sql:
+        return
     bind = op.get_bind()
     if bind.dialect.name == "sqlite" and not bind.connection.driver_connection.in_transaction:
         bind.exec_driver_sql("BEGIN IMMEDIATE")
+
+
+def upgrade() -> None:
+    _begin_sqlite_transaction()
     op.add_column("users", sa.Column("first_failed_login_at", sa.DateTime(timezone=True), nullable=True))
 
 
 def downgrade() -> None:
-    # Python's sqlite3 opens no transaction before DDL. Open one, so an interrupted
-    # downgrade leaves the schema, the data and alembic_version as they were.
-    bind = op.get_bind()
-    if bind.dialect.name == "sqlite" and not bind.connection.driver_connection.in_transaction:
-        bind.exec_driver_sql("BEGIN IMMEDIATE")
+    _begin_sqlite_transaction()
     # Native DROP COLUMN preserves SQLite AUTOINCREMENT and its high-water mark.
     op.drop_column("users", "first_failed_login_at")
