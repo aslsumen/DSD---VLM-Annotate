@@ -1,7 +1,7 @@
 """Count failed sign-ins within a window (NFR-14).
 
 Revision ID: c5e8a2d4f6b1
-Revises: b7f3e1a9c5d2
+Revises: f3b86d0c7e15
 Create Date: 2026-12-23
 
 NFR-14 locks an account after 5 failed sign-ins within 15 minutes. Until now the
@@ -21,7 +21,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "c5e8a2d4f6b1"
-down_revision: str | Sequence[str] | None = "b7f3e1a9c5d2"
+down_revision: str | Sequence[str] | None = "f3b86d0c7e15"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

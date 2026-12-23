@@ -17,7 +17,7 @@ def test_login_window_migrations_preserve_locks_and_deleted_ids(settings, tmp_pa
     monkeypatch.setattr(settings, "database_url", f"sqlite:///{database}")
     config = Config()
     config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
-    command.upgrade(config, "b7f3e1a9c5d2")
+    command.upgrade(config, "f3b86d0c7e15")
     insert = (
         "INSERT INTO users (email,full_name,password_hash,role,is_active,failed_login_count,"
         "locked_until,created_at,updated_at) VALUES (?, 'Test', 'fixture', 'annotator', 1, 4, "
@@ -42,7 +42,7 @@ def test_login_window_migrations_preserve_locks_and_deleted_ids(settings, tmp_pa
         ).fetchall()
         assert rows == [(0, None, None, lock), (1, first, None, None)]
 
-    command.downgrade(config, "b7f3e1a9c5d2")
+    command.downgrade(config, "f3b86d0c7e15")
     with closing(sqlite3.connect(database)) as conn, conn:
         ddl = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'users'").fetchone()[0]
         assert "AUTOINCREMENT" in ddl.upper()
@@ -53,7 +53,7 @@ def test_login_window_migrations_preserve_locks_and_deleted_ids(settings, tmp_pa
         assert conn.execute("SELECT locked_until FROM users WHERE id = 1").fetchone() == (lock,)
 
 
-BASE, FIRST, SLIDING = "b7f3e1a9c5d2", "c5e8a2d4f6b1", "a6d9c3e71b42"
+BASE, FIRST, SLIDING = "f3b86d0c7e15", "c5e8a2d4f6b1", "a6d9c3e71b42"
 
 
 def test_offline_sql_round_trip_preserves_users_and_locks(settings, tmp_path, monkeypatch):
