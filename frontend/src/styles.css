@@ -1485,6 +1485,10 @@ a.dataset-card:hover {
   font-size: 21px;
   font-weight: 600;
   line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.review__title .crumbs a {
+  overflow-wrap: anywhere;
 }
 .review__prompt .muted {
   font-weight: 400;
@@ -2122,7 +2126,7 @@ a.dataset-card:hover {
   .frame-tools .btn {
     min-height: 44px;
     padding: 8px 6px;
-    white-space: normal;
+    white-space: nowrap;
     line-height: 1.2;
     justify-content: center;
   }
@@ -2130,8 +2134,8 @@ a.dataset-card:hover {
     gap: 0.35rem 0.6rem;
     overflow-wrap: anywhere;
   }
-  .review__decision .btn,
-  .decide .btn {
+  .review-decision-current .btn,
+  .decide__btn {
     min-height: 44px;
   }
   .steps {

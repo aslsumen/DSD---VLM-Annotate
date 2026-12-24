@@ -371,7 +371,7 @@ async function reviewCache(s, ctx, p, project) {
   const admin = await login(s);
   await review(s,p,project,admin);
   const ready = () => p.waitForFunction(() => document.querySelector('video')?.readyState >= 1);
-  const source = p.getByRole('button',{name:'Full video',exact:true});
+  const source = p.getByRole('button',{name:'Source video',exact:true});
   const clip = p.getByRole('button',{name:'Proposal preview',exact:true});
   await ready();
   // The media cookie is the caller's own session token, HttpOnly and never readable from the page.
@@ -400,7 +400,7 @@ async function reviewCache(s, ctx, p, project) {
   await p.getByRole('tab',{name:/^Unreviewed/}).click();
   await reviewRows(p).nth(1).click();
   const successor = await reviewRows(p).nth(2).innerText();
-  await p.getByRole('checkbox',{name:'Go to the next unreviewed after a decision'}).uncheck();
+  await p.getByRole('checkbox',{name:'Auto-advance to next unreviewed'}).uncheck();
   await accept(p).click();
   await p.waitForFunction(expected => document.querySelector('.cand.is-current')?.innerText === expected,successor);
   const other = await ctx.newPage();
@@ -647,12 +647,12 @@ async function unitToggle(s, p, project) {
 
   await unit('seconds').click();
   await readout(p).waitFor({state:'detached'});
-  assert.equal(await p.locator('label[for=bound-start]').innerText(), 'Start (s)');
+  assert.equal(await p.locator('label[for=bound-start]').innerText(), 'Start (seconds)');
   assert.equal(await p.getByRole('button',{name:'start plus half a second'}).count(), 1);
   assert.equal(await p.locator('#set-start-frame').count(), 0);
   // Switching alone changes nothing: no draft, nothing adjusted, no Reset.
   assert.equal(await p.getByRole('button',{name:'Reset',exact:true}).count(), 0);
-  assert.equal(await p.getByText(/Unsaved annotation/).count(), 0);
+  assert.equal(await p.getByText(/Unsaved bounds/).count(), 0);
   // Frame keys do nothing in seconds mode.
   const before = [await field(p,'start').inputValue(), await field(p,'end').inputValue()];
   for (const key of [',', '.', '[', ']']) await p.keyboard.press(key);
@@ -680,17 +680,17 @@ async function unitToggle(s, p, project) {
   await p.waitForFunction(() => Number(document.querySelector('#bound-end')?.value) > 0);
   assert.equal(await unit('seconds').getAttribute('aria-pressed'), 'true');
   assert.deepEqual([await field(p,'start').inputValue(), await field(p,'end').inputValue()], ['0.52', '1.92']);
-  assert.equal(await p.getByText(/Unsaved annotation/).count(), 0);
+  assert.equal(await p.getByText(/Unsaved bounds/).count(), 0);
   await unit('frames').click();
   await readout(p).waitFor();
   assert.deepEqual([await field(p,'start').inputValue(), await field(p,'end').inputValue()], ['13', '47']);
-  assert.equal(await p.getByText(/Unsaved annotation/).count(), 0);
+  assert.equal(await p.getByText(/Unsaved bounds/).count(), 0);
   console.log('PASS Frames | Seconds toggle: readouts, persistence, and a seconds save snapped to frames', JSON.stringify({typed:[0.5,1.9], stored:[0.52,1.92], frames:[13,47], before:frames}));
 }
 async function secondsReview(s, p, project) {
   const token = await login(s);
   await review(s, p, project, token);
-  assert.equal(await p.locator('label[for=bound-start]').innerText(), 'Start (s)');
+  assert.equal(await p.locator('label[for=bound-start]').innerText(), 'Start (seconds)');
   assert.equal(await readout(p).count(), 0);
   await p.getByRole('button',{name:'start plus half a second'}).waitFor();
   const before = Number(await field(p,'start').inputValue());
@@ -870,18 +870,18 @@ async function datasetLifecycle(s, p, fixture) {
   },selected.preview_start_seconds);
   const start = selected.preview_start_seconds >= 1 ? 0 : 11;
   assert.ok(start + 1 <= selected.preview_start_seconds || start >= selected.preview_end_seconds);
-  await p.getByRole('checkbox',{name:'Go to the next unreviewed after a decision'}).uncheck();
+  await p.getByRole('checkbox',{name:'Auto-advance to next unreviewed'}).uncheck();
   await field(p,'start').fill(String(start * FPS));
   await field(p,'end').fill(String((start + 1) * FPS - 1));
   await accept(p).click();
-  await p.getByText(/Saved annotation · /).waitFor();
+  await p.getByText(/Saved bounds · /).waitFor();
   const savedNote = await note(p).inputValue();
   await note(p).fill(savedNote + ' draft');
-  await p.getByText(/Unsaved annotation · /).waitFor();
+  await p.getByText(/Unsaved bounds · /).waitFor();
   await note(p).fill(savedNote);
-  await p.getByText(/Saved annotation · /).waitFor();
+  await p.getByText(/Saved bounds · /).waitFor();
   assert.equal(await p.getByText(/ · Stored preview /).innerText(),preview);
-  await p.getByRole('button',{name:'Full video',exact:true}).click();
+  await p.getByRole('button',{name:'Source video',exact:true}).click();
   // The start frame's centre, a hair into the second the bound names.
   await p.waitForFunction(t => Math.abs(document.querySelector('video').currentTime - t) < .1 &&
     document.querySelector('video').readyState >= 1,start);
@@ -1105,7 +1105,7 @@ async function reviewRaces(s, fixture) {
               if (scenario==='overlap') {
                 await p.getByRole('button',{name:'Use my draft with this version'}).click();
                 await note(p).fill('second generation');
-                await p.getByRole('checkbox',{name:/Go to the next/}).uncheck();
+                await p.getByRole('checkbox',{name:/Auto-advance/}).uncheck();
                 const [second] = await Promise.all([p.waitForResponse(r=>annotation(r.request())),accept(p).click()]);
                 assert.equal(second.status(),200);
                 latest = second;
@@ -1269,7 +1269,7 @@ async function reviewIntegrity(s, fixture) {
     assert.equal(await note(p).inputValue(),'');
     assert.equal(await p.getByText('This decision is read-only for your account.').count(),0);
     // Keep the same candidate selected after saving, then clear the admin's row.
-    await p.getByRole('checkbox',{name:/Go to the next/}).uncheck();
+    await p.getByRole('checkbox',{name:/Auto-advance/}).uncheck();
     await note(p).fill('admin independent');
     const [decision] = await Promise.all([
       p.waitForResponse(r=>r.request().method()==='PUT' && r.url().endsWith('/annotation')), accept(p).click(),
@@ -1353,7 +1353,7 @@ async function reviewIntegrity(s, fixture) {
     assert.ok(await accept(p).isDisabled());
     await reload.click();
     await note(p).fill('my unsaved draft');
-    await p.getByRole('checkbox',{name:/Go to the next/}).uncheck();
+    await p.getByRole('checkbox',{name:/Auto-advance/}).uncheck();
     await save(admin2,'newer saved note',first.headers().etag);
     const [stale] = await Promise.all([
       p.waitForResponse(r=>r.url().endsWith(path) && r.request().method()==='PUT'), accept(p).click(),
