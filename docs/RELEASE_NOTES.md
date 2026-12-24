@@ -12,8 +12,13 @@ MVP**: no managed cloud deployment, bundled mail server or full Verifier workflo
   retry now replaces the unreviewed candidates of the interrupted attempt and removes their clips.
 - Reviewed candidates are kept with their decisions, including when a job restarts under the same ID. Before, such a
   restart deleted them. If the new attempt no longer predicts a reviewed candidate, it stays in the list.
-- There is no migration. The worker cleans up existing duplicates the next time it runs. If reviewers decided on both
-  copies of a prediction, both stay.
+- Stop the API and workers before upgrading. `scripts/vlm.sh start` applies migrations automatically. For a
+  manual launch, run `alembic upgrade head` from `backend/` before restarting the services. Migration
+  `d7b1a5c9e342` records the originating job and adapter from each candidate's current job. It cannot reconstruct
+  provenance already overwritten by an earlier deployment.
+- The worker cleans up existing duplicates. If reviewers decided on both copies, both stay. Exact matches keep the
+  current prediction's score and model notes. An interrupted preview with no usable copy on a settled video is
+  marked failed so reviewers know to use the source video.
 
 ### Email delivery (USR-5, USR-6, 2026-12-22)
 

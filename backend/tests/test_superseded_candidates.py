@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
+import io
+import json
+import sqlite3
+import zipfile
+from contextlib import closing
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
+from alembic import command
+from alembic.config import Config
 from app import db
 from app.adapters import ProposedInterval
 from app.models import (
@@ -257,6 +265,51 @@ def test_a_reviewed_prediction_the_new_attempt_does_not_repeat_is_kept(
     assert rows[1]["id"] == reviewed[0] and rows[1]["annotation"]["verdict"] == "true_positive"
 
 
+@pytest.mark.parametrize("restart", ["search", "job"])
+def test_export_tracks_the_attempt_that_predicted_each_interval(
+    client, worker, adapter, at_clip, restart
+) -> None:
+    url, search_id = _start(client)
+    original_job = next(iter(_job_by_video(search_id).values()))
+    adapter.version = "model-v1"
+
+    def interrupt() -> None:
+        for row in _listed(client, search_id):
+            _review(client, row["id"])
+        _post(client, f"{url}/cancel")
+
+    at_clip(2, interrupt)
+    assert worker.run_once()
+    retry = url if restart == "search" else f"/api/v1/jobs/{original_job}"
+    _post(client, f"{retry}/retry")
+    adapter.version = "model-v2"
+    adapter.intervals = [A, C]
+    assert worker.run_once()
+    current_job = next(iter(_job_by_video(search_id).values()))
+    assert (current_job != original_job) == (restart == "search")
+    _assert_current(client, search_id, 3)
+
+    # A was predicted again. B survives only because it was reviewed.
+    dataset_url = url.split("/searches/")[0]
+    created = client.post(f"{dataset_url}/exports", json={})
+    assert created.status_code == 202, created.text
+    export = created.json()["export"]
+    assert worker.run_once()
+    download = client.get(f"/api/v1/exports/{export['id']}/download")
+    assert download.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(download.content)) as archive:
+        items = json.loads(archive.read("manifest.json"))["items"]
+    repeated, retained = items
+    for item, interval, producer, version in (
+        (repeated, A, current_job, "model-v2"),
+        (retained, B, original_job, "model-v1"),
+    ):
+        assert item["proposal"]["start_seconds"] == interval[0]
+        assert item["job"] == {"id": producer, "adapter_name": "mock", "adapter_version": version}
+        assert item["provenance"]["adapter_version"] == version
+        assert item["provenance"]["mock"] is True
+
+
 def test_retry_leaves_completed_videos_alone(client, worker, adapter) -> None:
     url, search_id = _start(client, videos=2)
     assert worker.run_once()
@@ -299,13 +352,15 @@ def _older_attempt(client, search_id: int, *, reviewed: tuple = ()) -> dict[tupl
         link = session.scalar(select(SearchVideo).where(SearchVideo.search_id == search_id))
         job = ProcessingJob(
             kind="candidate_proposal", status=JobStatus.canceled, video_id=link.video_id,
-            adapter_name="mock",
+            adapter_name="mock", adapter_version="old",
         )
         session.add(job)
         session.flush()
         rows = [
             Candidate(
                 job_id=job.id, search_id=search_id, video_id=link.video_id, rank=rank,
+                proposal_job_id=job.id, proposal_adapter_name=job.adapter_name,
+                proposal_adapter_version=job.adapter_version, score=0.15, model_notes="old attempt",
                 start_seconds=start, end_seconds=end, preview_start_seconds=start,
                 preview_end_seconds=end, clip_status=ClipStatus.pending,
             )
@@ -331,13 +386,22 @@ def test_the_worker_repairs_duplicates_left_by_older_builds(client, worker, adap
     assert _intervals(rows) == [A, B, C]
     # Reviewed rows win over their unreviewed copy, and take its preview.
     assert [row["id"] for row in rows[1:]] == [old[B], old[C]]
-    assert [row["clip_status"] for row in rows] == ["ready", "ready", "pending"]
+    assert [row["clip_status"] for row in rows] == ["ready", "ready", "failed"]
+    assert "interrupted" in rows[2]["clip_error"]
+    assert (rows[1]["score"], rows[1]["model_notes"]) == (0.9, "")
+    assert (rows[2]["score"], rows[2]["model_notes"]) == (0.15, "old attempt")
     assert {row["job_id"] for row in rows} == set(_job_by_video(search_id).values())
     assert _search_detail(client, search_id)["reviewed_total"] == 2
     clip = client.get(f"/api/v1/candidates/{old[B]}/clip")
     assert clip.status_code == 200
 
     with db.SessionLocal() as session:
+        repeated = session.get(Candidate, old[B])
+        retained = session.get(Candidate, old[C])
+        assert repeated.proposal_job_id == repeated.job_id
+        assert repeated.proposal_adapter_version == adapter.version
+        assert retained.proposal_job_id != retained.job_id
+        assert retained.proposal_adapter_version == "old"
         assert pipeline.reconcile_search_state(session) == 0
 
 
@@ -368,3 +432,30 @@ def test_the_repair_does_not_touch_an_active_video(client, worker, adapter, stat
         session.commit()
         pipeline.reconcile_search_state(session)
     assert len(_listed(client, search_id)) == 3
+
+
+def test_migration_snapshots_existing_predictions(
+    client, worker, adapter, settings, tmp_path, monkeypatch
+) -> None:
+    _, search_id = _start(client)
+    assert worker.run_once()
+    candidate = _listed(client, search_id)[0]
+    _review(client, candidate["id"])
+    # Exercise both directions on an isolated copy with real jobs and decisions.
+    database = tmp_path / "provenance.db"
+    with db.engine.connect() as source, closing(sqlite3.connect(database)) as target:
+        source.connection.driver_connection.backup(target)
+    monkeypatch.setattr(settings, "database_url", f"sqlite:///{database}")
+    config = Config()
+    config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
+    command.stamp(config, "d7b1a5c9e342")
+    command.downgrade(config, "a6d9c3e71b42")
+    command.upgrade(config, "d7b1a5c9e342")
+    with closing(sqlite3.connect(database)) as conn:
+        row = conn.execute(
+            "SELECT proposal_job_id, proposal_adapter_name, proposal_adapter_version "
+            "FROM candidates JOIN annotations ON annotations.candidate_id = candidates.id "
+            "WHERE candidates.id = ?", (candidate["id"],)
+        ).fetchone()
+        assert row == (candidate["job_id"], "mock", adapter.version)
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()

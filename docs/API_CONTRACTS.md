@@ -325,8 +325,14 @@ written candidates, for example when it is cancelled while its preview clips are
   A job that runs again under the same id (job retry, lost worker) follows the same rule.
 - Saving a decision on a candidate that a new attempt has replaced answers `404 CANDIDATE_NOT_FOUND`. Reload the list.
 
-Duplicates left by earlier versions are cleaned up by `reconcile_search_state` with the same rules. If both copies
-were reviewed, both stay.
+The API's `job_id` identifies the current owner. In the export manifest, `job` and `provenance` identify the
+attempt that produced the prediction. An exact match updates the score, model notes and provenance together.
+An unmatched reviewed candidate retains its original prediction, even when the same job restarts with a new
+adapter version.
+
+`reconcile_search_state` applies these rules to historical duplicates. If both copies were reviewed, both stay.
+For settled videos the repair reuses an available preview. If an interrupted preview cannot be recovered, its
+status becomes `failed` and the reviewer can use the source video. A live retry still cuts missing previews.
 
 **Search status aggregation.** A `Search` mirrors its `SearchVideo` rows: `queued` (all queued), `running` (any
 running, or a mix of queued with done/failed), `done` (all done — or no rows left, i.e. every video was deleted),

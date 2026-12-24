@@ -681,7 +681,7 @@ def _drop_unreviewed(session: Session, rows: Sequence[Candidate]) -> list[Candid
 
 
 def supersede_candidates(
-    session: Session, *, search_id: int, video_id: int, job_id: int
+    session: Session, *, search_id: int, video_id: int, job_id: int, settled: bool = False
 ) -> int:
     """Leave ``job_id`` as the only owner of a video's candidates in a search.
 
@@ -724,6 +724,13 @@ def supersede_candidates(
             rank, next_rank = next_rank, next_rank + 1
         else:
             rank = copy.rank
+            # Keep the human decision and its ID, but use the current prediction
+            # just as a live retry does for an exact match.
+            row.score = copy.score
+            row.model_notes = copy.model_notes
+            row.proposal_job_id = copy.proposal_job_id
+            row.proposal_adapter_name = copy.proposal_adapter_name
+            row.proposal_adapter_version = copy.proposal_adapter_version
             if row.clip_status != ClipStatus.ready and copy.clip_status == ClipStatus.ready:
                 row.clip_storage_key, row.clip_status = copy.clip_storage_key, copy.clip_status
                 row.clip_error = None
@@ -733,6 +740,11 @@ def supersede_candidates(
                 record_deletions(session, keys=[copy.clip_storage_key], reason="superseded")
             session.delete(copy)
             session.flush()  # releases the rank before the reviewed row takes it
+        if settled and row.clip_status == ClipStatus.pending:
+            # Historical repair runs after extraction has stopped. A live
+            # replacement instead picks these rows up in its preview loop.
+            row.clip_status = ClipStatus.failed
+            row.clip_error = "Preview extraction was interrupted. Use the source video."
         row.job_id, row.rank = job_id, rank
         session.flush()
     return len(stale)
@@ -899,6 +911,9 @@ def _run_candidate_job(
         candidate.preview_start_seconds = preview_start
         candidate.preview_end_seconds = preview_end
         candidate.rank = rank
+        candidate.proposal_job_id = job.id
+        candidate.proposal_adapter_name = job.adapter_name
+        candidate.proposal_adapter_version = job.adapter_version
         candidate.score = round(float(proposal.score), 4)
         candidate.model_notes = notes or ""
         created.append(candidate)
@@ -997,9 +1012,8 @@ def _run_export_job(
     _set_progress(session, job, 0.1)
 
     candidate_rows = session.execute(
-        select(Candidate, Video, ActionDefinition, ProcessingJob, Search)
+        select(Candidate, Video, ActionDefinition, Search)
         .join(Video, Candidate.video_id == Video.id)
-        .join(ProcessingJob, Candidate.job_id == ProcessingJob.id)
         .outerjoin(ActionDefinition, Candidate.action_id == ActionDefinition.id)
         .outerjoin(Search, Candidate.search_id == Search.id)
         .where(scope_filter)
@@ -1029,7 +1043,7 @@ def _run_export_job(
 
     source_keys: dict[int, str] = {}
     items: list[dict[str, Any]] = []
-    for candidate, video, action, source_job, search in candidate_rows:
+    for candidate, video, action, search in candidate_rows:
         annotation, annotation_count = annotation_summary.get(candidate.id, (None, 0))
         if annotation is None and not export.include_unreviewed:
             continue
@@ -1097,9 +1111,9 @@ def _run_export_job(
                 "action": action_obj,
                 "search": search_obj,
                 "job": {
-                    "id": source_job.id,
-                    "adapter_name": source_job.adapter_name,
-                    "adapter_version": source_job.adapter_version,
+                    "id": candidate.proposal_job_id,
+                    "adapter_name": candidate.proposal_adapter_name,
+                    "adapter_version": candidate.proposal_adapter_version,
                 },
                 "proposal": {
                     "start_seconds": candidate.start_seconds,
@@ -1128,9 +1142,9 @@ def _run_export_job(
                 "note": annotation.note if annotation else "",
                 "reviewed_at": annotation.updated_at.isoformat() if annotation else None,
                 "provenance": {
-                    "adapter": source_job.adapter_name,
-                    "adapter_version": source_job.adapter_version,
-                    "mock": source_job.adapter_name == "mock",
+                    "adapter": candidate.proposal_adapter_name,
+                    "adapter_version": candidate.proposal_adapter_version,
+                    "mock": candidate.proposal_adapter_name == "mock",
                     "proposal_clamped": "clamped from" in candidate.model_notes,
                 },
             }
@@ -2087,7 +2101,7 @@ def _repair_superseded_candidates(session: Session) -> int:
         )
         if row is not None:
             count = supersede_candidates(
-                session, search_id=row.search_id, video_id=row.video_id, job_id=job_id
+                session, search_id=row.search_id, video_id=row.video_id, job_id=job_id, settled=True
             )
             logger.warning(
                 "search %s, video %s: cleaned up %d candidate(s) of superseded jobs",
