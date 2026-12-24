@@ -84,6 +84,58 @@ def parse_framemd5(text: str) -> tuple[Fraction, list[int]] | None:
     return time_base, pts
 
 
+@dataclass(frozen=True)
+class PacketTimeline:
+    """Per-stream container timestamps of a file, read without decoding.
+
+    ``packets[stream]`` holds ``(pts, duration)`` in ticks of ``time_bases[stream]``;
+    ``media_types[stream]`` is the framemd5 media type (``"video"``, ``"audio"``, ...).
+    """
+
+    time_bases: dict[int, Fraction]
+    media_types: dict[int, str]
+    packets: dict[int, list[tuple[int, int]]]
+
+
+def parse_framemd5_packets(text: str) -> PacketTimeline | None:
+    """Return the per-stream packet timeline of ``framemd5`` output, or ``None``."""
+    time_bases: dict[int, Fraction] = {}
+    media_types: dict[int, str] = {}
+    packets: dict[int, list[tuple[int, int]]] = {}
+    for line in text.splitlines():
+        if line.startswith("#tb "):
+            try:
+                stream_field, _, ratio = line.removeprefix("#tb ").partition(":")
+                stream = int(stream_field.strip())
+                numerator, denominator = ratio.strip().split("/")
+                time_bases[stream] = Fraction(int(numerator), int(denominator))
+            except (ValueError, ZeroDivisionError):
+                return None
+            continue
+        if line.startswith("#media_type"):
+            try:
+                stream_field, _, media_type = line.removeprefix("#media_type").partition(":")
+                media_types[int(stream_field.strip())] = media_type.strip()
+            except ValueError:
+                return None
+            continue
+        if not line or line.startswith("#"):
+            continue
+        fields = [field.strip() for field in line.split(",")]
+        if len(fields) < 4:
+            return None
+        try:
+            stream = int(fields[0])
+            pts = int(fields[2])
+            duration = int(fields[3])
+        except ValueError:
+            return None
+        packets.setdefault(stream, []).append((pts, duration))
+    if not time_bases or not packets:
+        return None
+    return PacketTimeline(time_bases=time_bases, media_types=media_types, packets=packets)
+
+
 def _fitted_rate(pts: list[int], time_base: Fraction) -> Fraction:
     """Frame rate of the least-squares line through ``(index, pts)``.
 

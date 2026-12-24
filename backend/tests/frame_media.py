@@ -8,6 +8,7 @@ frame number.  Used by the frame-accuracy tests; needs no font or ffprobe.
 from __future__ import annotations
 
 import subprocess
+from fractions import Fraction
 from pathlib import Path
 
 from app.services.media import resolve_ffmpeg_binary
@@ -59,7 +60,8 @@ def jittered_source(
         [
             *inputs, "-map", "0:v:0", *(["-map", "1:a:0", "-shortest"] if audio else []),
             "-vf", stamp, "-c:v", "libx264", "-qp", "0", "-bf", "2", "-pix_fmt", "yuv420p",
-            "-enc_time_base", "1/90000", "-video_track_timescale", "90000", *(["-c:a", "aac"] if audio else []),
+            "-enc_time_base", "1/90000", "-video_track_timescale", "90000",
+            "-movflags", "+faststart", *(["-c:a", "aac"] if audio else []),
         ],
         str(path),
     )  # fmt: skip
@@ -79,6 +81,104 @@ def frame_source(path: Path, rate: str, frames: int, extra: list[str] | None = N
         ]
     )  # fmt: skip
     return path
+
+
+def variable_rate_source(
+    path: Path,
+    *,
+    slow_seconds: float = 4.0,
+    slow_rate: int = 5,
+    fast_seconds: float = 4.0,
+    fast_rate: int = 30,
+    audio: bool = True,
+) -> Path:
+    """A variable-frame-rate source: a slow section followed by a fast section.
+
+    Frame ``i`` is stamped ``i/slow_rate`` in the slow part and
+    ``slow_seconds + (i-slow_frames)/fast_rate`` in the fast part.  The whole-video
+    average fps lies between the two rates, so it is wrong for both sections.
+    """
+    slow_frames = round(slow_seconds * slow_rate)
+    fast_frames = round(fast_seconds * fast_rate)
+    base = frame_source(
+        path.with_name(path.stem + "_base.mp4"), str(fast_rate), slow_frames + fast_frames
+    )
+    stamp = (
+        f"setpts='if(lt(N,{slow_frames}),N/{slow_rate},"
+        f"{slow_seconds}+(N-{slow_frames})/{fast_rate})/TB'"
+    )
+    inputs = ["-i", str(base)]
+    if audio:
+        inputs += ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100"]
+    _run_vfr(
+        [
+            *inputs, "-map", "0:v:0", *(["-map", "1:a:0", "-shortest"] if audio else []),
+            "-vf", stamp, "-c:v", "libx264", "-qp", "0", "-bf", "2", "-pix_fmt", "yuv420p",
+            "-enc_time_base", "1/90000", "-video_track_timescale", "90000",
+            "-movflags", "+faststart", *(["-c:a", "aac"] if audio else []),
+        ],
+        str(path),
+    )  # fmt: skip
+    return path
+
+
+def audio_longer_source(
+    path: Path, *, video_seconds: float = 3.0, rate: str = "30", audio_seconds: float = 3.05
+) -> Path:
+    """A non-frame-accurate (MKV) source whose sound runs slightly past the picture."""
+    video = frame_source(
+        path.with_name(path.stem + "_v.mp4"),
+        rate,
+        round(video_seconds * float(Fraction(rate))),
+    )
+    _run(
+        [
+            "-i", str(video),
+            "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=44100:duration={audio_seconds}",
+            "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", str(path),
+        ]
+    )  # fmt: skip
+    return path
+
+
+def delayed_picture_source(
+    path: Path, *, delay: float = 0.5, video_seconds: float = 3.0, rate: str = "30"
+) -> Path:
+    """A non-frame-accurate (MKV) source whose picture starts ``delay`` s after the sound."""
+    video = frame_source(
+        path.with_name(path.stem + "_v.mp4"),
+        rate,
+        round(video_seconds * float(Fraction(rate))),
+    )
+    _run(
+        [
+            "-itsoffset", f"{delay}", "-i", str(video),
+            "-f", "lavfi", "-i",
+            f"sine=frequency=440:sample_rate=44100:duration={delay + video_seconds}",
+            "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", str(path),
+        ]
+    )  # fmt: skip
+    return path
+
+
+def mux_audio(video: Path, destination: Path, *, audio_seconds: float) -> Path:
+    """Remux ``video`` with a tone track into a faststart MP4."""
+    _run(
+        [
+            "-i", str(video),
+            "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=44100:duration={audio_seconds}",
+            "-map", "0:v:0", "-map", "1:a:0",
+            "-c:v", "copy", "-c:a", "aac", "-movflags", "+faststart", str(destination),
+        ]
+    )  # fmt: skip
+    return destination
+
+
+def truncate_copy(source: Path, destination: Path, keep_fraction: float) -> Path:
+    """Copy ``source`` keeping only a prefix of its bytes (a truncated file)."""
+    data = source.read_bytes()
+    destination.write_bytes(data[: max(1, int(len(data) * keep_fraction))])
+    return destination
 
 
 def decode_frame_numbers(path: Path) -> list[int]:

@@ -19,7 +19,16 @@ from app.models import Video
 from app.services.media import FFmpegClipExtractor, FFmpegMediaProbe
 from app.services.pipeline import _cut_export_clip, _final_frames
 from app.services.storage import LocalStorage
-from tests.frame_media import decode_frame_numbers, frame_source, jittered_source
+from tests.frame_media import (
+    audio_longer_source,
+    decode_frame_numbers,
+    delayed_picture_source,
+    frame_source,
+    jittered_source,
+    mux_audio,
+    truncate_copy,
+    variable_rate_source,
+)
 
 RATES = [
     ("24000/1001", "23.976"),
@@ -190,3 +199,188 @@ def test_truncated_clip_that_keeps_its_metadata_is_not_ready(
     assert item["clip"]["status"] == "failed", item
     with zipfile.ZipFile(archive_path) as archive:
         assert not [n for n in archive.namelist() if n.startswith("clips/")]
+
+
+def _seconds_item(
+    candidate_id: int,
+    start_seconds: float,
+    end_seconds: float,
+    *,
+    fps: float | None = None,
+    frame_count: int | None = None,
+) -> dict:
+    """A seconds-mode export item (no exact frame numbers)."""
+    return {
+        "candidate_id": candidate_id,
+        "clip": {
+            "file": None,
+            "status": "failed",
+            "start_seconds": start_seconds,
+            "end_seconds": end_seconds,
+        },
+        "final": {
+            "start_seconds": start_seconds,
+            "end_seconds": end_seconds,
+            "start_frame": None,
+            "end_frame": None,
+        },
+        "video": {"fps": fps, "frame_count": frame_count},
+    }
+
+
+def _run_cut(
+    tmp_path: Path,
+    source: Path,
+    item: dict,
+    extractor: FFmpegClipExtractor | None = None,
+) -> dict:
+    storage = LocalStorage(source.parent)
+    archive_path = tmp_path / "a.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        _cut_export_clip(
+            item,
+            archive,
+            tmp_path,
+            storage,
+            extractor or FFmpegClipExtractor(),
+            {item["candidate_id"]: source.name},
+            probe=FFmpegMediaProbe(),
+        )
+    return item
+
+
+def _clip_frames(tmp_path: Path, item: dict) -> list[int]:
+    archive_path = tmp_path / "a.zip"
+    with zipfile.ZipFile(archive_path) as archive:
+        clip = tmp_path / "clip.mp4"
+        clip.write_bytes(archive.read(item["clip"]["file"]))
+    return decode_frame_numbers(clip)
+
+
+def test_complete_clip_from_slow_vfr_section_is_ready(tmp_path: Path) -> None:
+    """The whole-video average fps is too high for the slow section; it must pass."""
+    source = variable_rate_source(tmp_path / "vfr.mp4")
+    item = _seconds_item(next(_candidate_ids), 0.0, 3.0, fps=17.5)
+    item = _run_cut(tmp_path, source, item)
+    assert item["clip"]["status"] == "ready", item
+    numbers = _clip_frames(tmp_path, item)
+    assert len(numbers) >= 14
+    assert set(numbers) <= set(range(15))
+
+
+def test_complete_clip_from_fast_vfr_section_is_ready(tmp_path: Path) -> None:
+    """The whole-video average fps is too low for the fast section; it must pass."""
+    source = variable_rate_source(tmp_path / "vfr.mp4")
+    item = _seconds_item(next(_candidate_ids), 4.0, 7.0, fps=17.5)
+    item = _run_cut(tmp_path, source, item)
+    assert item["clip"]["status"] == "ready", item
+    numbers = _clip_frames(tmp_path, item)
+    assert len(numbers) >= 89
+    assert set(numbers) <= set(range(20, 110))
+
+
+def test_truncated_vfr_clip_from_fast_section_is_not_ready(tmp_path: Path) -> None:
+    """A truncated VFR source must not be accepted because the average fps is low."""
+    complete = variable_rate_source(tmp_path / "vfr.mp4")
+    source = truncate_copy(complete, tmp_path / "truncated.mp4", 0.5)
+    item = _seconds_item(next(_candidate_ids), 4.0, 7.0, fps=17.5)
+    item = _run_cut(tmp_path, source, item)
+    assert item["clip"]["status"] == "failed", item
+
+
+def test_truncated_vfr_clip_with_unknown_fps_is_not_ready(tmp_path: Path) -> None:
+    """With fps=None the check must still run (previously it was skipped)."""
+    complete = variable_rate_source(tmp_path / "vfr.mp4")
+    source = truncate_copy(complete, tmp_path / "truncated.mp4", 0.5)
+    item = _seconds_item(next(_candidate_ids), 4.0, 7.0, fps=None, frame_count=None)
+    item = _run_cut(tmp_path, source, item)
+    assert item["clip"]["status"] == "failed", item
+
+
+def test_clip_to_the_end_of_audio_longer_than_picture_is_ready(tmp_path: Path) -> None:
+    source = audio_longer_source(tmp_path / "long_audio.mkv")
+    item = _seconds_item(next(_candidate_ids), 0.0, 3.05, fps=30.0)
+    item = _run_cut(tmp_path, source, item)
+    assert item["clip"]["status"] == "ready", item
+    assert len(_clip_frames(tmp_path, item)) >= 90
+
+
+def test_clip_from_picture_starting_after_sound_is_ready(tmp_path: Path) -> None:
+    source = delayed_picture_source(tmp_path / "delayed.mkv")
+    item = _seconds_item(next(_candidate_ids), 0.0, 3.0, fps=30.0)
+    item = _run_cut(tmp_path, source, item)
+    assert item["clip"]["status"] == "ready", item
+    assert sorted(set(_clip_frames(tmp_path, item))) == list(range(75))
+
+
+def _frame_accurate_with_audio(tmp_path: Path, name: str) -> Path:
+    """A 2 s, 30 fps, 60-frame MP4 with a sound track (frame-accurate)."""
+    video = frame_source(tmp_path / f"{name}_v.mp4", "30", 60)
+    return mux_audio(video, tmp_path / name, audio_seconds=2.0)
+
+
+def test_frame_accurate_label_crossing_the_data_end_is_not_ready(tmp_path: Path) -> None:
+    """The label runs past the picture; clamping it to the file must not hide the gap."""
+    source = _frame_accurate_with_audio(tmp_path, "short.mp4")
+    fps = 30.0
+    candidate_id = next(_candidate_ids)
+    item = {
+        "candidate_id": candidate_id,
+        "clip": {"file": None, "status": "failed", "start_seconds": 1.0, "end_seconds": 2.0},
+        "final": {
+            "start_seconds": 1.0,
+            "end_seconds": 5.0,
+            "start_frame": 30,
+            "end_frame": 59,
+        },
+        "video": {"fps": fps, "frame_count": 60},
+    }
+    item = _run_cut(tmp_path, source, item)
+    assert item["clip"]["status"] == "failed", item
+
+
+def test_frame_accurate_label_entirely_after_picture_is_not_ready(tmp_path: Path) -> None:
+    source = _frame_accurate_with_audio(tmp_path, "short.mp4")
+    fps = 30.0
+    candidate_id = next(_candidate_ids)
+    item = {
+        "candidate_id": candidate_id,
+        "clip": {"file": None, "status": "failed", "start_seconds": 1.967, "end_seconds": 2.0},
+        "final": {
+            "start_seconds": 3.0,
+            "end_seconds": 4.0,
+            "start_frame": 59,
+            "end_frame": 59,
+        },
+        "video": {"fps": fps, "frame_count": 60},
+    }
+    item = _run_cut(tmp_path, source, item)
+    assert item["clip"]["status"] == "failed", item
+
+
+def test_extract_frames_command_keeps_timestamps_on_ffmpeg_7_1(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """scale must run before setpts, and output sync must be passthrough."""
+    from app.services import media as media_module
+
+    monkeypatch.setattr(media_module, "resolve_ffmpeg_binary", lambda *_a, **_k: "ffmpeg")
+    monkeypatch.setattr(
+        media_module, "_fps_passthrough_args", lambda _ffmpeg: ["-fps_mode", "passthrough"]
+    )
+    captured: list[list[str]] = []
+
+    def fake_run(self, command, destination) -> None:
+        captured.append(command)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(b"clip")
+
+    monkeypatch.setattr(FFmpegClipExtractor, "_run", fake_run)
+    extractor = FFmpegClipExtractor()
+    extractor.extract_frames(tmp_path / "source.mp4", tmp_path / "out.mp4", 0, 9, 25.0)
+    command = captured[0]
+    vf = command[command.index("-vf") + 1]
+    assert "scale=" in vf and "setpts=" in vf
+    assert vf.index("scale=") < vf.index("setpts=")
+    assert "-fps_mode" in command and "passthrough" in command
+    assert "-r" not in command

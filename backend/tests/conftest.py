@@ -101,9 +101,10 @@ class FakeProbe:
         self,
         path: Path,
         *,
+        source: Path,
         expected_frames: int | None,
-        requested_seconds: float,
-        fps: float | None,
+        start_seconds: float,
+        end_seconds: float,
     ) -> None:
         if self.fail_with is not None:
             raise self.fail_with
@@ -118,7 +119,11 @@ class FakeProbe:
                 "CLIP_EXTRACTION_FAILED",
                 f"extracted clip is incomplete: {decoded} of {expected_frames} frames decoded",
             )
-        if expected_frames is None and fps and decoded < round(requested_seconds * fps) - 1:
+        if (
+            expected_frames is None
+            and self.fps
+            and decoded < round((end_seconds - start_seconds) * self.fps) - 1
+        ):
             raise MediaError("CLIP_EXTRACTION_FAILED", "extracted clip is incomplete")
 
 

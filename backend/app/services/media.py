@@ -22,7 +22,14 @@ from typing import Protocol
 
 from ..frames import frame_select_window
 from ..validation import round_seconds
-from .frame_index import FRAME_ACCURATE_EXTENSIONS, FrameIndex, analyse_frame_index, parse_framemd5
+from .frame_index import (
+    FRAME_ACCURATE_EXTENSIONS,
+    FrameIndex,
+    PacketTimeline,
+    analyse_frame_index,
+    parse_framemd5,
+    parse_framemd5_packets,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +38,14 @@ FRAME_INDEX_TIMEOUT_SECONDS = 180
 
 #: A full decode pass (used to verify an exported clip) is bounded by the clip length.
 DECODE_COUNT_TIMEOUT_SECONDS = 300
+
+#: Tolerance when checking that the source data reaches the end of the clip interval.
+SOURCE_END_TOLERANCE_SECONDS = 0.1
+
+#: Stored seconds are rounded to milliseconds, so a frame stamped exactly on an
+#: interval edge (e.g. 1/3 s stored as 0.333) needs a little slack when counting
+#: the source frames inside the interval.
+TIMESTAMP_EPSILON_SECONDS = 1e-3
 
 
 class MediaError(Exception):
@@ -58,9 +73,10 @@ class MediaProbe(Protocol):
         self,
         path: Path,
         *,
+        source: Path,
         expected_frames: int | None,
-        requested_seconds: float,
-        fps: float | None,
+        start_seconds: float,
+        end_seconds: float,
     ) -> None:
         """Raise :class:`MediaError` unless the clip decodes completely."""
         ...
@@ -103,6 +119,7 @@ def resolve_ffmpeg_binary(explicit: str | None = None) -> str:
 class FFmpegMediaProbe:
     def __init__(self, ffmpeg_binary: str | None = None) -> None:
         self._ffmpeg = ffmpeg_binary
+        self._timeline_cache: dict[tuple[str, int, int], PacketTimeline] = {}
 
     def probe(self, path: Path) -> VideoMetadata:
         # `read_frames` starts ffmpeg and yields a metadata dict first; we never
@@ -143,35 +160,162 @@ class FFmpegMediaProbe:
         self,
         path: Path,
         *,
+        source: Path,
         expected_frames: int | None,
-        requested_seconds: float,
-        fps: float | None,
+        start_seconds: float,
+        end_seconds: float,
     ) -> None:
-        """Fail unless every frame the clip should hold actually decodes.
+        """Fail unless the clip decodes every frame the source interval holds.
 
         The check is on the *decoded* content, not metadata: a truncated MP4 keeps
         its header (codec, size, duration), and a 4 ms single frame rounds to a
         0.00 s duration, so neither a metadata probe nor a packet count can tell
         a complete clip from a broken one.
+
+        Frame-accurate videos are checked against the exact frame count.  For
+        every other video (variable frame rate, WebM/MKV, unknown fps) the source
+        timestamps decide: the clip must decode as many video frames as the source
+        has in ``[start_seconds, end_seconds)``, and the source data (sound
+        included) must reach the end of the interval.  A whole-video average fps
+        cannot answer either question: it is too high for slow sections (rejecting
+        valid clips) and too low for fast sections (accepting incomplete ones).
         """
         decoded = self.decode_frame_count(path)
         if decoded <= 0:
             raise MediaError("CLIP_EXTRACTION_FAILED", "extracted clip has no usable video stream")
-        if expected_frames is not None and decoded != expected_frames:
+        timeline = self._source_timeline(source)
+        media_end = self._media_end_seconds(timeline)
+        if media_end < end_seconds - SOURCE_END_TOLERANCE_SECONDS:
             raise MediaError(
                 "CLIP_EXTRACTION_FAILED",
-                f"extracted clip is incomplete: {decoded} of {expected_frames} frames decoded",
+                "source data ends before the end of the clip interval",
             )
-        if expected_frames is None and fps:
-            expected = round(requested_seconds * fps)
-            # Allow one frame of rounding slack at the cut edges; a truncated
-            # clip or source loses far more.
-            if decoded < expected - 1:
+        if expected_frames is not None:
+            if decoded != expected_frames:
                 raise MediaError(
                     "CLIP_EXTRACTION_FAILED",
-                    f"extracted clip is incomplete: {decoded} of about "
-                    f"{expected} frames decoded",
+                    f"extracted clip is incomplete: {decoded} of {expected_frames} frames decoded",
                 )
+            return
+        source_frames = self._source_video_frames(timeline, start_seconds, end_seconds)
+        if source_frames == 0:
+            raise MediaError(
+                "CLIP_EXTRACTION_FAILED",
+                "the clip interval contains no source video frames",
+            )
+        # Allow one frame of rounding slack at the cut edges; a truncated
+        # clip or source loses far more.
+        if decoded < source_frames - 1:
+            raise MediaError(
+                "CLIP_EXTRACTION_FAILED",
+                f"extracted clip is incomplete: {decoded} of about "
+                f"{source_frames} source frames decoded",
+            )
+
+    def _source_timeline(self, source: Path) -> PacketTimeline:
+        """Packet timestamps of ``source`` (video and audio), cached per file state."""
+        try:
+            stat = source.stat()
+        except OSError as exc:
+            raise MediaError("CLIP_EXTRACTION_FAILED", "could not read the source video") from exc
+        key = (str(source), stat.st_size, stat.st_mtime_ns)
+        cached = self._timeline_cache.get(key)
+        if cached is not None:
+            return cached
+        try:
+            ffmpeg = resolve_ffmpeg_binary(self._ffmpeg)
+            result = subprocess.run(
+                [
+                    ffmpeg,
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-nostdin",
+                    "-copyts",
+                    "-i",
+                    str(source),
+                    "-map",
+                    "0:v:0",
+                    "-map",
+                    "0:a?",
+                    "-c",
+                    "copy",
+                    "-f",
+                    "framemd5",
+                    "-",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=FRAME_INDEX_TIMEOUT_SECONDS,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise MediaError(
+                "CLIP_EXTRACTION_FAILED", "could not verify clip against the source"
+            ) from exc
+        except OSError as exc:
+            raise MediaError("FFMPEG_NOT_FOUND", f"could not start ffmpeg: {exc}") from exc
+        timeline = parse_framemd5_packets(result.stdout) if result.returncode == 0 else None
+        if timeline is None:
+            raise MediaError(
+                "CLIP_EXTRACTION_FAILED", "could not verify clip against the source"
+            )
+        self._timeline_cache[key] = timeline
+        while len(self._timeline_cache) > 4:
+            self._timeline_cache.pop(next(iter(self._timeline_cache)))
+        return timeline
+
+    @staticmethod
+    def _media_end_seconds(timeline: PacketTimeline) -> float:
+        """Latest timestamp reached by any video or audio packet of the source.
+
+        A container may omit the duration of the last packet (``duration == 0`` in
+        framemd5), which would make the stream look like it ends at that packet's
+        start.  Infer the missing span from the previous packet's duration (or the
+        spacing between the last two packets) so a valid clip is not rejected.
+        """
+        end = 0.0
+        for stream, packets in timeline.packets.items():
+            media_type = timeline.media_types.get(stream)
+            time_base = timeline.time_bases.get(stream)
+            if media_type not in {"video", "audio"} or time_base is None:
+                continue
+            ordered = sorted(packets)
+            last_pts, last_duration = ordered[-1]
+            if last_duration <= 0 and len(ordered) > 1:
+                previous_pts, previous_duration = ordered[-2]
+                if previous_duration > 0:
+                    last_duration = previous_duration
+                else:
+                    last_duration = last_pts - previous_pts
+            end = max(end, float((last_pts + max(last_duration, 0)) * time_base))
+            for pts, duration in ordered[:-1]:
+                end = max(end, float((pts + max(duration, 0)) * time_base))
+        return end
+
+    @staticmethod
+    def _source_video_frames(
+        timeline: PacketTimeline, start_seconds: float, end_seconds: float
+    ) -> int:
+        """Number of source video packets whose timestamp lies in the interval.
+
+        The bounds are widened by a millisecond because stored seconds are rounded
+        to milliseconds: an exact frame stamp like ``1/3`` is stored as ``0.333``
+        and would otherwise fall outside ``[0.333, ...)``.
+        """
+        count = 0
+        lower = start_seconds - TIMESTAMP_EPSILON_SECONDS
+        upper = end_seconds + TIMESTAMP_EPSILON_SECONDS
+        for stream, packets in timeline.packets.items():
+            if timeline.media_types.get(stream) != "video":
+                continue
+            time_base = timeline.time_bases.get(stream)
+            if time_base is None:
+                continue
+            for pts, _duration in packets:
+                if lower <= float(pts * time_base) < upper:
+                    count += 1
+        return count
 
     def decode_frame_count(self, path: Path) -> int:
         """Number of video frames that actually decode from ``path``.
@@ -263,6 +407,33 @@ class FFmpegMediaProbe:
             return None
 
 
+_FPS_PASSTHROUGH_SUPPORT: dict[str, bool] = {}
+
+
+def _fps_passthrough_args(ffmpeg: str) -> list[str]:
+    """Output sync mode that keeps every frame with its own timestamp.
+
+    ``-fps_mode`` exists since ffmpeg 5.1; older builds only know ``-vsync``.
+    The support is probed once per binary and cached.
+    """
+    supported = _FPS_PASSTHROUGH_SUPPORT.get(ffmpeg)
+    if supported is None:
+        try:
+            result = subprocess.run(
+                [ffmpeg, "-hide_banner", "-h", "full"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            help_text = (result.stdout or "") + (result.stderr or "")
+            supported = "-fps_mode" in help_text
+        except (OSError, subprocess.SubprocessError):
+            supported = False
+        _FPS_PASSTHROUGH_SUPPORT[ffmpeg] = supported
+    return ["-fps_mode", "passthrough"] if supported else ["-vsync", "passthrough"]
+
+
 class FFmpegClipExtractor:
     """Cuts a small, browser-playable H.264/AAC clip from the source video."""
 
@@ -319,11 +490,14 @@ class FFmpegClipExtractor:
           (one second of slack each side, so seek precision cannot matter);
         * ``select`` keeps frames with ``start <= t < end`` where the bounds sit half a
           frame outside the first and last frame (``frames.frame_select_window``);
-         * ``setpts=N/fps/TB`` restamps the kept frames on the exact frame grid, so source
-           jitter cannot make the encoder duplicate or drop one;
+        * ``scale`` runs before ``setpts``: on ffmpeg 7.1 ``setpts`` drops the frame
+          rate and a following ``scale`` ends the stream at the last frame's start,
+          which makes the default output sync drop the last frame;
+        * ``setpts=N/fps/TB`` restamps the kept frames on the exact frame grid, so source
+          jitter cannot make the encoder duplicate or drop one;
+        * the output is written in passthrough mode so ffmpeg keeps every selected frame
+          with its exact ``setpts`` timestamp instead of falling back to CFR;
         * audio is trimmed to the same frame edges and restarted at zero.
-
-        Uses only options present in ffmpeg 4.4 through 9 (no ``-vsync`` / ``-fps_mode``).
         """
         if last < first or first < 0 or fps <= 0:
             raise MediaError("INVALID_CLIP_INTERVAL", f"invalid frame range {first}-{last}")
@@ -332,17 +506,19 @@ class FFmpegClipExtractor:
         rate_text = f"{rate.numerator}/{rate.denominator}"
         read_from = max(0.0, begin - 1.0)
         read_for = end - read_from + 1.0
+        ffmpeg = resolve_ffmpeg_binary(self._ffmpeg)
         command = [
-            resolve_ffmpeg_binary(self._ffmpeg), "-hide_banner", "-loglevel", "error", "-y",
+            ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
             "-copyts", "-ss", f"{read_from:.3f}", "-t", f"{read_for:.3f}",
             "-i", str(source),
             "-vf",
-            f"select='gte(t,{begin:.6f})*lt(t,{end:.6f})',setpts=N/({rate_text})/TB,"
-            "scale='min(1280,iw)':-2",
+            f"select='gte(t,{begin:.6f})*lt(t,{end:.6f})',"
+            f"scale='min(1280,iw)':-2,setpts=N/({rate_text})/TB",
             "-af", f"atrim=start={first / fps:.6f}:end={(last + 1) / fps:.6f},asetpts=PTS-STARTPTS",
             # Do NOT force `-r`/CFR here.  The frames already carry exact timestamps
             # from setpts; forcing a CFR pass made ffmpeg 9 duplicate jittered frames
             # that sit near the half-frame boundary (e.g. 35,35 instead of 35).
+            *_fps_passthrough_args(ffmpeg),
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
             "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",
             str(destination),
@@ -415,9 +591,10 @@ class UnavailableMediaProbe:
         self,
         path: Path,
         *,
+        source: Path,
         expected_frames: int | None,
-        requested_seconds: float,
-        fps: float | None,
+        start_seconds: float,
+        end_seconds: float,
     ) -> None:
         raise MediaError("MEDIA_PROBE_UNAVAILABLE", "media probing is not configured")
 

@@ -450,6 +450,7 @@ textarea.input {
   gap: 6px;
   color: var(--bad-ink);
   font-size: 13px;
+  overflow-wrap: anywhere;
 }
 .check {
   display: inline-flex;

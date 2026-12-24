@@ -29,7 +29,7 @@ from ..adapters import (
 )
 from ..config import Settings
 from ..errors import ApiError
-from ..frames import frame_edge, frame_span
+from ..frames import frame_at, frame_edge, frame_span
 from ..job_stages import StageRecorder
 from ..models import (
     ActionDefinition,
@@ -1162,7 +1162,10 @@ def _cut_export_clip(
             raise MediaError("CLIP_EXTRACTION_FAILED", "source video file is missing")
         final, fps = item["final"], item["video"]["fps"]
         source = storage.path_for(source_key)
+        frame_count = item["video"].get("frame_count")
         if final["start_frame"] is not None and fps:
+            if frame_count is not None and frame_at(final["start_seconds"], fps) >= frame_count:
+                raise MediaError("CLIP_EXTRACTION_FAILED", "label lies outside the video")
             # Frame-accurate video: pick the frames by number, not by a seek time.
             extractor.extract_frames(source, cut, final["start_frame"], final["end_frame"], fps)
         else:
@@ -1170,17 +1173,22 @@ def _cut_export_clip(
         # Verify the *decoded* content, not metadata: a truncated MP4 keeps its
         # header (codec, size, duration), and a 4 ms single frame rounds to a
         # 0.00 s duration, so neither a metadata probe nor a packet count can tell
-        # a complete clip from a broken one.
-        expected_frames = (
-            final["end_frame"] - final["start_frame"] + 1
-            if final["start_frame"] is not None and fps
-            else None
-        )
+        # a complete clip from a broken one.  The verification uses the *label*
+        # interval, not the frame-clamped clip interval, so a truncated source
+        # cannot pass just because its frame count shortened the expected range.
+        expected_frames = None
+        if final["start_frame"] is not None and fps:
+            # Use the *label* interval, not the frame numbers clamped to the stored
+            # frame count: a label that runs past the picture must fail verification
+            # instead of looking complete because the clamp shortened the range.
+            label_first = max(0, frame_at(final["start_seconds"], fps))
+            expected_frames = max(1, frame_at(final["end_seconds"], fps) - label_first)
         probe.verify_clip(
             cut,
+            source=source,
             expected_frames=expected_frames,
-            requested_seconds=clip["end_seconds"] - clip["start_seconds"],
-            fps=fps,
+            start_seconds=final["start_seconds"],
+            end_seconds=final["end_seconds"],
         )
         # H.264 does not compress further; skip the deflate pass.
         archive.write(cut, arcname=name, compress_type=zipfile.ZIP_STORED)
