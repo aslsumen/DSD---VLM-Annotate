@@ -331,8 +331,13 @@ An unmatched reviewed candidate retains its original prediction, even when the s
 adapter version.
 
 `reconcile_search_state` applies these rules to historical duplicates. If both copies were reviewed, both stay.
-For settled videos the repair reuses an available preview. If an interrupted preview cannot be recovered, its
-status becomes `failed` and the reviewer can use the source video. A live retry still cuts missing previews.
+Before discarding a duplicate, the worker checks for a nonempty preview file. If the reviewed candidate's
+file is missing, the worker reuses the other copy's file when available. A transient storage error defers
+the repair. A live retry regenerates missing or empty previews, including those marked `ready`.
+
+Cancellation and terminal failure mark outstanding previews `failed` for that job. A worker that loses its
+lease while another attempt is still scheduled leaves those previews `pending`. Reviewers can use the
+source video when no preview is available.
 
 **Search status aggregation.** A `Search` mirrors its `SearchVideo` rows: `queued` (all queued), `running` (any
 running, or a mix of queued with done/failed), `done` (all done — or no rows left, i.e. every video was deleted),

@@ -17,8 +17,9 @@ MVP**: no managed cloud deployment, bundled mail server or full Verifier workflo
   `d7b1a5c9e342` records the originating job and adapter from each candidate's current job. It cannot reconstruct
   provenance already overwritten by an earlier deployment.
 - The worker cleans up existing duplicates. If reviewers decided on both copies, both stay. Exact matches keep the
-  current prediction's score and model notes. An interrupted preview with no usable copy on a settled video is
-  marked failed so reviewers know to use the source video.
+  current prediction's score and model notes. The worker checks preview files before discarding duplicates
+  and regenerates missing or empty previews on retry. Cancellation or terminal failure marks outstanding
+  previews as failed. An error during candidate replacement rolls back the partial results and rank changes.
 
 ### Email delivery (USR-5, USR-6, 2026-12-22)
 

@@ -346,6 +346,116 @@ def test_a_failed_preview_is_cut_again_for_a_reviewed_candidate(
     assert rows[0]["annotation"] is not None and rows[0]["clip_error"] is None
 
 
+@pytest.mark.parametrize("damage", ["missing", "empty"])
+def test_retry_recuts_unavailable_ready_preview(client, worker, adapter, at_clip, app, damage):
+    url, search_id = _start(client)
+
+    def interrupt():
+        _review(client, _listed(client, search_id)[0]["id"])
+        _post(client, f"{url}/cancel")
+
+    at_clip(2, interrupt)
+    assert worker.run_once()
+    original = _listed(client, search_id)[0]
+    with db.SessionLocal() as session:
+        key = session.get(Candidate, original["id"]).clip_storage_key
+    storage = app.state.storage
+    if damage == "missing":
+        storage.delete(key)
+    else:
+        storage.path_for(key).write_bytes(b"")
+
+    _post(client, f"{url}/retry")
+    assert worker.run_once()
+    worker.run_once()  # Drain the obsolete key.
+    row = _assert_current(client, search_id, 2)[0]
+    assert (row["id"], row["annotation"]) == (original["id"], original["annotation"])
+    clip = client.get(f"/api/v1/candidates/{row['id']}/clip")
+    assert clip.status_code == 200 and clip.content
+    assert not storage.exists(key)
+
+
+def test_cancel_before_replacement_runs_leaves_no_pending_preview(
+    client, worker, adapter, at_clip
+):
+    url, search_id = _start(client)
+
+    def interrupt():
+        for row in _listed(client, search_id):
+            _review(client, row["id"])
+        _post(client, f"{url}/cancel")
+
+    at_clip(2, interrupt)
+    assert worker.run_once()
+    first, second = _listed(client, search_id)
+    assert (first["clip_status"], second["clip_status"]) == ("ready", "failed")
+    # Also handle rows left pending by an older worker.
+    with db.SessionLocal() as session:
+        session.get(Candidate, second["id"]).clip_status = ClipStatus.pending
+        session.commit()
+    _post(client, f"{url}/retry")
+    _post(client, f"{url}/cancel")
+    assert not worker.run_once()
+    kept, interrupted = _listed(client, search_id)
+    assert kept["clip_status"] == "ready"
+    assert interrupted["clip_status"] == "failed"
+    assert "interrupted" in interrupted["clip_error"]
+    _post(client, f"{url}/retry")
+    assert worker.run_once()
+    recovered = _assert_current(client, search_id, 2)[1]
+    assert recovered["annotation"] == second["annotation"]
+    assert recovered["clip_error"] is None
+
+
+@pytest.mark.parametrize("exhausted", [True, False])
+def test_worker_loss_only_fails_previews_on_the_final_attempt(
+    client, worker, adapter, at_clip, exhausted
+):
+    _, search_id = _start(client)
+
+    def lose_lease():
+        with db.SessionLocal() as session:
+            session.execute(
+                update(ProcessingJob).values(
+                    updated_at=utcnow() - timedelta(hours=1),
+                    max_attempts=1 if exhausted else 2,
+                )
+            )
+            session.commit()
+            assert pipeline.reap_stale_jobs(session, 60) == 1
+
+    at_clip(2, lose_lease)
+    assert worker.run_once()
+    first, second = _listed(client, search_id)
+    assert first["clip_status"] == "ready"
+    assert second["clip_status"] == ("failed" if exhausted else "pending")
+
+
+def test_diagnostics_error_rolls_back_replacement(client, worker, adapter, at_clip, app):
+    url, search_id = _start(client)
+
+    def interrupt():
+        _review(client, _listed(client, search_id)[1]["id"])
+        _post(client, f"{url}/cancel")
+
+    at_clip(2, interrupt)
+    assert worker.run_once()
+    before = _listed(client, search_id)
+    files = _files(app)
+    job_id = before[0]["job_id"]
+    _post(client, f"/api/v1/jobs/{job_id}/retry")
+    adapter.intervals = [A, C]
+    adapter.last_diagnostics = {"provider_raw_count": "unknown"}
+    assert worker.run_once()
+    with db.SessionLocal() as session:
+        job = session.get(ProcessingJob, job_id)
+        assert job.error_code == "JOB_FAILED"
+        assert "unknown" in job.error_message
+        assert session.scalar(select(PendingDeletion)) is None
+    assert _listed(client, search_id) == before
+    assert _files(app) == files
+
+
 def _older_attempt(client, search_id: int, *, reviewed: tuple = ()) -> dict[tuple, int]:
     """What the previous build left behind: a canceled job that still owns candidates."""
     with db.SessionLocal() as session:
@@ -403,6 +513,57 @@ def test_the_worker_repairs_duplicates_left_by_older_builds(client, worker, adap
         assert retained.proposal_job_id != retained.job_id
         assert retained.proposal_adapter_version == "old"
         assert pipeline.reconcile_search_state(session) == 0
+
+
+@pytest.mark.parametrize("current_available", [True, False])
+def test_repair_checks_both_files_before_discarding_a_copy(
+    client, worker, adapter, app, current_available
+):
+    _, search_id = _start(client)
+    assert worker.run_once()
+    current = _listed(client, search_id)[0]
+    old = _older_attempt(client, search_id, reviewed=(A,))
+    storage = app.state.storage
+    with db.SessionLocal() as session:
+        key = session.get(Candidate, current["id"]).clip_storage_key
+        stale = session.get(Candidate, old[A])
+        stale.clip_status = ClipStatus.ready
+        stale.clip_storage_key = f"clips/{old[A]}-missing.mp4"
+        session.commit()
+    if not current_available:
+        storage.delete(key)
+
+    assert not worker.run_once()  # Repair and garbage collection on the same tick.
+    retained = _listed(client, search_id)[0]
+    assert retained["id"] == old[A] and retained["annotation"] is not None
+    clip = client.get(f"/api/v1/candidates/{old[A]}/clip")
+    if current_available:
+        assert storage.exists(key)
+        assert retained["clip_status"] == "ready"
+        assert clip.status_code == 200 and clip.content
+    else:
+        assert retained["clip_status"] == "failed"
+        assert clip.status_code == 404
+
+
+def test_repair_defers_on_storage_error(client, worker, adapter, app, monkeypatch):
+    _, search_id = _start(client)
+    assert worker.run_once()
+    old = _older_attempt(client, search_id, reviewed=(A,))
+    before = _listed(client, search_id)
+    storage = app.state.storage
+
+    def unavailable(key):
+        raise OSError("Temporary storage outage")
+
+    with db.SessionLocal() as session:
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "path_for", unavailable)
+            assert pipeline.reconcile_search_state(session, storage) == 0
+        assert _listed(client, search_id) == before
+        assert session.scalar(select(PendingDeletion)) is None
+        assert pipeline.reconcile_search_state(session, storage) == 1
+    assert client.get(f"/api/v1/candidates/{old[A]}/clip").status_code == 200
 
 
 def test_the_repair_never_deletes_a_decision(client, worker, adapter) -> None:
