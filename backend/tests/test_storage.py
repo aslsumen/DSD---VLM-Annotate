@@ -52,6 +52,7 @@ BAD_KEYS = [
     "clips/../videos/file.mp4",
     "..",
     # parent-directory traversal, Windows form
+    r"..\secret",
     r"..\escape.mp4",
     r"a\..\b",
     r"clips\nested/file.mp4",

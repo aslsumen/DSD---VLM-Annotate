@@ -9,7 +9,12 @@ import pytest
 from app import db
 from app.models import Video
 from app.reprobe_frames import reprobe
-from app.services.frame_index import analyse_frame_index, parse_framemd5
+from app.services.frame_index import (
+    PacketTimeline,
+    analyse_frame_index,
+    parse_framemd5,
+    parse_framemd5_packets,
+)
 from app.services.media import FFmpegMediaProbe
 from app.services.storage import LocalStorage
 from tests.frame_media import _run, _run_vfr, frame_source, jittered_source
@@ -35,6 +40,47 @@ FRAMEMD5 = """#format: frame checksums
 def test_parse_framemd5_reads_time_base_and_pts() -> None:
     assert parse_framemd5(FRAMEMD5) == (Fraction(1, 24000), [0, 3003, 1001, 2002])
     assert parse_framemd5("garbage") is None
+
+
+def test_parse_framemd5_packets_reads_every_stream() -> None:
+    text = (
+        "#tb 0: 1/90000\n"
+        "#media_type 0: video\n"
+        "#tb 1: 1/44100\n"
+        "#media_type 1: audio\n"
+        "0, 0, 0, 3600, 240, aa\n"
+        "0, 3600, 3600, 3600, 240, bb\n"
+        "1, 0, 0, 1024, 120, cc\n"
+    )
+    timeline = parse_framemd5_packets(text)
+    assert timeline is not None
+    assert timeline.time_bases == {0: Fraction(1, 90000), 1: Fraction(1, 44100)}
+    assert timeline.media_types == {0: "video", 1: "audio"}
+    assert timeline.packets == {0: [(0, 3600), (3600, 3600)], 1: [(0, 1024)]}
+    assert parse_framemd5_packets("garbage") is None
+    assert parse_framemd5_packets("#tb 0: 1/90000\n0, 0, bad, 1, 1, aa\n") is None
+
+
+def test_media_end_infers_missing_last_packet_duration() -> None:
+    """A last packet with ``duration == 0`` still spans a frame (e.g. 5 fps, 3 s)."""
+    timeline = PacketTimeline(
+        time_bases={0: Fraction(1, 5)},
+        media_types={0: "video"},
+        packets={0: [(0, 1), (1, 1), (14, 0)]},
+    )
+    assert FFmpegMediaProbe._media_end_seconds(timeline) == 3.0
+
+
+def test_source_frame_count_tolerates_millisecond_rounding() -> None:
+    """Stored bounds round to ms; a frame stamped 1/3 s must still count."""
+    timeline = PacketTimeline(
+        time_bases={0: Fraction(1, 3)},
+        media_types={0: "video"},
+        packets={0: [(0, 1), (1, 1), (2, 1)]},
+    )
+    # Frame 2 sits at 2/3 s; a start stored as 0.667 (2/3 rounded up) would put it
+    # just outside a strict [start, end) comparison.
+    assert FFmpegMediaProbe._source_video_frames(timeline, 0.667, 1.0) == 1
 
 
 def test_decode_order_does_not_matter_and_rate_is_exact() -> None:
