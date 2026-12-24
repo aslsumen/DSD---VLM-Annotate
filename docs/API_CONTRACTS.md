@@ -314,6 +314,20 @@ at it, and the worker refuses to run one. Enqueueing a replacement under a deter
 considered and rejected: two concurrent inserts of the same key would collide on the unique constraint and poison
 the transaction, while the conditional update already guarantees a single survivor.
 
+**Candidates of a replaced or repeated attempt (#151).** A video's candidates in a search belong to the job its
+`SearchVideo` points at, so lists, counts and exports show each prediction once. An attempt can stop after it has
+written candidates, for example when it is cancelled while its preview clips are being cut:
+- `POST .../searches/{search_id}/retry` deletes the unreviewed candidates of the replaced job, with their clips, in
+  the transaction that installs the new job. A candidate reviewed by anyone moves to the new job and keeps its `id`,
+  decisions, corrections and ETags. `GET /api/v1/jobs/{job_id}/candidates` then returns `[]` for the replaced job.
+- When the new attempt writes its predictions, one with the same start and end (to the millisecond) as a reviewed
+  candidate reuses that candidate. A reviewed candidate that is not predicted again stays, ranked after the new ones.
+  A job that runs again under the same id (job retry, lost worker) follows the same rule.
+- Saving a decision on a candidate that a new attempt has replaced answers `404 CANDIDATE_NOT_FOUND`. Reload the list.
+
+Duplicates left by earlier versions are cleaned up by `reconcile_search_state` with the same rules. If both copies
+were reviewed, both stay.
+
 **Search status aggregation.** A `Search` mirrors its `SearchVideo` rows: `queued` (all queued), `running` (any
 running, or a mix of queued with done/failed), `done` (all done — or no rows left, i.e. every video was deleted),
 `failed` (all failed), `partial` (no queued/running left, at least one done and one failed). `finished_at` is

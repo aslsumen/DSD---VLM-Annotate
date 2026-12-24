@@ -6,6 +6,15 @@ The release candidate on `main` (branch `fix/audit-remediation` merged after the
 independent audit findings and prepares the remaining course deliverables as Markdown. It is a **self-hosted/local
 MVP**: no managed cloud deployment, bundled mail server or full Verifier workflow is included.
 
+### Searches: no duplicate candidates after a retry (#151, 2026-12-24)
+
+- Cancelling a search while its preview clips were being cut, then retrying it, listed the same predictions twice. The
+  retry now replaces the unreviewed candidates of the interrupted attempt and removes their clips.
+- Reviewed candidates are kept with their decisions, including when a job restarts under the same ID. Before, such a
+  restart deleted them. If the new attempt no longer predicts a reviewed candidate, it stays in the list.
+- There is no migration. The worker cleans up existing duplicates the next time it runs. If reviewers decided on both
+  copies of a prediction, both stay.
+
 ### Email delivery (USR-5, USR-6, 2026-12-22)
 
 - The app can now **email invitations and password-reset links** through the deploying organisation's own mail

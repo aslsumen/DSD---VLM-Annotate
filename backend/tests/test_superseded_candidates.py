@@ -1,0 +1,370 @@
+"""Issue #151: a search shows each prediction once, whatever happened to earlier attempts."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+from app import db
+from app.adapters import ProposedInterval
+from app.models import (
+    Annotation,
+    Candidate,
+    ClipStatus,
+    JobStatus,
+    PendingDeletion,
+    ProcessingJob,
+    SearchVideo,
+    SearchVideoStatus,
+    utcnow,
+)
+from app.services import pipeline
+from app.services.media import MediaError
+from sqlalchemy import select, update
+from tests.test_searches import (
+    _create_dev_dataset,
+    _job_by_video,
+    _launch_search,
+    _search_detail,
+    _upload_dataset_video,
+)
+
+A, B, C = (1.0, 4.0), (6.0, 9.0), (12.0, 15.0)
+
+
+class FixedAdapter:
+    name, version = "mock", "fixed"
+
+    def __init__(self) -> None:
+        self.intervals = [A, B]
+
+    def propose(self, request):
+        return [ProposedInterval(start, end, 0.9, "") for start, end in self.intervals]
+
+
+@pytest.fixture
+def adapter(monkeypatch) -> FixedAdapter:
+    fixed = FixedAdapter()
+    monkeypatch.setattr("app.worker.get_adapter", lambda name, cfg: fixed)
+    return fixed
+
+
+@pytest.fixture
+def at_clip(monkeypatch, extractor):
+    """Run ``action`` once, while the worker is cutting its n-th preview clip."""
+
+    def install(number: int, action) -> None:
+        original, calls = extractor.extract, []
+
+        def extract(source, destination, start, end):
+            calls.append(destination)
+            if len(calls) == number:
+                action()
+            return original(source, destination, start, end)
+
+        monkeypatch.setattr(extractor, "extract", extract)
+
+    return install
+
+
+def _start(client, videos: int = 1) -> tuple[str, int]:
+    dataset = _create_dev_dataset(client, "Superseded")
+    for index in range(videos):
+        _upload_dataset_video(client, dataset["id"], f"clip{index}.mp4")
+    search = _launch_search(client, dataset["id"])
+    return f"/api/v1/datasets/{dataset['id']}/searches/{search['id']}", search["id"]
+
+
+def _post(client, url: str) -> dict:
+    response = client.post(url)
+    assert response.status_code in (200, 202), response.text
+    return response.json()
+
+
+def _listed(client, search_id: int) -> list[dict]:
+    return client.get(f"/api/v1/searches/{search_id}/candidates").json()
+
+
+def _intervals(rows: list[dict]) -> list[tuple[float, float]]:
+    return [(row["start_seconds"], row["end_seconds"]) for row in rows]
+
+
+def _review(client, candidate_id: int, verdict: str = "true_positive", **extra) -> dict:
+    response = client.put(
+        f"/api/v1/candidates/{candidate_id}/annotation", json={"verdict": verdict, **extra}
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _assert_current(client, search_id: int, count: int) -> list[dict]:
+    """Every read agrees, every row belongs to the owning job and has its preview."""
+    rows, detail = _listed(client, search_id), _search_detail(client, search_id)
+    owners = _job_by_video(search_id)
+    assert len(rows) == count
+    assert detail["candidates_total"] == count
+    assert detail["reviewed_total"] == sum(row["annotation"] is not None for row in rows)
+    assert all(row["job_id"] == owners[row["video_id"]] for row in rows)
+    assert {row["clip_status"] for row in rows} <= {"ready"}
+    stats = {row["total"] for row in client.get("/api/v1/datasets/stats").json()}
+    assert stats == {count}
+    for owner in set(owners.values()):
+        ranks = [row["rank"] for row in rows if row["job_id"] == owner]
+        assert sorted(ranks) == list(range(1, len(ranks) + 1))
+    return rows
+
+
+def _files(app) -> set[str]:
+    root = app.state.storage.path_for("clips")
+    return {f"clips/{path.name}" for path in root.glob("*")} if root.exists() else set()
+
+
+def _clip_keys() -> set[str]:
+    with db.SessionLocal() as session:
+        return set(session.scalars(select(Candidate.clip_storage_key)))
+
+
+def test_retry_after_a_cancel_during_extraction_shows_each_prediction_once(
+    client, worker, adapter, at_clip, app
+) -> None:
+    url, search_id = _start(client)
+    seen: list[list[str]] = []
+
+    def cancel() -> None:
+        seen.append([row["clip_status"] for row in _listed(client, search_id)])
+        _post(client, f"{url}/cancel")
+
+    before = _files(app)
+    at_clip(2, cancel)
+    assert worker.run_once()
+    assert seen == [["ready", "pending"]]
+    old_job = next(iter(_job_by_video(search_id).values()))
+    old_ids = {row["id"] for row in _listed(client, search_id)}
+    with db.SessionLocal() as session:
+        assert session.get(ProcessingJob, old_job).status is JobStatus.canceled
+
+    restarted = _post(client, f"{url}/retry")
+    assert restarted["candidates_total"] == 0
+    assert _listed(client, search_id) == []
+
+    assert worker.run_once()
+    rows = _assert_current(client, search_id, 2)
+    assert _intervals(rows) == [A, B]
+    assert old_ids.isdisjoint(row["id"] for row in rows)
+    assert _search_detail(client, search_id)["status"] == "done"
+    assert client.get(f"/api/v1/jobs/{old_job}/candidates").json() == []
+    # The preview of the replaced candidate and the file of the late worker are gone.
+    worker.run_once()
+    assert _files(app) - before == _clip_keys()
+    with db.SessionLocal() as session:
+        assert session.scalars(select(PendingDeletion)).all() == []
+
+
+def test_a_late_worker_cannot_bring_its_candidates_back(client, worker, adapter, at_clip, app) -> None:
+    """The old worker is still cutting a clip when the replacement has already finished."""
+    url, search_id = _start(client)
+
+    def cancel_retry_and_finish() -> None:
+        _post(client, f"{url}/cancel")
+        _post(client, f"{url}/retry")
+        assert worker.run_once()
+
+    before = _files(app)
+    at_clip(2, cancel_retry_and_finish)
+    assert worker.run_once()
+    assert _intervals(_assert_current(client, search_id, 2)) == [A, B]
+    worker.run_once()
+    assert _files(app) - before == _clip_keys()
+
+
+def test_repeated_interruptions_do_not_accumulate(
+    client, worker, adapter, monkeypatch, extractor
+) -> None:
+    url, search_id = _start(client)
+    original = extractor.extract
+    for _ in range(3):
+        def cancel(*args):
+            _post(client, f"{url}/cancel")
+            return original(*args)
+
+        monkeypatch.setattr(extractor, "extract", cancel)
+        assert worker.run_once()
+        _post(client, f"{url}/retry")
+    monkeypatch.setattr(extractor, "extract", original)
+    assert worker.run_once()
+    assert _intervals(_assert_current(client, search_id, 2)) == [A, B]
+
+
+@pytest.mark.parametrize("restart", ["search", "job", "lease"])
+def test_reviews_survive_every_kind_of_restart(client, worker, adapter, at_clip, restart) -> None:
+    """Same id, decision, correction and ETag: an open review tab keeps working."""
+    url, search_id = _start(client)
+    saved: list[dict] = []
+
+    def review_then_stop() -> None:
+        first, second = _listed(client, search_id)
+        saved.append(_review(client, first["id"], corrected_start_seconds=1.5,
+                             corrected_end_seconds=3.5, note="checked"))
+        # B has no preview yet: the next attempt must cut it.
+        saved.append(_review(client, second["id"], "false_positive"))
+        if restart == "lease":
+            with db.SessionLocal() as session:
+                session.execute(update(ProcessingJob).values(updated_at=utcnow() - timedelta(hours=1)))
+                session.commit()
+                assert pipeline.reap_stale_jobs(session, 60) == 1
+        else:
+            _post(client, f"{url}/cancel")
+
+    at_clip(2, review_then_stop)
+    assert worker.run_once()
+    if restart == "search":
+        waiting = _post(client, f"{url}/retry")
+        # The decisions stay visible while the new attempt waits.
+        assert (waiting["candidates_total"], waiting["reviewed_total"]) == (2, 2)
+    elif restart == "job":
+        _post(client, f"/api/v1/jobs/{saved[0]['job_id']}/retry")
+    assert worker.run_once()
+
+    rows = _assert_current(client, search_id, 2)
+    for row, old in zip(rows, saved, strict=True):
+        assert (row["id"], row["annotation"]) == (old["id"], old["annotation"])
+    tag = f'"{saved[0]["review_version"]}"'
+    kept = client.put(
+        f"/api/v1/candidates/{saved[0]['id']}/annotation",
+        json={"verdict": "false_positive"}, headers={"If-Match": tag},
+    )
+    assert kept.status_code == 200, kept.text
+
+
+def test_a_reviewed_prediction_the_new_attempt_does_not_repeat_is_kept(
+    client, worker, adapter, at_clip
+) -> None:
+    url, search_id = _start(client)
+    reviewed: list[int] = []
+
+    def review_then_cancel() -> None:
+        reviewed.append(_listed(client, search_id)[1]["id"])
+        _review(client, reviewed[0])
+        _post(client, f"{url}/cancel")
+
+    at_clip(2, review_then_cancel)
+    assert worker.run_once()
+    _post(client, f"{url}/retry")
+    adapter.intervals = [A, C]
+    assert worker.run_once()
+    rows = _assert_current(client, search_id, 3)
+    assert _intervals(rows) == [A, B, C]
+    assert rows[1]["id"] == reviewed[0] and rows[1]["annotation"]["verdict"] == "true_positive"
+
+
+def test_retry_leaves_completed_videos_alone(client, worker, adapter) -> None:
+    url, search_id = _start(client, videos=2)
+    assert worker.run_once()
+    done = _listed(client, search_id)
+    _review(client, done[0]["id"])
+    done = _listed(client, search_id)
+    _post(client, f"{url}/cancel")
+    _post(client, f"{url}/retry")
+    assert _listed(client, search_id) == done
+    assert worker.run_once()
+    rows = _assert_current(client, search_id, 4)
+    assert [row for row in rows if row["video_id"] == done[0]["video_id"]] == done
+
+
+def test_a_failed_preview_is_cut_again_for_a_reviewed_candidate(
+    client, worker, adapter, monkeypatch, extractor
+) -> None:
+    url, search_id = _start(client)
+    original = extractor.extract
+
+    def fail(*args):
+        rows = _listed(client, search_id)
+        if rows[0]["clip_status"] == "failed":  # A failed; stop while B is being cut
+            _review(client, rows[0]["id"])
+            _post(client, f"{url}/cancel")
+        raise MediaError("CLIP_EXTRACTION_FAILED", "synthetic")
+
+    monkeypatch.setattr(extractor, "extract", fail)
+    assert worker.run_once()
+    monkeypatch.setattr(extractor, "extract", original)
+    _post(client, f"{url}/retry")
+    assert worker.run_once()
+    rows = _assert_current(client, search_id, 2)
+    assert rows[0]["annotation"] is not None and rows[0]["clip_error"] is None
+
+
+def _older_attempt(client, search_id: int, *, reviewed: tuple = ()) -> dict[tuple, int]:
+    """What the previous build left behind: a canceled job that still owns candidates."""
+    with db.SessionLocal() as session:
+        link = session.scalar(select(SearchVideo).where(SearchVideo.search_id == search_id))
+        job = ProcessingJob(
+            kind="candidate_proposal", status=JobStatus.canceled, video_id=link.video_id,
+            adapter_name="mock",
+        )
+        session.add(job)
+        session.flush()
+        rows = [
+            Candidate(
+                job_id=job.id, search_id=search_id, video_id=link.video_id, rank=rank,
+                start_seconds=start, end_seconds=end, preview_start_seconds=start,
+                preview_end_seconds=end, clip_status=ClipStatus.pending,
+            )
+            for rank, (start, end) in enumerate((A, B, C), start=1)
+        ]
+        session.add_all(rows)
+        session.commit()
+        ids = {(row.start_seconds, row.end_seconds): row.id for row in rows}
+    for interval in reviewed:
+        _review(client, ids[interval])
+    return ids
+
+
+def test_the_worker_repairs_duplicates_left_by_older_builds(client, worker, adapter) -> None:
+    _url, search_id = _start(client)
+    assert worker.run_once()
+    old = _older_attempt(client, search_id, reviewed=(B, C))
+    assert len(_listed(client, search_id)) == 5
+
+    with db.SessionLocal() as session:
+        assert pipeline.reconcile_search_state(session) == 1
+    rows = _listed(client, search_id)
+    assert _intervals(rows) == [A, B, C]
+    # Reviewed rows win over their unreviewed copy, and take its preview.
+    assert [row["id"] for row in rows[1:]] == [old[B], old[C]]
+    assert [row["clip_status"] for row in rows] == ["ready", "ready", "pending"]
+    assert {row["job_id"] for row in rows} == set(_job_by_video(search_id).values())
+    assert _search_detail(client, search_id)["reviewed_total"] == 2
+    clip = client.get(f"/api/v1/candidates/{old[B]}/clip")
+    assert clip.status_code == 200
+
+    with db.SessionLocal() as session:
+        assert pipeline.reconcile_search_state(session) == 0
+
+
+def test_the_repair_never_deletes_a_decision(client, worker, adapter) -> None:
+    """Both copies were reviewed: keep both rather than choose for the reviewers."""
+    _url, search_id = _start(client)
+    assert worker.run_once()
+    _review(client, _listed(client, search_id)[0]["id"], "false_positive")
+    _older_attempt(client, search_id, reviewed=(A,))
+    with db.SessionLocal() as session:
+        pipeline.reconcile_search_state(session)
+        assert len(session.scalars(select(Annotation)).all()) == 2
+    assert _intervals(_listed(client, search_id)) == [A, A, B]
+
+
+@pytest.mark.parametrize("status", [SearchVideoStatus.queued, SearchVideoStatus.running])
+def test_the_repair_does_not_touch_an_active_video(client, worker, adapter, status) -> None:
+    _url, search_id = _start(client)
+    _older_attempt(client, search_id)
+    with db.SessionLocal() as session:
+        job_status = JobStatus(status.value)
+        session.execute(
+            update(ProcessingJob)
+            .where(ProcessingJob.id.in_(select(SearchVideo.job_id)))
+            .values(status=job_status)
+        )
+        session.execute(update(SearchVideo).values(status=status))
+        session.commit()
+        pipeline.reconcile_search_state(session)
+    assert len(_listed(client, search_id)) == 3
