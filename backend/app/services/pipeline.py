@@ -7,15 +7,16 @@ import io
 import json
 import logging
 import re
+import stat
 import tempfile
 import zipfile
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import and_, delete, func, inspect, or_, select, update
+from sqlalchemy import and_, func, inspect, or_, select, update
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -27,7 +28,7 @@ from ..adapters import (
     ProposalRequest,
     VLMAdapter,
 )
-from ..config import Settings
+from ..config import Settings, get_settings
 from ..db import reserve_sqlite_writer
 from ..errors import ApiError
 from ..frames import frame_edge, frame_span
@@ -61,6 +62,7 @@ from .storage_gc import flush_pending_deletions, record_deletions
 logger = logging.getLogger(__name__)
 
 EXPORT_SCHEMA_VERSION = "1.2"
+_INTERRUPTED_PREVIEW = "Preview extraction was interrupted. Use the source video."
 
 
 # --------------------------------------------------------------------------- #
@@ -294,6 +296,16 @@ def _fail_export(session: Session, export_id: int | None, message: str) -> None:
         export.error_message = message[:2000]
 
 
+def _fail_pending_previews(session: Session, job: ProcessingJob) -> None:
+    """Only call after claiming the terminal transition under the job lock."""
+    if job.kind == JobKind.candidate_proposal:
+        session.execute(
+            update(Candidate)
+            .where(Candidate.job_id == job.id, Candidate.clip_status == ClipStatus.pending)
+            .values(clip_status=ClipStatus.failed, clip_error=_INTERRUPTED_PREVIEW)
+        )
+
+
 def reap_stale_jobs(
     session: Session, stale_after_seconds: float, now: datetime | None = None
 ) -> int:
@@ -330,8 +342,10 @@ def reap_stale_jobs(
             .execution_options(synchronize_session=False)
         )
         if result.rowcount == 1:
-            if exhausted and job.kind == JobKind.dataset_export:
-                _fail_export(session, job.export_id, message)
+            if exhausted:
+                _fail_pending_previews(session, job)
+                if job.kind == JobKind.dataset_export:
+                    _fail_export(session, job.export_id, message)
             # The bulk UPDATE ran with synchronize_session=False, so the ORM
             # instance is stale. Paint the new state in memory, then mirror it on
             # the SearchVideo row (a requeued job goes back to queued, not failed).
@@ -644,6 +658,140 @@ def _record_candidate_diagnostics(
     return diagnostics
 
 
+def _interval_key(start: float, end: float) -> tuple[float, float]:
+    """Two predictions are the same when their bounds match to the millisecond."""
+    return round(start, 3), round(end, 3)
+
+
+def _preview_available(storage: LocalStorage, candidate: Candidate) -> bool:
+    """A missing file is recoverable. Let transient I/O errors abort the swap."""
+    if candidate.clip_status != ClipStatus.ready or not candidate.clip_storage_key:
+        return False
+    try:
+        info = storage.path_for(candidate.clip_storage_key).stat()
+    except (FileNotFoundError, NotADirectoryError, StorageError):
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_size > 0
+
+
+def _reset_clip(session: Session, candidate: Candidate) -> None:
+    record_deletions(session, keys=[candidate.clip_storage_key], reason="superseded")
+    candidate.clip_storage_key = None
+    candidate.clip_status = ClipStatus.pending
+    candidate.clip_error = None
+
+
+def _drop_unreviewed(session: Session, rows: Sequence[Candidate]) -> list[Candidate]:
+    """Delete the rows nobody reviewed, with their clips, and return the others.
+
+    The caller holds the row locks. A concurrent review therefore either committed
+    before this read, and its row is kept, or finds the candidate gone.
+    """
+    if not rows:
+        return []
+    decided = set(
+        session.scalars(
+            select(Annotation.candidate_id)
+            .join(Candidate, Candidate.id == Annotation.candidate_id)
+            .where(Candidate.job_id.in_({row.job_id for row in rows}))
+        )
+    )
+    dropped = [row for row in rows if row.id not in decided]
+    record_deletions(
+        session, keys=[row.clip_storage_key for row in dropped], reason="superseded"
+    )
+    for row in dropped:
+        session.delete(row)
+    session.flush()
+    return [row for row in rows if row.id in decided]
+
+
+def supersede_candidates(
+    session: Session,
+    *,
+    search_id: int,
+    video_id: int,
+    job_id: int,
+    repair_storage: LocalStorage | None = None,
+) -> int:
+    """Leave ``job_id`` as the only owner of a video's candidates in a search.
+
+    A search retry installs a new job, but the interrupted one may already have
+    written candidates. Those nobody reviewed are deleted: the new attempt predicts
+    again. Reviewed ones move to the new job with their id, decisions and ETags, so
+    human work is never lost. An unreviewed copy that the new job already wrote is
+    dropped in favour of the reviewed row. Only historical repairs pass storage:
+    a live retry checks and cuts its own previews in the worker.
+    Returns the number of rows that belonged to another job without committing.
+    """
+    session.flush()
+    rows = session.scalars(
+        select(Candidate)
+        .where(Candidate.search_id == search_id, Candidate.video_id == video_id)
+        .order_by(Candidate.job_id, Candidate.rank)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).all()
+    stale = [row for row in rows if row.job_id != job_id]
+    current = [row for row in rows if row.job_id == job_id]
+    moved = _drop_unreviewed(session, stale)
+    if not moved:
+        return len(stale)
+    decided = set(
+        session.scalars(
+            select(Annotation.candidate_id).where(
+                Annotation.candidate_id.in_(select(Candidate.id).where(Candidate.job_id == job_id))
+            )
+        )
+    )
+    copies = {
+        _interval_key(row.start_seconds, row.end_seconds): row
+        for row in current
+        if row.id not in decided
+    }
+    next_rank = max((row.rank for row in current), default=0) + 1
+    for row in moved:
+        if (
+            repair_storage is not None
+            and row.clip_status == ClipStatus.ready
+            and not _preview_available(repair_storage, row)
+        ):
+            _reset_clip(session, row)
+        copy = copies.pop(_interval_key(row.start_seconds, row.end_seconds), None)
+        if copy is None:
+            rank, next_rank = next_rank, next_rank + 1
+        else:
+            rank = copy.rank
+            # Keep the human decision and its ID, but use the current prediction
+            # just as a live retry does for an exact match.
+            row.score = copy.score
+            row.model_notes = copy.model_notes
+            row.proposal_job_id = copy.proposal_job_id
+            row.proposal_adapter_name = copy.proposal_adapter_name
+            row.proposal_adapter_version = copy.proposal_adapter_version
+            if (
+                repair_storage is not None
+                and row.clip_status != ClipStatus.ready
+                and _preview_available(repair_storage, copy)
+            ):
+                row.clip_storage_key, row.clip_status = copy.clip_storage_key, copy.clip_status
+                row.clip_error = None
+                row.preview_start_seconds = copy.preview_start_seconds
+                row.preview_end_seconds = copy.preview_end_seconds
+            else:
+                record_deletions(session, keys=[copy.clip_storage_key], reason="superseded")
+            session.delete(copy)
+            session.flush()  # releases the rank before the reviewed row takes it
+        if repair_storage is not None and row.clip_status == ClipStatus.pending:
+            # Historical repair runs after extraction has stopped. A live
+            # replacement instead picks these rows up in its preview loop.
+            row.clip_status = ClipStatus.failed
+            row.clip_error = _INTERRUPTED_PREVIEW
+        row.job_id, row.rank = job_id, rank
+        session.flush()
+    return len(stale)
+
+
 def _run_candidate_job(
     session: Session,
     job: ProcessingJob,
@@ -736,67 +884,108 @@ def _run_candidate_job(
 
     # The engine export is done; writing the candidate rows is the rest of finalizing.
     recorder.open_stage("finalizing")
-    # Retries must be idempotent: clear any partial rows from a previous attempt.
-    session.execute(delete(Candidate).where(Candidate.job_id == job.id))
-    session.flush()
     _set_progress(session, job, 0.85)
 
-    if exhaustive:  # keep everything, likely ones first for reviewers
-        ordered = sorted(proposals, key=lambda p: (-p.score, p.start_seconds))
-    else:
-        ordered = sorted(proposals, key=lambda p: (p.start_seconds, p.end_seconds))
-        ordered = ordered[: settings.max_candidates_per_job]
-    created: list[Candidate] = []
-    for rank, proposal in enumerate(ordered, start=1):
-        start, end = clamp_to_duration(
-            min(proposal.start_seconds, duration),
-            min(proposal.end_seconds, duration),
-            duration,
-            min_duration=max(0.5, settings.candidate_min_duration_seconds / 2),
+    # Retries must be idempotent: replace what a previous attempt left, in one
+    # transaction. Reviewed rows stay, and the same prediction reuses its row.
+    _fence(session, job)
+    # A Python error (e.g. invalid model diagnostics) must roll back temporary
+    # ranks, new rows and deletion intents before the failure handler commits.
+    with session.begin_nested():
+        reviewed = _drop_unreviewed(
+            session,
+            session.scalars(
+                select(Candidate)
+                .where(Candidate.job_id == job.id)
+                .order_by(Candidate.rank)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            ).all(),
         )
-        notes = proposal.notes
-        if abs(start - proposal.start_seconds) > 1e-6 or abs(end - proposal.end_seconds) > 1e-6:
-            notes = (
-                f"{notes} [clamped from {proposal.start_seconds:.3f}-{proposal.end_seconds:.3f}s]"
-            ).strip()
-        try:
-            preview_start, preview_end = preview_window(
-                start,
-                end,
+        # Free the ranks: (job_id, rank) is unique and the rows are renumbered below.
+        for candidate in reviewed:
+            candidate.rank = -candidate.id
+        session.flush()
+        kept = {_interval_key(row.start_seconds, row.end_seconds): row for row in reviewed}
+
+        if exhaustive:  # keep everything, likely ones first for reviewers
+            ordered = sorted(proposals, key=lambda p: (-p.score, p.start_seconds))
+        else:
+            ordered = sorted(proposals, key=lambda p: (p.start_seconds, p.end_seconds))
+            ordered = ordered[: settings.max_candidates_per_job]
+        created: list[Candidate] = []
+        for rank, proposal in enumerate(ordered, start=1):
+            start, end = clamp_to_duration(
+                min(proposal.start_seconds, duration),
+                min(proposal.end_seconds, duration),
                 duration,
-                padding=settings.clip_padding_seconds,
-                max_length=settings.clip_max_duration_seconds,
+                min_duration=max(0.5, settings.candidate_min_duration_seconds / 2),
             )
-        except ValueError:
-            preview_start, preview_end = start, end
-        candidate = Candidate(
-            job_id=job.id,
-            search_id=search.id if search is not None else None,
-            video_id=video.id,
-            action_id=action.id if action is not None else None,
-            start_seconds=start,
-            end_seconds=end,
-            preview_start_seconds=preview_start,
-            preview_end_seconds=preview_end,
-            rank=rank,
-            score=round(float(proposal.score), 4),
-            model_notes=notes or "",
-            clip_status=ClipStatus.pending,
-        )
-        session.add(candidate)
-        created.append(candidate)
-    session.flush()
-    _record_candidate_diagnostics(job, adapter, proposals, created)
-    recorder.open_stage("clips", total=len(created))
+            notes = proposal.notes
+            if abs(start - proposal.start_seconds) > 1e-6 or abs(end - proposal.end_seconds) > 1e-6:
+                notes = (
+                    f"{notes} [clamped from {proposal.start_seconds:.3f}-{proposal.end_seconds:.3f}s]"
+                ).strip()
+            try:
+                preview_start, preview_end = preview_window(
+                    start,
+                    end,
+                    duration,
+                    padding=settings.clip_padding_seconds,
+                    max_length=settings.clip_max_duration_seconds,
+                )
+            except ValueError:
+                preview_start, preview_end = start, end
+            candidate = kept.pop(_interval_key(start, end), None)
+            if candidate is None:
+                candidate = Candidate(
+                    job_id=job.id,
+                    search_id=search.id if search is not None else None,
+                    video_id=video.id,
+                    action_id=action.id if action is not None else None,
+                    start_seconds=start,
+                    end_seconds=end,
+                    clip_status=ClipStatus.pending,
+                )
+                session.add(candidate)
+            elif (candidate.preview_start_seconds, candidate.preview_end_seconds) != (
+                preview_start,
+                preview_end,
+            ):
+                _reset_clip(session, candidate)
+            candidate.preview_start_seconds = preview_start
+            candidate.preview_end_seconds = preview_end
+            candidate.rank = rank
+            candidate.proposal_job_id = job.id
+            candidate.proposal_adapter_name = job.adapter_name
+            candidate.proposal_adapter_version = job.adapter_version
+            candidate.score = round(float(proposal.score), 4)
+            candidate.model_notes = notes or ""
+            created.append(candidate)
+        _record_candidate_diagnostics(job, adapter, proposals, created)
+        # This attempt did not predict these again, but somebody reviewed them.
+        leftover = [row for row in reviewed if row.rank < 0]
+        for rank, candidate in enumerate(leftover, start=len(created) + 1):
+            candidate.rank = rank
+        session.flush()
+        # A kept row may already have its preview, or be missing the one its interrupted
+        # attempt never cut.
+        to_cut = []
+        for row in (*created, *leftover):
+            if not _preview_available(storage, row):
+                if row.clip_status != ClipStatus.pending:
+                    _reset_clip(session, row)
+                to_cut.append(row)
+        recorder.open_stage("clips", total=len(to_cut))
     _set_progress(session, job, 0.88)
 
     failures = 0
-    for index, candidate in enumerate(created, start=1):
+    for index, candidate in enumerate(to_cut, start=1):
         # Fence *before* writing the clip.  The old order extracted first and
         # fenced only at the bottom of the loop, so a job whose video was deleted
         # while the extractor was paused still wrote its file — a file no row
         # referenced, because the delete had already collected the candidates.
-        _set_progress(session, job, 0.88 + 0.11 * (index - 1) / len(created))
+        _set_progress(session, job, 0.88 + 0.11 * (index - 1) / len(to_cut))
         candidate_id, created_at = candidate.id, candidate.created_at
         clip_key = f"clips/{candidate_id}-{uuid4().hex}.mp4"
         try:
@@ -826,20 +1015,21 @@ def _run_candidate_job(
                 )
             candidate.clip_storage_key = clip_key
             candidate.clip_status = ClipStatus.ready
+            candidate.clip_error = None
         except (MediaError, StorageError) as exc:
             failures += 1
             candidate.clip_status = ClipStatus.failed
             candidate.clip_error = f"{exc.code}: {exc}"
             logger.warning("clip extraction failed for candidate %s: %s", candidate.id, exc)
         recorder.update(done=index, processed=index - failures, failed=failures)
-        _set_progress(session, job, 0.88 + 0.11 * index / len(created))
+        _set_progress(session, job, 0.88 + 0.11 * index / len(to_cut))
     recorder.finish()
     job.stages_json = recorder.snapshot()  # rides the _finish commit of execute_job
 
     if failures:
         job.error_code = "CLIP_EXTRACTION_PARTIAL"
         job.error_message = (
-            f"{failures}/{len(created)} preview clips could not be extracted; "
+            f"{failures}/{len(to_cut)} preview clips could not be extracted; "
             "candidates remain reviewable with the source video player."
         )
     else:
@@ -872,9 +1062,8 @@ def _run_export_job(
     _set_progress(session, job, 0.1)
 
     candidate_rows = session.execute(
-        select(Candidate, Video, ActionDefinition, ProcessingJob, Search)
+        select(Candidate, Video, ActionDefinition, Search)
         .join(Video, Candidate.video_id == Video.id)
-        .join(ProcessingJob, Candidate.job_id == ProcessingJob.id)
         .outerjoin(ActionDefinition, Candidate.action_id == ActionDefinition.id)
         .outerjoin(Search, Candidate.search_id == Search.id)
         .where(scope_filter)
@@ -904,7 +1093,7 @@ def _run_export_job(
 
     source_keys: dict[int, str] = {}
     items: list[dict[str, Any]] = []
-    for candidate, video, action, source_job, search in candidate_rows:
+    for candidate, video, action, search in candidate_rows:
         annotation, annotation_count = annotation_summary.get(candidate.id, (None, 0))
         if annotation is None and not export.include_unreviewed:
             continue
@@ -972,9 +1161,9 @@ def _run_export_job(
                 "action": action_obj,
                 "search": search_obj,
                 "job": {
-                    "id": source_job.id,
-                    "adapter_name": source_job.adapter_name,
-                    "adapter_version": source_job.adapter_version,
+                    "id": candidate.proposal_job_id,
+                    "adapter_name": candidate.proposal_adapter_name,
+                    "adapter_version": candidate.proposal_adapter_version,
                 },
                 "proposal": {
                     "start_seconds": candidate.start_seconds,
@@ -1003,9 +1192,9 @@ def _run_export_job(
                 "note": annotation.note if annotation else "",
                 "reviewed_at": annotation.updated_at.isoformat() if annotation else None,
                 "provenance": {
-                    "adapter": source_job.adapter_name,
-                    "adapter_version": source_job.adapter_version,
-                    "mock": source_job.adapter_name == "mock",
+                    "adapter": candidate.proposal_adapter_name,
+                    "adapter_version": candidate.proposal_adapter_version,
+                    "mock": candidate.proposal_adapter_name == "mock",
                     "proposal_clamped": "clamped from" in candidate.model_notes,
                 },
             }
@@ -1780,7 +1969,7 @@ def _repair_drifted_search_video(
     return applied.rowcount == 1
 
 
-def reconcile_search_state(session: Session) -> int:
+def reconcile_search_state(session: Session, storage: LocalStorage | None = None) -> int:
     """Repair SearchVideo / Search rows that a crash left out of step with their job.
 
     Every write path now commits the job and its SearchVideo mirror together, so a
@@ -1789,7 +1978,7 @@ def reconcile_search_state(session: Session) -> int:
     idempotent and cheap when there is nothing to repair, so the worker calls it on
     every tick alongside :func:`reap_stale_jobs`.
 
-    Four classes of drift are repaired:
+    Five classes of drift are repaired:
 
     * a SearchVideo whose job already finished (``succeeded``/``failed``/
       ``canceled``) or was requeued, but whose row still says something else — the
@@ -1800,7 +1989,9 @@ def reconcile_search_state(session: Session) -> int:
       settled — the aggregate is re-derived;
     * a terminal Search (``done``/``failed``/``partial``) that still has a ``queued``/
       ``running`` video — the aggregate is re-derived, because a terminal parent
-      contradicts a child that is in flight.
+      contradicts a child that is in flight;
+    * candidates still owned by a job that a search retry replaced, see
+      :func:`supersede_candidates`.
 
     The repaint is a conditional UPDATE that re-asserts the job status and the row
     status observed before the sweep wrote, so a video that finished or was
@@ -1811,12 +2002,12 @@ def reconcile_search_state(session: Session) -> int:
     tick sees the disagreement and repaints — and it can never lose a newer
     *finished* result, which is the failure this guard exists to prevent.
 
-    Returns the number of rows changed — the SearchVideo rows repainted plus the
-    Search rows whose aggregate actually moved — so 0 means the sweep found
+    Returns the number of rows changed — the SearchVideo rows repainted or cleaned
+    up plus the Search rows whose aggregate actually moved — so 0 means the sweep found
     nothing to do.  A sweep that only settles a stale aggregate must not report
     0, or a caller would take a torn database for a clean one.
     """
-    repaired = 0
+    repaired = _repair_superseded_candidates(session, storage)
     settled_searches: set[int] = set()
 
     expected = {
@@ -1924,6 +2115,68 @@ def reconcile_search_state(session: Session) -> int:
     return repaired
 
 
+def _repair_superseded_candidates(session: Session, storage: LocalStorage | None) -> int:
+    """Clean up the duplicates left by search retries of older builds (issue #151).
+
+    Only settled videos: a queued or running job replaces its own rows. Starting
+    from the jobs no SearchVideo points at keeps an idle tick cheap.
+    """
+    owners = select(SearchVideo.job_id).where(SearchVideo.job_id.is_not(None))
+    replaced = ProcessingJob.id.not_in(owners)
+    settled = SearchVideo.status.in_((SearchVideoStatus.done, SearchVideoStatus.failed))
+    found = session.execute(
+        select(SearchVideo.id, SearchVideo.job_id)
+        .select_from(ProcessingJob)
+        .join(Candidate, Candidate.job_id == ProcessingJob.id)
+        .join(
+            SearchVideo,
+            and_(
+                SearchVideo.search_id == Candidate.search_id,
+                SearchVideo.video_id == Candidate.video_id,
+            ),
+        )
+        .where(replaced, SearchVideo.job_id.is_not(None), settled)
+        .distinct()
+        .limit(200)
+    ).all()
+    session.commit()
+    repaired = 0
+    for row_id, job_id in found:
+        reserve_sqlite_writer(session)
+        # A retry may have replaced the job again since the read above.
+        row = session.scalar(
+            select(SearchVideo)
+            .where(SearchVideo.id == row_id, SearchVideo.job_id == job_id, settled)
+            .with_for_update()
+        )
+        if row is not None:
+            try:
+                if storage is None:
+                    storage = LocalStorage(get_settings().storage_root)
+                count = supersede_candidates(
+                    session,
+                    search_id=row.search_id,
+                    video_id=row.video_id,
+                    job_id=job_id,
+                    repair_storage=storage,
+                )
+            except OSError:
+                session.rollback()
+                logger.warning(
+                    "Cannot check previews for search video %s, deferring repair",
+                    row_id,
+                    exc_info=True,
+                )
+                continue
+            logger.warning(
+                "search %s, video %s: cleaned up %d candidate(s) of superseded jobs",
+                row.search_id, row.video_id, count,
+            )
+            repaired += count > 0
+        session.commit()
+    return repaired
+
+
 def _commit_with_search_video(session: Session, job: ProcessingJob) -> None:
     """Commit the job's new state together with its SearchVideo mirror, then settle.
 
@@ -1934,6 +2187,8 @@ def _commit_with_search_video(session: Session, job: ProcessingJob) -> None:
     """
     job_id = job.id
     failed = job.status == JobStatus.failed
+    if failed:
+        _fail_pending_previews(session, job)
     sv = _search_video_for_job(session, job)
     search_id = None
     if sv is not None:
@@ -2082,6 +2337,7 @@ def cancel_job(session: Session, job: ProcessingJob) -> ProcessingJob:
     # SearchVideo row in this same transaction.
     job.status = JobStatus.canceled
     job.finished_at = moment
+    _fail_pending_previews(session, job)
     sv = _search_video_for_job(session, job)
     search_id = None
     if sv is not None:
@@ -2122,4 +2378,5 @@ __all__ = [
     "refresh_searches_for_video",
     "retry_job",
     "settle_searches",
+    "supersede_candidates",
 ]

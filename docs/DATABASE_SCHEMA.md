@@ -236,7 +236,7 @@ SQLite `data/vlm_annotate.db`, migrations `0001_initial_schema.py`, `d03f1c4ffd3
 | action_definitions | natural-language prompt per project |
 | videos | uploaded source, storage key, checksum, duration, resolution, status; `project_id` now nullable, `dataset_id` nullable FK |
 | processing_jobs | DB queue + provenance (`queued/running/succeeded/failed/canceled`, attempts, idempotency); `project_id` now nullable for dataset searches; `diagnostics_json` stores provider/adapter/worker boundary counts and token usage; `stages_json` (nullable Text JSON, bounded fixed shape) stores the per-stage progress of the current attempt: live stage plus per-stage duration summary, kept after the job ends. The live part is folded into the summary as `interrupted` on requeue, retry, cancel and worker loss |
-| candidates | proposal + preview + clip status + score; `search_id` nullable FK |
+| candidates | proposal, preview, clip status and score. `search_id` is a nullable FK. `job_id` tracks ownership. Migration `d7b1a5c9e342` adds `proposal_job_id`, `proposal_adapter_name` and `proposal_adapter_version` as a snapshot of the prediction's origin for exports. |
 | annotations | human decision (`true_positive`/`false_positive`), corrections, reviewer, note |
 | dataset_exports | async ZIP exports, scoped to **either** a legacy project (`project_id`) **or** a dataset (`dataset_id`, all of its searches); `ck_export_exactly_one_scope` enforces exactly one |
 | users | global role (`administrator`/`dataset_admin`/`annotator`), password hash, lockout state |

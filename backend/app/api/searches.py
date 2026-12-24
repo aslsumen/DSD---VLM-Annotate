@@ -48,7 +48,12 @@ from ..schemas import (
     SearchOut,
     SearchVideoOut,
 )
-from ..services.pipeline import cancel_job, enqueue_candidate_job, settle_searches
+from ..services.pipeline import (
+    cancel_job,
+    enqueue_candidate_job,
+    settle_searches,
+    supersede_candidates,
+)
 from ..services.review import (
     candidate_out,
     viewer_clock_versions,
@@ -627,6 +632,9 @@ def retry_search(
     queue one replacement per video, and the loser of the race answers 202 with
     the restarted search instead of failing -- the caller asked for "make this
     run again", which is true.
+
+    The swap also hands over the candidates of the replaced job: reviewed ones
+    move to the replacement, the others are deleted (see ``supersede_candidates``).
     """
     search = _search_or_404(session, search_id)
     if search.dataset_id != dataset_id:
@@ -706,6 +714,10 @@ def retry_search(
                 session.delete(new_job)
             session.expire(row)
             continue
+        # The replaced job may have been interrupted after writing candidates.
+        supersede_candidates(
+            session, search_id=search_id, video_id=row.video_id, job_id=new_job.id
+        )
 
     if not eligible:
         session.rollback()

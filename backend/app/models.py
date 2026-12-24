@@ -376,6 +376,12 @@ class Candidate(Base):
         ForeignKey("action_definitions.id", ondelete="SET NULL"), nullable=True
     )
 
+    # Snapshot at prediction time. The owner can change on retry, and even a
+    # restart of the same job can run a different adapter version.
+    proposal_job_id: Mapped[int | None] = mapped_column(Integer)
+    proposal_adapter_name: Mapped[str | None] = mapped_column(String(100))
+    proposal_adapter_version: Mapped[str | None] = mapped_column(String(50))
+
     # Model proposal, source-video-relative seconds.
     start_seconds: Mapped[float] = mapped_column(Float, nullable=False)
     end_seconds: Mapped[float] = mapped_column(Float, nullable=False)
