@@ -20,6 +20,13 @@ class AdapterError(Exception):
     retryable = True
 
 
+class NonRetryableAdapterError(AdapterError):
+    """Permanent adapter failure (e.g. HTTP 400/401/403/404); retrying cannot fix it."""
+
+    code = "ADAPTER_ERROR"
+    retryable = False
+
+
 class JobInterrupted(Exception):
     """Raised from a progress callback when the job was canceled or reclaimed by another worker.
 

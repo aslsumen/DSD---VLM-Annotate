@@ -229,6 +229,48 @@ export function hiddenCandidates(search: { candidates_total: number }, loaded: u
   return Math.max(0, search.candidates_total - loaded.length);
 }
 
+export const PARTIAL_PREVIEW_WARNING =
+  "Some previews unavailable — review using the source video.";
+
+export interface JobRowDetail {
+  text: string;
+  title?: string;
+  tone: "warning" | "danger";
+}
+
+/**
+ * Visible detail shown beneath a search video row's status chip.
+ * Canceled rows stay free of raw error codes; succeeded jobs with partial
+ * clip extraction and incomplete/failed rows keep readable messages.
+ */
+export function jobRowDetail(
+  outcome: Job["status"] | "done" | "incomplete",
+  job: Pick<Job, "error_code" | "error_message"> | undefined,
+  row: { error_message: string | null },
+): JobRowDetail | null {
+  if (outcome === "canceled") return null;
+  if (outcome === "failed") {
+    const text = job?.error_message || job?.error_code;
+    return text ? { text, title: job?.error_message ?? job?.error_code ?? undefined, tone: "danger" } : null;
+  }
+  if (outcome === "incomplete") {
+    const text = job?.error_message || row.error_message || job?.error_code;
+    return text ? { text, title: text, tone: "warning" } : null;
+  }
+  if (outcome === "succeeded" || outcome === "done") {
+    if (job?.error_code === "CLIP_EXTRACTION_PARTIAL") {
+      return {
+        text: PARTIAL_PREVIEW_WARNING,
+        title: job.error_message ?? job.error_code,
+        tone: "warning",
+      };
+    }
+    const text = job?.error_message || job?.error_code;
+    return text ? { text, title: job?.error_message ?? job?.error_code ?? undefined, tone: "warning" } : null;
+  }
+  return null;
+}
+
 export const ROLE_LABEL: Record<UserRole, string> = {
   administrator: "Administrator",
   dataset_admin: "Dataset Administrator",

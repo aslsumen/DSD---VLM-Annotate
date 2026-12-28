@@ -12,9 +12,15 @@ from app.adapters import (
     AdapterUnavailable,
     InvalidProposal,
     JobInterrupted,
+    NonRetryableAdapterError,
     ProposalRequest,
 )
-from app.adapters.gemini import GeminiAdapter, _parse_retry_delay_seconds
+from app.adapters.gemini import (
+    GeminiAdapter,
+    _is_permanent_client_error,
+    _is_rate_limit_error,
+    _parse_retry_delay_seconds,
+)
 
 
 class _FakeModels:
@@ -218,8 +224,24 @@ def test_parse_retry_delay_seconds_handles_hints_and_fallback() -> None:
     assert _parse_retry_delay_seconds("Please retry in 12.5s.", 0) == pytest.approx(14.5)
     assert _parse_retry_delay_seconds("{'retryDelay': '38s'}", 0) == pytest.approx(40.0)
     assert _parse_retry_delay_seconds("Please retry in 250ms.", 0) == pytest.approx(5.0)
+    assert _parse_retry_delay_seconds("{'retryDelay': '120s'}", 0) == pytest.approx(90.0)
+    assert _parse_retry_delay_seconds("{'retryDelay': '1s'}", 0) == pytest.approx(5.0)
     assert _parse_retry_delay_seconds("no hint", 0) == pytest.approx(35.0)
     assert _parse_retry_delay_seconds("no hint", 2) == pytest.approx(90.0)
+
+
+def test_parse_retry_delay_seconds_conflicting_hint_precedence() -> None:
+    # Structured retryDelay field always beats free-text seconds/ms hints.
+    assert _parse_retry_delay_seconds(
+        'Please retry in 2s {"retryDelay":"60s"}', 0
+    ) == pytest.approx(62.0)
+    assert _parse_retry_delay_seconds(
+        'Please retry in 3ms {"retryDelay":"60s"}', 0
+    ) == pytest.approx(62.0)
+    # Seconds hint beats ms hint when no structured field is present.
+    assert _parse_retry_delay_seconds(
+        "Please retry in 12s. Please retry in 3000ms.", 0
+    ) == pytest.approx(14.0)
 
 
 def test_multibatch_recovers_from_transient_429_rate_limit(tmp_path: Path) -> None:
@@ -247,7 +269,8 @@ def test_multibatch_recovers_from_transient_429_rate_limit(tmp_path: Path) -> No
                 ),
             )
 
-    client = SimpleNamespace(models=FlakyRateLimitModels())
+    models = FlakyRateLimitModels()
+    client = SimpleNamespace(models=models)
     adapter = GeminiAdapter(
         api_key="test-key",
         client_factory=lambda: client,
@@ -260,8 +283,12 @@ def test_multibatch_recovers_from_transient_429_rate_limit(tmp_path: Path) -> No
 
     assert [(i.start_seconds, i.end_seconds) for i in intervals] == [(1.0, 2.0), (5.0, 6.0)]
     assert sleeps == [pytest.approx(14.5)]
+    assert models.calls == 3
+    assert adapter.last_requests == 3
+    assert adapter.last_diagnostics["adapter_batches"] == 2
+    assert adapter.last_diagnostics["succeeded_batches"] == 2
     assert adapter.last_diagnostics["rate_limit_retries"] == 1
-    assert adapter.last_diagnostics["provider_requests"] == 2
+    assert adapter.last_diagnostics["provider_requests"] == 3
     assert adapter.last_usage["total_token_count"] == 2100
 
 
@@ -269,10 +296,15 @@ def test_rate_limit_exhausted_raises_adapter_error(tmp_path: Path) -> None:
     sleeps: list[float] = []
 
     class Always429Models:
+        def __init__(self) -> None:
+            self.calls = 0
+
         def generate_content(self, **kwargs):
+            self.calls += 1
             raise RuntimeError("429 RESOURCE_EXHAUSTED: Please retry in 10s.")
 
-    client = SimpleNamespace(models=Always429Models())
+    models = Always429Models()
+    client = SimpleNamespace(models=models)
     adapter = GeminiAdapter(
         api_key="test-key",
         client_factory=lambda: client,
@@ -280,10 +312,61 @@ def test_rate_limit_exhausted_raises_adapter_error(tmp_path: Path) -> None:
         rate_limit_max_retries=2,
         sleep_fn=sleeps.append,
     )
+    with pytest.raises(AdapterError, match="Gemini quota or rate limit") as exc_info:
+        adapter.propose(_request(tmp_path))
+    assert exc_info.value.retryable is True
+    assert len(sleeps) == 2
+    assert models.calls == 3
+    assert adapter.last_requests == 3
+    assert adapter.last_diagnostics["provider_requests"] == 3
+    assert adapter.last_diagnostics["succeeded_batches"] == 0
+    assert adapter.last_diagnostics["rate_limit_retries"] == 2
+    assert adapter.last_diagnostics["token_usage"] == {}
+
+
+def test_partial_batch_failure_preserves_attempt_counts_and_succeeded_usage(tmp_path: Path) -> None:
+    sleeps: list[float] = []
+    frames = [(float(i), f"frame{i}".encode()) for i in range(8)]
+    first = _event_json([{"start_seconds": 1.0, "end_seconds": 2.0, "confidence": 0.8}])
+
+    class SecondBatchExhaustsModels:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def generate_content(self, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return SimpleNamespace(
+                    text=first,
+                    usage_metadata=SimpleNamespace(
+                        prompt_token_count=400, candidates_token_count=20, total_token_count=420
+                    ),
+                )
+            raise RuntimeError("429 RESOURCE_EXHAUSTED: Please retry in 5s.")
+
+    models = SecondBatchExhaustsModels()
+    adapter = GeminiAdapter(
+        api_key="test-key",
+        client_factory=lambda: SimpleNamespace(models=models),
+        frame_extractor=lambda *_: frames,
+        frames_per_request=4,
+        rate_limit_max_retries=1,
+        sleep_fn=sleeps.append,
+    )
     with pytest.raises(AdapterError, match="Gemini quota or rate limit"):
         adapter.propose(_request(tmp_path))
-    assert len(sleeps) == 2
-    assert adapter.last_diagnostics["rate_limit_retries"] == 2
+
+    assert models.calls == 3
+    assert adapter.last_requests == 3
+    assert adapter.last_diagnostics["adapter_batches"] == 2
+    assert adapter.last_diagnostics["succeeded_batches"] == 1
+    assert adapter.last_diagnostics["provider_requests"] == 3
+    assert adapter.last_diagnostics["rate_limit_retries"] == 1
+    assert adapter.last_diagnostics["token_usage"] == {
+        "prompt_token_count": 400,
+        "candidates_token_count": 20,
+        "total_token_count": 420,
+    }
 
 
 @pytest.mark.parametrize(
@@ -291,24 +374,139 @@ def test_rate_limit_exhausted_raises_adapter_error(tmp_path: Path) -> None:
     [
         "404 NOT_FOUND: models/x is not found or is not supported for generateContent.",
         "400 INVALID_ARGUMENT: temperature must be in the range [0.0, 2.0]",
+        "403 Permission denied on quota project",
+        "400 Invalid value 429 for parameter",
+        "HTTP 401 Unauthorized: API key not valid for quota project",
     ],
 )
 def test_other_provider_errors_are_not_treated_as_rate_limits(tmp_path: Path, message: str) -> None:
     sleeps: list[float] = []
 
     class FailingModels:
+        def __init__(self) -> None:
+            self.calls = 0
+
         def generate_content(self, **kwargs):
+            self.calls += 1
             raise RuntimeError(message)
 
+    models = FailingModels()
     adapter = GeminiAdapter(
         api_key="test-key",
-        client_factory=lambda: SimpleNamespace(models=FailingModels()),
+        client_factory=lambda: SimpleNamespace(models=models),
         frame_extractor=_frames,
         sleep_fn=sleeps.append,
     )
-    with pytest.raises(AdapterError, match="Gemini request failed"):
+    with pytest.raises(NonRetryableAdapterError, match="Gemini request failed") as exc_info:
         adapter.propose(_request(tmp_path))
+    assert exc_info.value.retryable is False
     assert sleeps == []
+    assert models.calls == 1
+    assert adapter.last_diagnostics["provider_requests"] == 1
+    assert adapter.last_diagnostics["rate_limit_retries"] == 0
+
+
+def test_structured_status_code_takes_precedence_over_text_regex(tmp_path: Path) -> None:
+    from google.genai.errors import ClientError, ServerError
+
+    err_403 = ClientError(403, {"error": {"code": 403, "message": "Permission denied on quota project"}})
+    err_400 = ClientError(400, {"error": {"code": 400, "message": "Invalid value 429 for parameter"}})
+    err_429 = ClientError(429, {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "wait"}})
+    err_408 = ClientError(408, {"error": {"code": 408, "message": "Request timeout"}})
+    err_503 = ServerError(503, {"error": {"code": 503, "message": "Service unavailable"}})
+    text_only_429 = RuntimeError("RESOURCE_EXHAUSTED: quota exceeded")
+
+    assert _is_rate_limit_error(err_403) is False
+    assert _is_rate_limit_error(err_400) is False
+    assert _is_rate_limit_error(err_429) is True
+    assert _is_rate_limit_error(err_408) is False
+    assert _is_rate_limit_error(err_503) is False
+    assert _is_rate_limit_error(text_only_429) is True
+
+    assert _is_permanent_client_error(err_403) is True
+    assert _is_permanent_client_error(err_400) is True
+    assert _is_permanent_client_error(err_429) is False
+    assert _is_permanent_client_error(err_408) is False
+    assert _is_permanent_client_error(err_503) is False
+
+    # End-to-end through propose(): 403 fails immediately without retry/backoff.
+    sleeps: list[float] = []
+
+    class QuotaProject403Models:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def generate_content(self, **kwargs):
+            self.calls += 1
+            raise err_403
+
+    models = QuotaProject403Models()
+    adapter = GeminiAdapter(
+        api_key="test-key",
+        client_factory=lambda: SimpleNamespace(models=models),
+        frame_extractor=_frames,
+        sleep_fn=sleeps.append,
+    )
+    with pytest.raises(NonRetryableAdapterError) as exc_info:
+        adapter.propose(_request(tmp_path))
+    assert exc_info.value.retryable is False
+    assert models.calls == 1
+    assert sleeps == []
+
+    # 408/503 stay retryable at the worker level without rate-limit sleeping.
+    for transient in (err_408, err_503):
+        sleeps.clear()
+
+        class TransientModels:
+            def __init__(self, err: Exception) -> None:
+                self._err = err
+                self.calls = 0
+
+            def generate_content(self, **kwargs):
+                self.calls += 1
+                raise self._err
+
+        tmodels = TransientModels(transient)
+        tadapter = GeminiAdapter(
+            api_key="test-key",
+            client_factory=lambda models=tmodels: SimpleNamespace(models=models),
+            frame_extractor=_frames,
+            sleep_fn=sleeps.append,
+        )
+        with pytest.raises(AdapterError) as t_exc:
+            tadapter.propose(_request(tmp_path))
+        assert t_exc.value.retryable is True
+        assert tmodels.calls == 1
+        assert sleeps == []
+
+
+def test_text_only_rate_limit_fallback_retries_and_recovers(tmp_path: Path) -> None:
+    sleeps: list[float] = []
+
+    class TextOnlyFlakyModels:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def generate_content(self, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("RESOURCE_EXHAUSTED: quota exceeded")
+            return SimpleNamespace(text=_event_json([]), usage_metadata=None)
+
+    models = TextOnlyFlakyModels()
+    adapter = GeminiAdapter(
+        api_key="test-key",
+        client_factory=lambda: SimpleNamespace(models=models),
+        frame_extractor=_frames,
+        rate_limit_max_retries=1,
+        sleep_fn=sleeps.append,
+    )
+    assert adapter.propose(_request(tmp_path)) == []
+    assert models.calls == 2
+    assert len(sleeps) == 1
+    assert adapter.last_diagnostics["provider_requests"] == 2
+    assert adapter.last_diagnostics["rate_limit_retries"] == 1
+    assert adapter.last_diagnostics["token_usage"] == {}
 
 
 def test_job_interrupted_during_rate_limit_backoff_propagates(tmp_path: Path) -> None:

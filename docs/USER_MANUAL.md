@@ -18,8 +18,7 @@
 
 Open the search and choose **Run on N new videos**. Return to the tab to refresh the count after an upload.
 The search keeps its prompt, model and review queue. It skips videos already included. Searches with an explicit
-selection and older searches without a recorded scope only accept later uploads. If the original settings are
-unavailable, start a new search. Elapsed time includes idle time between runs.
+selection and older searches without a recorded scope only accept later uploads. If the original settings are unavailable, start a new search. Elapsed time covers the currently linked jobs and includes idle time between runs; earlier attempts replaced by a manual retry are excluded.
 
 ### Give people access to a dataset
 

@@ -140,6 +140,7 @@ async function main() {
         assert.ok(options.some(t => /mock/i.test(t)), JSON.stringify(options));
         assert.ok(options.some((v) => /mock \(test\)/i.test(v)), 'the mock adapter is labelled as a test option');
         assert.doesNotMatch(await page.locator('body').innerText(), /random synthetic placeholders/i);
+        assert.match(await page.locator('body').innerText(), /without analysing video/i);
         let refineBody = null;
         await page.route('**/api/v1/prompts/refine', async route => {
           refineBody = route.request().postDataJSON();
@@ -268,6 +269,7 @@ async function main() {
         await page.getByText('Export format', { exact: true }).waitFor();
         await overflow(page, `${viewport.label} export page`);
         assert.match(await page.locator('body').innerText(), /Mock items in exports/i);
+        assert.match(await page.locator('body').innerText(), /MOCK items: random synthetic intervals for UI\/workflow testing/);
         await page.getByRole('radio', { name: /THUMOS-style CSV/ }).click();
         const reqP = page.waitForRequest(r => r.method() === 'POST' && /\/datasets\/\d+\/exports$/.test(new URL(r.url()).pathname));
         await page.getByRole('button', { name: 'Create export', exact: true }).click();

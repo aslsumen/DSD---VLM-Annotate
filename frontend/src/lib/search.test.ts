@@ -13,6 +13,8 @@ import {
   extendActionLabel,
   newVideosMessage,
   historySearchStatus,
+  jobRowDetail,
+  PARTIAL_PREVIEW_WARNING,
 } from "./search";
 
 function job(overrides: Partial<Job>): Job {
@@ -221,5 +223,45 @@ describe("historySearchStatus", () => {
     expect(historySearchStatus({ status: "failed", failed_videos: 2 })).toBe("incomplete");
     expect(historySearchStatus({ status: "done", failed_videos: 0, canceled_videos: 0 })).toBe("done");
     expect(historySearchStatus({ status: "partial", failed_videos: 1, canceled_videos: 1 })).toBe("partial");
+  });
+});
+
+describe("jobRowDetail", () => {
+  it("hides raw error codes on canceled rows", () => {
+    expect(
+      jobRowDetail("canceled", { error_code: "JOB_CANCELED", error_message: "Job canceled" }, { error_message: "Job canceled" }),
+    ).toBeNull();
+  });
+
+  it("shows readable failure details on failed and incomplete rows", () => {
+    expect(
+      jobRowDetail("failed", { error_code: "ADAPTER_ERROR", error_message: "Quota project denied" }, { error_message: null }),
+    ).toEqual({ text: "Quota project denied", title: "Quota project denied", tone: "danger" });
+    expect(
+      jobRowDetail("failed", { error_code: "ADAPTER_ERROR", error_message: null }, { error_message: null }),
+    ).toEqual({ text: "ADAPTER_ERROR", title: "ADAPTER_ERROR", tone: "danger" });
+    expect(
+      jobRowDetail("incomplete", undefined, { error_message: "Worker exited unexpectedly" }),
+    ).toEqual({ text: "Worker exited unexpectedly", title: "Worker exited unexpectedly", tone: "warning" });
+  });
+
+  it("shows a visible warning for succeeded/done jobs with CLIP_EXTRACTION_PARTIAL or warnings", () => {
+    expect(
+      jobRowDetail(
+        "succeeded",
+        { error_code: "CLIP_EXTRACTION_PARTIAL", error_message: "2/5 preview clips could not be extracted" },
+        { error_message: null },
+      ),
+    ).toEqual({
+      text: PARTIAL_PREVIEW_WARNING,
+      title: "2/5 preview clips could not be extracted",
+      tone: "warning",
+    });
+    expect(
+      jobRowDetail("done", { error_code: "CLIP_EXTRACTION_PARTIAL", error_message: null }, { error_message: null }),
+    ).toEqual({ text: PARTIAL_PREVIEW_WARNING, title: "CLIP_EXTRACTION_PARTIAL", tone: "warning" });
+    expect(
+      jobRowDetail("succeeded", { error_code: null, error_message: null }, { error_message: null }),
+    ).toBeNull();
   });
 });

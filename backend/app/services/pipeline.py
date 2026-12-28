@@ -616,6 +616,10 @@ def _record_candidate_diagnostics(
     )
     worker_ranked_count = len(created)
     token_usage = adapter_diagnostics.get("token_usage")
+    raw_retries = adapter_diagnostics.get("rate_limit_retries")
+    rate_limit_retries = (
+        raw_retries if isinstance(raw_retries, int) and not isinstance(raw_retries, bool) else None
+    )
     diagnostics: dict[str, Any] = {
         "provider_raw_count": provider_raw_count,
         "adapter_validated_count": adapter_validated_count,
@@ -626,18 +630,22 @@ def _record_candidate_diagnostics(
         "provider_requests": adapter_diagnostics.get("provider_requests"),
         "token_usage": token_usage if isinstance(token_usage, dict) else {},
     }
+    if rate_limit_retries is not None:
+        diagnostics["rate_limit_retries"] = rate_limit_retries
     # Keep the adapter's last diagnostics consistent for callers/tests that inspect it.
     adapter_diagnostics["worker_ranked_count"] = worker_ranked_count
     job.diagnostics_json = json.dumps(diagnostics, sort_keys=True, separators=(",", ":"))
     logger.info(
         "candidate_proposal_diagnostics job_id=%s adapter=%s provider_raw_count=%d "
-        "adapter_validated_count=%d worker_ranked_count=%d provider_requests=%s token_usage=%s",
+        "adapter_validated_count=%d worker_ranked_count=%d provider_requests=%s "
+        "rate_limit_retries=%s token_usage=%s",
         job.id,
         diagnostics["adapter_name"],
         provider_raw_count,
         adapter_validated_count,
         worker_ranked_count,
         diagnostics["provider_requests"],
+        diagnostics.get("rate_limit_retries"),
         diagnostics["token_usage"],
         extra={"candidate_diagnostics": diagnostics},
     )

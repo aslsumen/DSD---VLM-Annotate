@@ -185,3 +185,31 @@ def test_canceled_export_job_can_be_restarted(client, worker) -> None:
     ready = client.get(f"/api/v1/exports/{export_id}").json()
     assert ready["status"] == "ready" and ready["item_count"] == len(candidates)
     assert ready["has_file"] is True
+
+
+def test_elapsed_seconds_uses_only_currently_linked_jobs_after_retry(client, worker) -> None:
+    from datetime import timedelta
+
+    from app.models import ProcessingJob
+
+    dataset = _create_dev_dataset(client, "Elapsed after retry")
+    _upload_dataset_video(client, dataset["id"], "one.mp4")
+    search = _launch_search(client, dataset["id"])
+    old_job_id = next(iter(_job_by_video(search["id"]).values()))
+
+    assert client.post(f"/api/v1/jobs/{old_job_id}/cancel").status_code == 200
+    assert client.post(f"/api/v1/datasets/{dataset['id']}/searches/{search['id']}/retry").status_code == 202
+    assert worker.run_once() is True
+
+    new_job_id = next(iter(_job_by_video(search["id"]).values()))
+    assert new_job_id != old_job_id
+    with db.SessionLocal() as session:
+        old_job = session.get(ProcessingJob, old_job_id)
+        new_job = session.get(ProcessingJob, new_job_id)
+        assert new_job.started_at is not None and new_job.finished_at is not None
+        old_job.started_at = new_job.started_at - timedelta(minutes=10)
+        new_job.finished_at = new_job.started_at + timedelta(seconds=12)
+        session.commit()
+
+    detail = _search_detail(client, search["id"])
+    assert detail["elapsed_seconds"] == 12.0

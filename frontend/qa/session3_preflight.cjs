@@ -378,6 +378,7 @@ async function main() {
       const nText = await n.page.locator('body').innerText();
       assert.ok(optionsText.some((v) => /mock \(test\)/i.test(v)), 'the mock adapter is labelled as a test option');
       assert.doesNotMatch(nText, /random synthetic placeholders/i);
+      assert.match(nText, /without analysing video/i);
       assert.ok(await n.page.getByRole('button', { name: 'Improve prompt', exact: true }).isVisible());
       assert.ok(await n.page.locator('#search-instructions').isVisible());
       await overflowCheck(n.page, 'new search');
@@ -560,7 +561,9 @@ async function main() {
       const text = await t.page.locator('body').innerText();
       for (const required of [
         'OpenLABEL 1.0.0', 'ActivityNet', 'THUMOS', 'label_polarity: "negative"',
-        'Mock items in exports', 'Review consolidation · future Verifier extension point',
+        'Mock items in exports',
+        'MOCK items: random synthetic intervals for UI/workflow testing — not real AI detection.',
+        'Review consolidation · future Verifier extension point',
         'latest saved verdict', 'future Verifier adjudication role',
       ]) assert.ok(text.includes(required), `export missing: ${required}`);
       assert.equal(await t.page.getByRole('radio', { name: /^OpenLABEL 1\.0\.0 bundle/ }).getAttribute('aria-checked'), 'true');

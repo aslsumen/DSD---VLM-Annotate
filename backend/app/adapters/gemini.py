@@ -5,9 +5,10 @@ not upload the whole video and hope for the best.  It samples small JPEG frames
 (1 fps by default, max side 512 px ≈ 258 tokens per image), sends a bounded
 batch of frames per ``generateContent`` call, and gives the model the frame
 timestamps.  A short video therefore costs one request and roughly
-``frames * 258`` input tokens, leaving room under the 1M TPM / 1,500 RPD free
-tier.  The SDK is imported lazily; without ``GEMINI_API_KEY`` the adapter reports
-itself unavailable and the mock adapter remains the default.
+``frames * 258`` input tokens, staying within typical free-tier TPM limits
+(250K-1M TPM depending on model/account, 1,500 RPD).  The SDK is imported lazily;
+without ``GEMINI_API_KEY`` the adapter reports itself unavailable and the mock
+adapter remains the default.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from . import (
     AdapterUnavailable,
     InvalidProposal,
     JobInterrupted,
+    NonRetryableAdapterError,
     ProposalRequest,
     ProposedInterval,
 )
@@ -54,23 +56,51 @@ _RETRY_DELAY_FIELD = re.compile(r"""['"]retryDelay['"]\s*:\s*['"](\d+(?:\.\d+)?)
 IMAGE_TOKENS = 258
 
 
+# Leading HTTP status code in stringified exceptions without a `.code` attribute
+# (e.g. "403 Permission denied...", "HTTP 400 Invalid value 429 for parameter").
+_LEADING_HTTP_CODE = re.compile(r"^\s*(?:HTTP(?:/\d\.\d)?\s+)?([1-5]\d{2})(?=[\s:.,-]|$)", re.IGNORECASE)
 # Whole phrases only: a bare "rate" also matches "generateContent" and "temperature",
 # which would make permanent errors wait through every retry.
 _RATE_LIMIT_TEXT = re.compile(r"\b429\b|resource_exhausted|quota|rate[ _-]?limit|too many requests")
 
 
+def _http_status_code(exc: Exception) -> int | None:
+    """Return an authoritative HTTP status code when the exception carries one."""
+    for attr in ("code", "status_code"):
+        value = getattr(exc, attr, None)
+        if isinstance(value, int) and not isinstance(value, bool) and 100 <= value <= 599:
+            return value
+    match = _LEADING_HTTP_CODE.match(str(exc))
+    if match:
+        return int(match.group(1))
+    return None
+
+
 def _is_rate_limit_error(exc: Exception) -> bool:
-    code = getattr(exc, "code", None)
-    if code == 429:
-        return True
+    code = _http_status_code(exc)
+    if code is not None:
+        return code == 429
     text = str(exc).lower()
     return _RATE_LIMIT_TEXT.search(text) is not None
 
 
+def _is_permanent_client_error(exc: Exception) -> bool:
+    """True for non-retryable 4xx responses (excluding 408 timeout and 429 rate limit)."""
+    code = _http_status_code(exc)
+    return code is not None and 400 <= code < 500 and code not in (408, 429)
+
+
 def _parse_retry_delay_seconds(message: str, attempt: int) -> float:
-    """Parse provider retry hints with a 2 s safety cushion for TPM refill."""
+    """Parse provider retry hints with a 2 s safety cushion for TPM refill.
+
+    Precedence (first matching hint wins, then ``delay + 2.0`` clamped to ``[5.0, 90.0]``):
+      1. Structured ``retryDelay`` field (e.g. ``{"retryDelay": "60s"}``)
+      2. Free-text seconds hint (``Please retry in Xs``)
+      3. Free-text milliseconds hint (``Please retry in Xms``)
+      4. Backoff fallback (``min(90.0, 35.0 * (attempt + 1))``)
+    """
     delay: float | None = None
-    if (match := _RETRY_IN_SECONDS.search(message)) or (match := _RETRY_DELAY_FIELD.search(message)):
+    if (match := _RETRY_DELAY_FIELD.search(message)) or (match := _RETRY_IN_SECONDS.search(message)):
         delay = float(match.group(1))
     elif match := _RETRY_IN_MS.search(message):
         delay = float(match.group(1)) / 1000.0
@@ -319,6 +349,7 @@ class GeminiAdapter:
             "adapter_validated_count": 0,
             "worker_ranked_count": 0,
             "adapter_batches": 0,
+            "succeeded_batches": 0,
             "provider_requests": 0,
             "rate_limit_retries": 0,
         }
@@ -337,6 +368,8 @@ class GeminiAdapter:
                 if request.progress:
                     request.progress(fraction)
                 for attempt in range(self.rate_limit_max_retries + 1):
+                    self.last_requests += 1
+                    self.last_diagnostics["provider_requests"] = self.last_requests
                     try:
                         parsed, usage = self._generate_batch(
                             client, genai_types, batch, request.action_text
@@ -360,7 +393,7 @@ class GeminiAdapter:
                         self._sleep_cooperative(delay, request.progress, fraction)
                 events.extend(parsed)
                 self.last_diagnostics["provider_raw_count"] += len(parsed)
-                self.last_requests += 1
+                self.last_diagnostics["succeeded_batches"] += 1
                 for key, value in usage.items():
                     self.last_usage[key] = self.last_usage.get(key, 0) + value
                 processed += len(batch)
@@ -370,7 +403,12 @@ class GeminiAdapter:
             name = type(exc).__name__
             if _is_rate_limit_error(exc):
                 raise AdapterError(f"Gemini quota or rate limit: {name}: {exc}") from exc
+            if _is_permanent_client_error(exc):
+                raise NonRetryableAdapterError(f"Gemini request failed: {name}: {exc}") from exc
             raise AdapterError(f"Gemini request failed: {name}: {exc}") from exc
+        finally:
+            self.last_diagnostics["provider_requests"] = self.last_requests
+            self.last_diagnostics["token_usage"] = dict(self.last_usage)
 
         intervals: list[ProposedInterval] = []
         for event in events:

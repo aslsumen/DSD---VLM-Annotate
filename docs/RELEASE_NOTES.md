@@ -52,10 +52,15 @@ MVP**: no managed cloud deployment, mail transport or full Verifier workflow is 
 
 - Videos can be uploaded as `.mp4`, `.mov`, `.m4v`, `.webm` or `.mkv`; `.mkv` files that Chrome reports as
   `video/matroska` are now accepted.
-- Gemini requests that hit a rate limit wait for the time the provider asks for (at most 90 s) and try again, up to
-  three times per batch. Canceling still works during the wait. Other provider errors fail at once.
-- Search pages show short model names, `Canceling…` / `Retrying…` while an action runs, and the time from first start
-  to last finish. The Mock and Verifier notices were removed from New Search and the dataset page.
+- Gemini requests that hit a rate limit (authoritative HTTP `429`, or text-only rate-limit fallback when no status
+  code is present) wait for the time the provider asks for (structured `retryDelay` preferred over free-text hints, at
+  most 90 s) and try again, up to three times per batch. Canceling still works during the wait. Permanent 4xx errors
+  (such as `400`/`401`/`403`/`404`) fail at once without retries.
+- Search pages show short model names, `Canceling…` / `Retrying…` while an action runs, elapsed time across the
+  current jobs (including idle time; earlier attempts replaced by manual retry are excluded), and visible warnings on
+  succeeded jobs with partial preview clip extraction (`CLIP_EXTRACTION_PARTIAL`). The oversized Mock banner was
+  replaced by a concise one-line disclosure on New Search and Search Progress; the Verifier placeholder note was
+  removed from the dataset page (kept on Export).
 - The Export page no longer slides sideways on phones.
 
 ### Security and configuration (breaking for explicitly open development scripts)

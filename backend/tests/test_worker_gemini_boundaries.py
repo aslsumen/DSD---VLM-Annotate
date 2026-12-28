@@ -109,3 +109,39 @@ def test_worker_telemetry_distinguishes_adapter_drop_from_worker_ranking(
     assert diagnostics["adapter_validated_count"] == 12
     assert diagnostics["worker_ranked_count"] == 12
     assert fake.last_diagnostics["worker_ranked_count"] == 12
+
+
+def test_worker_persists_integer_rate_limit_retries_only(client, worker, monkeypatch) -> None:
+    proposals = [ProposedInterval(start_seconds=1.0, end_seconds=2.0, score=0.9)]
+    fake = ExhaustiveBoundaryAdapter(
+        proposals, provider_raw_count=1, adapter_validated_count=1
+    )
+
+    orig_propose = fake.propose
+
+    def propose_with_retries(request):
+        out = orig_propose(request)
+        fake.last_diagnostics["provider_requests"] = 3
+        fake.last_diagnostics["rate_limit_retries"] = 2
+        return out
+
+    fake.propose = propose_with_retries
+    monkeypatch.setattr("app.worker.get_adapter", lambda name, cfg: fake)
+    _, _, _, job = _ready(client)
+
+    assert worker.run_once() is True
+    diagnostics = client.get(f"/api/v1/jobs/{job['id']}").json()["diagnostics"]
+    assert diagnostics["provider_requests"] == 3
+    assert diagnostics["rate_limit_retries"] == 2
+
+    # Non-int / bool values must not be persisted as rate_limit_retries.
+    def propose_with_bool_retries(request):
+        out = orig_propose(request)
+        fake.last_diagnostics["rate_limit_retries"] = True
+        return out
+
+    fake.propose = propose_with_bool_retries
+    _, _, _, job2 = _ready(client)
+    assert worker.run_once() is True
+    diagnostics2 = client.get(f"/api/v1/jobs/{job2['id']}").json()["diagnostics"]
+    assert "rate_limit_retries" not in diagnostics2

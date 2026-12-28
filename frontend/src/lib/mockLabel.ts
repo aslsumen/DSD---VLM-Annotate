@@ -1,6 +1,14 @@
 /** User-facing label for the test adapter. */
 export const MOCK_ADAPTER_LABEL = "Mock (test)";
 
+/** Exact descriptive line written by the backend export README (pipeline.py). */
+export const MOCK_EXPORT_NOTICE =
+  "MOCK items: random synthetic intervals for UI/workflow testing — not real AI detection.";
+
+/** Concise inline disclosure shown on search setup and status views when mock is active. */
+export const MOCK_ADAPTER_DISCLOSURE =
+  "Generates synthetic placeholder intervals for workflow testing without analysing video.";
+
 export function isMockAdapter(name: string | null | undefined): boolean {
   return name === "mock";
 }

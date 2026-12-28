@@ -3,6 +3,10 @@
   "date": "2026-12-21",
   "issue": "https://github.com/aslsumen/DSD---VLM-Annotate/issues/120",
   "base_commit": "55061ee",
+  "notes": [
+    "Historical 2026-12-21 acceptance runs were collected against base_commit 55061ee (pre-merge revision) before later Gemini HTTP status-code error-classification, permanent 4xx non-retryable, and telemetry fixes; long-video benchmarks were not re-run on subsequent heads.",
+    "In ws3_gemini_1fps_gamebook_post_fix (pre-telemetry-fix), provider_requests recorded succeeded batches only rather than total HTTP attempts including rate_limit_retries (total attempts were cs106a_10m=1, cs106a_20m=3, cs106a_30m=5)."
+  ],
   "environments": {
     "gpu_host": "gamebook (WSL2 Ubuntu, NVIDIA GeForce RTX 3070 Laptop GPU 8192 MiB, torch 2.8.0+cu128, flash_attn 2.8.3.post2, causal_conv1d 1.7.0, dev_low_vram 5GiB GPU / 12GiB CPU)",
     "gemini_model": "gemini-3.5-flash-lite",

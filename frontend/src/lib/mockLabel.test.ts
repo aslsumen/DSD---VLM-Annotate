@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { adapterDisplayName, adapterOptionLabel, isMockAdapter, MOCK_ADAPTER_LABEL } from "./mockLabel";
+import {
+  adapterDisplayName,
+  adapterOptionLabel,
+  isMockAdapter,
+  MOCK_ADAPTER_DISCLOSURE,
+  MOCK_ADAPTER_LABEL,
+  MOCK_EXPORT_NOTICE,
+} from "./mockLabel";
 
 describe("mock adapter labelling", () => {
   it("uses the clean Mock (test) label", () => {
@@ -8,6 +15,13 @@ describe("mock adapter labelling", () => {
     expect(adapterOptionLabel("mock", "1.0.0")).toBe("Mock (test)");
     expect(isMockAdapter("mock")).toBe(true);
     expect(isMockAdapter("gemini")).toBe(false);
+  });
+
+  it("keeps the export notice aligned with the backend export README", () => {
+    expect(MOCK_EXPORT_NOTICE).toBe(
+      "MOCK items: random synthetic intervals for UI/workflow testing — not real AI detection.",
+    );
+    expect(MOCK_ADAPTER_DISCLOSURE).toContain("without analysing video");
   });
 
   it("keeps real adapters labelled cleanly without duplicated prefixes", () => {

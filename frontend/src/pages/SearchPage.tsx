@@ -9,12 +9,12 @@ import { ErrorNotice, Frame, Loading, Notice, PageHeader, ProgressBar, SearchChi
 import { api, toApiError, type ApiError } from "../lib/api";
 import { formatDateTime, formatDuration, percent } from "../lib/format";
 import { useApiData, useStatusPolling } from "../lib/hooks";
-import { adapterDisplayName } from "../lib/mockLabel";
+import { adapterDisplayName, MOCK_ADAPTER_DISCLOSURE, MOCK_ADAPTER_LABEL } from "../lib/mockLabel";
 import { loadSearch } from "../lib/operations";
 import { stageHeadline } from "../lib/stages";
 import {
-  countReview, hiddenCandidates, candidateCount, extendActionLabel, isActive, newVideosMessage, partialLoadMessage,
-  retryActionLabel, summarizeSearch,
+  countReview, hiddenCandidates, candidateCount, extendActionLabel, isActive, jobRowDetail,
+  newVideosMessage, partialLoadMessage, retryActionLabel, summarizeSearch,
 } from "../lib/search";
 import { useSession } from "../lib/session";
 import type { Job } from "../types";
@@ -226,10 +226,15 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
           ) : null}
           {terminal && (search.elapsed_seconds ?? 0) > 0 ? (
             <span className="muted small tabular">
-              · {formatDuration(search.elapsed_seconds)} from first start to last finish
+              · {formatDuration(search.elapsed_seconds)} elapsed across current jobs (includes idle time)
             </span>
           ) : null}
         </div>
+        {summary.adapters.includes("mock") ? (
+          <p className="muted small" role="note">
+            <strong>{MOCK_ADAPTER_LABEL}:</strong> {MOCK_ADAPTER_DISCLOSURE}
+          </p>
+        ) : null}
         {status === "queued" ? (
           <>
             <h3>Waiting in the queue</h3>
@@ -247,7 +252,7 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
             </div>
             <ProgressBar value={summary.progress} label="Search progress" thick />
             <div className="muted small tabular">
-              {search.done_videos} of {search.total_videos} videos processed · {formatDuration(search.elapsed_seconds ?? 0)} since the first job started (including idle time)
+              {search.done_videos} of {search.total_videos} videos processed · {formatDuration(search.elapsed_seconds ?? 0)} elapsed across current jobs (includes idle time)
             </div>
             <p className="muted small">
               You can leave this page. Processing continues in the background.
@@ -329,6 +334,7 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
                 const open = expanded.has(row.id);
                 const detailId = `stages-${row.id}`;
                 const headline = job ? stageHeadline(job) : null;
+                const detail = jobRowDetail(outcome, job, row);
                 return (
                   <Fragment key={row.id}>
                     <tr>
@@ -346,9 +352,13 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
                         >
                           {label}
                         </span>
-                        {outcome === "failed" && (job?.error_message || job?.error_code) ? (
-                          <div className="muted small truncate" title={job?.error_message ?? job?.error_code ?? undefined}>
-                            {job?.error_message || job?.error_code}
+                        {detail ? (
+                          <div
+                            className="muted small"
+                            role={detail.tone === "warning" ? "note" : undefined}
+                            title={detail.title}
+                          >
+                            {detail.text}
                           </div>
                         ) : null}
                       </td>

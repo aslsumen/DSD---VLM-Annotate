@@ -4,7 +4,7 @@ import { ErrorNotice, Frame, Loading, Notice, PageHeader } from "../components/u
 import { ApiError, api, toApiError } from "../lib/api";
 import { useApiData, useStatusPolling } from "../lib/hooks";
 import { prepareSearch } from "../lib/operations";
-import { adapterOptionLabel } from "../lib/mockLabel";
+import { adapterOptionLabel, isMockAdapter, MOCK_ADAPTER_DISCLOSURE } from "../lib/mockLabel";
 import { buildRefinePayload, REFINE_TIMEOUT_MS, refineTimeoutError } from "../lib/promptRefine";
 import { navigate } from "../lib/router";
 import { promptTitle } from "../lib/search";
@@ -298,6 +298,11 @@ export function NewSearchPage({ datasetId }: { datasetId: number }) {
                 </option>
               ))}
             </select>
+            {isMockAdapter(chosenAdapter) ? (
+              <span className="muted small" role="note">
+                {MOCK_ADAPTER_DISCLOSURE}
+              </span>
+            ) : null}
             {hasUnavailableRealAdapter ? (
               <span className="muted small">
                 Unavailable models require server configuration.
