@@ -8,6 +8,7 @@
 import type {
   AdminBenchmarks,
   Dataset,
+  DatasetStats,
   Search,
   SearchDetail,
   SearchInput,
@@ -17,6 +18,8 @@ import type {
   Candidate,
   DatasetExport,
   DatasetMember,
+  EmailService,
+  EmailTestResult,
   ExportCreated,
   Health,
   InvitationCreated,
@@ -349,6 +352,10 @@ export const api = {
   getHealth: (signal?: AbortSignal): Promise<Health> =>
     request<Health>("/health", { signal }),
 
+  /** The same public route for signed-out pages: sends no session token. */
+  getPublicHealth: (signal?: AbortSignal): Promise<Health> =>
+    request<Health>("/health", { signal, token: "", expectedStatus: 200 }),
+
   listAdapters: (signal?: AbortSignal): Promise<AdaptersResponse> =>
     request<AdaptersResponse>("/adapters", { signal }),
 
@@ -357,9 +364,17 @@ export const api = {
 
   listDatasets: (signal?: AbortSignal) => request<Dataset[]>("/datasets", { signal }),
 
+  datasetStats: (signal: AbortSignal) => request<DatasetStats[]>("/datasets/stats", { signal }),
+
   getDataset: (id: number, signal?: AbortSignal) => request<Dataset>(`/datasets/${id}`, { signal }),
 
   createDataset: (name: string) => request<Dataset>("/datasets", { method: "POST", body: { name } }),
+
+  /** Deletes the dataset with its videos, searches, candidates, review decisions and exports. */
+  deleteDataset: (id: number, etag: string, videos: number, searches: number): Promise<void> =>
+    request<void>(`/datasets/${id}?expected_videos=${videos}&expected_searches=${searches}`, {
+      method: "DELETE", headers: { "If-Match": etag },
+    }),
 
   async listSearches(datasetId: number, signal?: AbortSignal): Promise<Search[]> {
     const searches: Search[] = [];
@@ -382,7 +397,8 @@ export const api = {
       method: "POST", body: input, headers: { "Idempotency-Key": key },
     }),
 
-  changeSearch: (datasetId: number, id: number, operation: "cancel" | "retry") =>
+  /** `extend` runs the search on the dataset's videos it has not covered yet (DS-7). */
+  changeSearch: (datasetId: number, id: number, operation: "cancel" | "retry" | "extend") =>
     request<SearchDetail>(`/datasets/${datasetId}/searches/${id}/${operation}`, { method: "POST" }),
 
   /**
@@ -546,9 +562,24 @@ export const api = {
 
   listUsers: (signal?: AbortSignal): Promise<User[]> => request<User[]>("/auth/users", { signal }),
 
+  /** Administrator only (USR-7): change an account's global role or (de)activate it. */
+  updateUser: (userId: number, changes: { role?: UserRole; is_active?: boolean }): Promise<User> =>
+    request<User>(`/auth/users/${userId}`, { method: "PATCH", body: changes }),
+
   /** Admin-only verified benchmarks + plug-and-play adapter evaluation contract. */
   getAdminBenchmarks: (signal?: AbortSignal): Promise<AdminBenchmarks> =>
     request<AdminBenchmarks>("/admin/benchmarks", { signal }),
+
+  /** Administrator Email page: delivery settings (read-only) and the outbox. */
+  getEmailService: (signal?: AbortSignal): Promise<EmailService> =>
+    request<EmailService>("/admin/email", { signal }),
+
+  /** Sends one email now, bypassing the queue; errors carry a safe diagnostic. */
+  sendTestEmail: (to: string): Promise<EmailTestResult> =>
+    request<EmailTestResult>("/admin/email/test", { method: "POST", body: { to } }),
+
+  clearFailedEmails: (): Promise<{ removed: number }> =>
+    request<{ removed: number }>("/admin/email/failed", { method: "DELETE" }),
 
   /**
    * Probe used at start-up: succeeds when the deployment does not require a

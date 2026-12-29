@@ -11,7 +11,8 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from ..access import enforce_candidate_access
+from ..access import enforce_candidate_access, lock_dataset
+from ..db import reserve_sqlite_writer
 from ..deps import (
     Principal,
     extractor_dep,
@@ -111,6 +112,28 @@ def _candidate_or_404(session: Session, candidate_id: int) -> Candidate:
     if candidate is None:
         raise ApiError(404, "CANDIDATE_NOT_FOUND", f"candidate {candidate_id} does not exist")
     return candidate
+
+
+def _hold_review_scope(session: Session, candidate: Candidate) -> None:
+    """Keep the candidate's dataset from being deleted until this review write commits.
+
+    The caller reserves the SQLite writer before its first read, so a dataset
+    deletion is either fully visible to the request (404) or waits for it. On
+    PostgreSQL this takes the shared dataset lock every dataset writer takes; a
+    deletion that committed after the candidate was read surfaces here as 404
+    instead of a foreign key error at insert time.
+    """
+    video = session.get(Video, candidate.video_id)
+    if video is None or video.dataset_id is None:
+        return
+    try:
+        lock_dataset(session, video.dataset_id)
+    except ApiError as exc:
+        if exc.code != "DATASET_NOT_FOUND":
+            raise
+        raise ApiError(
+            404, "CANDIDATE_NOT_FOUND", f"candidate {candidate.id} does not exist"
+        ) from exc
 
 
 def _clock_condition(principal: Principal):
@@ -287,8 +310,10 @@ def upsert_annotation(
     session: Session = Depends(get_db),
 ) -> CandidateOut:
     """Create or update *this reviewer's* decision; other reviewers are untouched."""
+    reserve_sqlite_writer(session)
     candidate = _candidate_or_404(session, candidate_id)
     enforce_candidate_access(session, principal, candidate)
+    _hold_review_scope(session, candidate)
     video = session.get(Video, candidate.video_id)
     if video is None:
         raise ApiError(409, "VIDEO_MISSING", "the candidate's video no longer exists")
@@ -407,8 +432,10 @@ def delete_annotation(
     session: Session = Depends(get_db),
 ) -> Response:
     """Clear only *this reviewer's* decision; decisions by others stay intact."""
+    reserve_sqlite_writer(session)
     candidate = _candidate_or_404(session, candidate_id)
     enforce_candidate_access(session, principal, candidate)
+    _hold_review_scope(session, candidate)
     annotation = viewer_annotation(session, candidate_id, principal)
     _enforce_review_ownership(session, principal, candidate, annotation)
     expected = _if_match_token(if_match)

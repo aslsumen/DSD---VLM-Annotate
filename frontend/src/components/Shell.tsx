@@ -37,7 +37,7 @@ export function useTheme(): [Theme, () => void] {
   return [theme, () => setTheme((current) => (current === "dark" ? "light" : "dark"))];
 }
 
-function section(route: Route): "datasets" | "export" | "users" | "benchmarks" | null {
+function section(route: Route): "datasets" | "export" | "users" | "benchmarks" | "email" | null {
   switch (route.name) {
     case "datasets":
     case "dataset":
@@ -51,6 +51,8 @@ function section(route: Route): "datasets" | "export" | "users" | "benchmarks" |
       return "users";
     case "benchmarks":
       return "benchmarks";
+    case "email":
+      return "email";
     default:
       return null;
   }
@@ -129,7 +131,10 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
               <NavLink to="#/export" icon="export" label="Export" active={active === "export"} />
               <NavLink to="#/users" icon="users" label="Users" active={active === "users"} />
               {session.role === "administrator" ? (
-                <NavLink to="#/benchmarks" icon="chart" label="Benchmarks" active={active === "benchmarks"} />
+                <>
+                  <NavLink to="#/benchmarks" icon="chart" label="Benchmarks" active={active === "benchmarks"} />
+                  <NavLink to="#/email" icon="mail" label="Email" active={active === "email"} />
+                </>
               ) : null}
             </>
           ) : null}

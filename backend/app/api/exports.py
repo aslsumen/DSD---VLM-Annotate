@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..access import enforce_export_access
+from ..access import enforce_export_access, lock_dataset
 from ..config import Settings
 from ..deps import (
     Principal,
@@ -61,8 +61,6 @@ def create_export(
         max_attempts=settings.worker_max_attempts,
     )
     session.commit()
-    session.refresh(export)
-    session.refresh(job)
     return ExportCreated(export=_export_out(export, storage), job=JobOut.model_validate(job))
 
 
@@ -95,7 +93,7 @@ def create_dataset_export(
     storage: LocalStorage = Depends(storage_dep),
     settings: Settings = Depends(settings_dep),
 ) -> ExportCreated:
-    dataset = _get_dataset_or_404(session, dataset_id)
+    dataset = lock_dataset(session, dataset_id)
     _require_access(session, principal, dataset)
     # A repeated click or a second tab joins the export already being built.
     pending = session.scalar(
@@ -121,8 +119,6 @@ def create_dataset_export(
         max_attempts=settings.worker_max_attempts,
     )
     session.commit()
-    session.refresh(export)
-    session.refresh(job)
     return ExportCreated(export=_export_out(export, storage), job=JobOut.model_validate(job))
 
 

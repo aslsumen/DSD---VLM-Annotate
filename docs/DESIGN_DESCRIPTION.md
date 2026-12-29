@@ -29,7 +29,7 @@ Six external entities, two of them still unresolved:
 | Vision-language model | Detect events from a prompt: commercial API (Gemini) or open-source (VideoJev-4B/Qwen) | VideoJev-4B is integrated as the first real detector ([ADR-0007](decisions/ADR-0007-videojev-zero-shot-grounding-adapter.md)); Gemini verify exists but is off in the product adapter; Qwen-VL is a stub |
 | Compute | Runs or calls the model: GPU server, 12 GB laptop, or API | **Open** — 12 GB laptops offered, remote access TBD |
 | Server + database hosting | Hosts the app, videos, annotations | **Open** — customer vs university |
-| Email service | Invitations and password resets | **Open** — SMTP vs transactional provider |
+| Email service | Invitations and password resets | **SMTP, provided and configured by the deploying organisation** (2026-12-22): the app ships no mail server; `VLM_EMAIL_BACKEND=smtp` plus `VLM_SMTP_*`, a `console` backend for development and a custom-sender hook for HTTP providers. Emails are queued in `email_outbox` and sent by the worker (INSTALLATION_MANUAL §5.3) |
 | Video datasets | Test and real footage | Public datasets selected (see `MODEL_EVALUATION.md`) |
 | Downstream training | Consumes exported JSON | Customer side, not built |
 
@@ -262,7 +262,7 @@ is documented in `docs/API_CONTRACTS.md`; it will be migrated, not maintained in
 | Auth scheme | http-only cookie session / JWT bearer | Team (Sprint 3 planning) |
 | Stack migration | keep DB-queue + SQLite + local storage for MVP, or move to Celery/Redis/Postgres/MinIO | Team capacity |
 | Review flags in DB | store `needs_review`/reasons or engine-only | Team |
-| Email service | SMTP host vs provider | Hosting |
+| Email service | ~~SMTP host vs provider~~ **Closed 2026-12-22:** SMTP, configured by the customer | Team / PO |
 | Session limits | 2 h / 5 attempts / 15 min | Customer |
 | Require `If-Match` on edits of an existing decision (`428` if missing) | after the Beta demo | Review UI sending the header |
 | KPI targets | proposed values | Customer |

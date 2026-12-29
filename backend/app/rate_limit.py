@@ -26,6 +26,7 @@ LIMITED_PATHS: frozenset[str] = frozenset(
         "/api/v1/auth/password-reset/request",
         "/api/v1/auth/password-reset/confirm",
         "/api/v1/prompts/refine",
+        "/api/v1/admin/email/test",
     }
 )
 

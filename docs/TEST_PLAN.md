@@ -66,7 +66,7 @@ Safety notes for test runs:
 | Backend core | `backend/tests/test_validation.py`, `test_storage.py`, `test_storage_gc.py`, `test_frames.py`, `test_frame_index.py`, `test_frame_cut_groundtruth.py`, `test_timebase_vfr.py` | Timestamp/frame math, upload/range/storage/GC invariants |
 | Backend lifecycle | `test_api_projects.py`, `test_api_videos.py`, `test_flow.py`, `test_worker.py`, `test_lease.py`, `test_delete_action.py`, `test_job_stages.py`, `test_phase4_progress_controls.py`, `test_canceled_search_display.py`, `test_searches.py` | Legacy project API (explicit open profile), jobs/leases/heartbeats, searches/fan-out, progressive review, cancel/restart and idempotency |
 | Review & exports | `test_review_reversible.py`, `test_review_ownership.py`, `test_independent_annotations.py`, `test_review_filters.py`, `test_review_integrity_migration.py`, `test_annotations_migration.py`, `test_dataset_export.py`, `test_export_formats.py`, `test_export_openlabel.py` | Reversible decisions, independent per-reviewer rows, ETag/412 concurrency, ownership migration, ZIP/manifest/OpenLABEL/ActivityNet/THUMOS and privacy |
-| Auth, datasets, security | `test_auth.py`, `test_auth_refresh_reset.py`, `test_password_reset_links.py`, `test_session_inactivity.py`, `test_media_cookie.py`, `test_datasets.py`, `test_dataset_authz.py`, `test_security.py`, **`test_security_matrix.py`**, **`test_rate_limit.py`** | Sessions/roles/lockout/reset/inactivity, media cookie, dataset membership/roles, full-route matrix, public metadata/docs policy, static API token semantics, sliding-window limits |
+| Auth, datasets, security | `test_auth.py`, `test_auth_refresh_reset.py`, `test_password_reset_links.py`, `test_session_inactivity.py`, `test_user_management.py`, `test_media_cookie.py`, `test_datasets.py`, `test_dataset_authz.py`, `test_security.py`, **`test_security_matrix.py`**, **`test_rate_limit.py`** | Sessions/roles/lockout/reset/inactivity, media cookie, dataset membership/roles, full-route matrix, public metadata/docs policy, static API token semantics, sliding-window limits |
 | Models & benchmarks | `test_videojev.py`, `test_gemini_adapter.py`, `test_prompt_refinement.py`, `test_admin_benchmarks.py`, `test_worker_gemini_boundaries.py` | Adapter registry/availability truthfulness, mock labels, VideoJev/Gemini boundaries, prompt refinement, benchmark snapshot/contract |
 | CLI/paths | `test_cli_and_paths.py` | Runtime path resolution, env-file selection and CLI entry points |
 | Frontend unit | `frontend/src/lib/*.test.ts` (27 files) | Session lifecycle, review bounds/reversal, frames/playback, review drafts, thumbnails/media sessions, candidate paging, routing, benchmark/verifier/export formats, prompt refinement, account/reset API validation |
@@ -96,7 +96,7 @@ Parametrised tests mean collected functions and passed counts differ; quote pyte
 - Full 53-video held-out GPU rerun; 20-minute and 30-minute GPU runs; full 24 GB-class benchmark.
 - Product-footage accuracy (site/warehouse footage) beyond the matched public clips.
 - Multi-browser (Firefox/Edge/Safari) and physical mobile devices; Chromium desktop + emulated 390×844 only.
-- Email transport, SSO/MFA/SCIM, deactivation/role-change flows (`USR-7`), managed production deployment/TLS.
+- Email transport, SSO/MFA/SCIM, managed production deployment/TLS.
 - Distributed rate limiting (the included limiter is per-process), penetration/load certification.
 - Earlier historical test counts in `IMPLEMENTATION_LOG.md` describe the state at their timestamps and are not current.
 

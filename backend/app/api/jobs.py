@@ -6,7 +6,13 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..access import DATASET_WRITE_ROLES, enforce_job_access, filter_visible_jobs
+from ..access import (
+    DATASET_WRITE_ROLES,
+    dataset_for_job,
+    enforce_job_access,
+    filter_visible_jobs,
+    lock_dataset,
+)
 from ..deps import (
     Principal,
     get_current_principal,
@@ -77,6 +83,9 @@ def retry(
 ) -> ProcessingJob:
     job = get_job_or_404(session, job_id)
     enforce_job_access(session, principal, job, allowed_roles=DATASET_WRITE_ROLES)
+    dataset = dataset_for_job(session, job)
+    if dataset is not None:
+        lock_dataset(session, dataset.id)
     return retry_job(session, job)
 
 

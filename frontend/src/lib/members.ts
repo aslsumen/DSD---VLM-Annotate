@@ -1,5 +1,5 @@
 /** Rules of dataset membership and invitations, mirroring the API restrictions. */
-import type { DatasetMember, User, UserRole } from "../types";
+import type { DatasetMember, InvitationCreated, User, UserRole } from "../types";
 import type { ApiError } from "./api";
 
 /** Dataset Administrators may only invite Annotators (`POST /auth/invitations`). */
@@ -9,6 +9,11 @@ export function invitableRoles(viewer: UserRole | null): UserRole[] {
 
 export function invitationLink(location: { origin: string; pathname: string }, token: string): string {
   return `${location.origin}${location.pathname}#/invite/${encodeURIComponent(token)}`;
+}
+
+/** Whether the server queued the invitation email, so the shown link is only a fallback. */
+export function invitationEmailQueued(invitation: Pick<InvitationCreated, "email_delivery">): boolean {
+  return invitation.email_delivery === "queued";
 }
 
 /** Administrators open every dataset; the other roles have to be added to one. */
@@ -51,6 +56,8 @@ export function memberErrorMessage(error: ApiError, email: string): string {
   switch (error.code) {
     case "USER_NOT_FOUND":
       return `No account uses ${email}. Invite this person, then add them once they have created their account.`;
+    case "ACCOUNT_DISABLED":
+      return `${email} is deactivated. An Administrator must reactivate the account before it can be added.`;
     case "MEMBER_EXISTS":
       return `${email} is already a member of this dataset.`;
     case "INVALID_EMAIL":
