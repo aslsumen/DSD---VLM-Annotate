@@ -2,8 +2,8 @@
  * Users (USR-2, USR-4, USR-5; Design Description v1.2, 5.5).
  *
  * Wired to the Sprint 3 auth API: the user list (Administrators only),
- * invitations, role changes and deactivation (USR-7). No mail transport exists
- * yet, so the invitation link is shown once for the inviter to send. Dataset
+ * invitations, role changes and deactivation (USR-7). The invitation is emailed
+ * when the server sends emails; the link is shown once either way. Dataset
  * membership is managed on each dataset page.
  */
 import { useCallback, useState } from "react";

@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import logging
 import secrets
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, Depends, Header, Request, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request, Response, status
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
+from .. import db as db_module
 from ..config import Settings
-from ..db import reserve_sqlite_writer
+from ..db import bounded_lock_wait, is_lock_timeout, reserve_sqlite_writer
 from ..deps import (
     MEDIA_COOKIE,
     Principal,
@@ -44,6 +46,13 @@ from ..security import (
     new_session_token,
     verify_password,
 )
+from ..services.mail import (
+    InvalidRecipient,
+    app_link,
+    discard_link_emails,
+    queue_email,
+    recipient_address,
+)
 
 public_router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -67,10 +76,15 @@ def _is_email(email: str) -> bool:
     )
 
 
-def normalise_email(value: str) -> str:
+def normalise_email(value: str, *, for_delivery: bool = False) -> str:
     email = value.strip().lower()
     if len(email) > 320 or not _is_email(email):
         raise ApiError(422, "INVALID_EMAIL", "a valid email address is required")
+    if for_delivery:
+        try:
+            recipient_address(email)
+        except InvalidRecipient as exc:
+            raise ApiError(422, "INVALID_EMAIL", str(exc)) from None
     return email
 
 
@@ -115,6 +129,101 @@ def _lock_account(session: Session, user_id: int) -> User | None:
     """Read current account state after waiting for any concurrent account change."""
     reserve_sqlite_writer(session)
     return session.get(User, user_id, populate_existing=True, with_for_update=True)
+
+
+def _invalid_credentials() -> ApiError:
+    """The one sign-in failure for unknown emails, wrong passwords and locked accounts."""
+    return ApiError(
+        401,
+        "INVALID_CREDENTIALS",
+        "invalid email or password, or sign-in is blocked for a while after too many failed attempts",
+    )
+
+
+# A sign-in waits this long for a concurrent change to the account or, on SQLite, for
+# any other writer. The transactions it waits for normally last milliseconds.
+SIGN_IN_LOCK_WAIT_SECONDS = 5.0
+
+
+def _verify_for_sign_in(session: Session, email: str, password: str) -> tuple[User, bool]:
+    """Check one password before locking and reload the account under the lock."""
+    # PostgreSQL keeps SET LOCAL through commit. SQLite must restore the pooled
+    # connection's timeout before commit, once we hold the database write lock.
+    with bounded_lock_wait(session, SIGN_IN_LOCK_WAIT_SECONDS):
+        user = session.scalar(select(User).where(User.email == email))
+        checked_hash = user.password_hash if user is not None else DUMMY_PASSWORD_HASH
+        valid = verify_password(password, checked_hash)
+        if user is None:
+            # Unknown emails must wait for SQLite's single writer too.
+            reserve_sqlite_writer(session)
+        else:
+            user = _lock_account(session, user.id)
+
+    if user is None or user.password_hash != checked_hash:
+        session.rollback()
+        raise _invalid_credentials()
+    return user, valid
+
+
+def _stored_failures(user: User) -> list[datetime]:
+    """The readable failure times of the account, oldest first.
+
+    A damaged entry is dropped and the others still count. The next change to the
+    history rewrites the column, which repairs it.
+    """
+    first = user.first_failed_login_at
+    stored = user.additional_failed_login_times
+    failures = [first] if isinstance(first, datetime) else []
+    entries = stored if isinstance(stored, list) else []
+    damaged = (first is not None and not isinstance(first, datetime)) or (
+        stored is not None and not isinstance(stored, list)
+    )
+    for value in entries:
+        try:
+            stamp = datetime.fromisoformat(value)
+            # No offset means UTC, as in every other timestamp column.
+            failures.append(stamp.replace(tzinfo=UTC) if stamp.tzinfo is None else stamp.astimezone(UTC))
+        except (TypeError, ValueError, OverflowError):
+            damaged = True
+    if damaged:
+        logger.warning("user %s: unreadable failed sign-in times ignored", user.id)
+    return sorted(failures)
+
+
+# An account stores at most this many times the threshold. Each backward clock step leaves
+# fewer failures than the threshold in the future, so only repeated steps can fill it.
+FAILURE_HISTORY_FACTOR = 10
+
+
+def _count_failed_login(user: User, settings: Settings, now: datetime) -> None:
+    """Count the failures in (now - window, now], including attempts at identical times.
+
+    A failure dated after ``now`` means the clock moved back, or another server's clock is
+    ahead. It does not count yet, but is kept: it counts once the clock reaches it. Any of
+    them may complete a later window, so none is dropped: a full history locks the account.
+    """
+    cutoff = now - timedelta(minutes=settings.auth_failed_login_window_minutes)
+    history = sorted([*(stamp for stamp in _stored_failures(user) if stamp > cutoff), now])
+    recent = sum(stamp <= now for stamp in history)
+    full = len(history) > FAILURE_HISTORY_FACTOR * settings.auth_max_failed_logins
+    if recent >= settings.auth_max_failed_logins or full:
+        if full:
+            logger.warning("user %s: locked, too many failed sign-ins dated in the future", user.id)
+        _clear_failed_logins(user)
+        user.locked_until = now + timedelta(minutes=settings.auth_lockout_minutes)
+        return
+
+    user.locked_until = None
+    user.failed_login_count = recent
+    user.first_failed_login_at = history[0]
+    user.additional_failed_login_times = [stamp.isoformat() for stamp in history[1:]] or None
+
+
+def _clear_failed_logins(user: User) -> None:
+    user.failed_login_count = 0
+    user.first_failed_login_at = None
+    user.additional_failed_login_times = None
+    user.locked_until = None
 
 
 def _issue_session(session: Session, user: User, hours: int) -> tuple[str, datetime]:
@@ -191,44 +300,37 @@ def login(
 ) -> LoginResponse:
     settings = request.app.state.settings
     email = normalise_email(payload.email)
-    user = session.scalar(select(User).where(User.email == email))
-    now = utcnow()
+    try:
+        user, valid = _verify_for_sign_in(session, email, payload.password)
+        # Password verification and waiting for the account lock can cross a boundary.
+        now = utcnow()
+        if user.locked_until is not None and user.locked_until > now:
+            # Attempts during the block are not counted, so it cannot be extended.
+            raise _invalid_credentials()
+        if not valid:
+            _count_failed_login(user, settings, now)
+            session.commit()
+            raise _invalid_credentials()
 
-    if user is None:
-        # Keep the failure path roughly constant-time.
-        verify_password(payload.password, DUMMY_PASSWORD_HASH)
-        raise ApiError(401, "INVALID_CREDENTIALS", "invalid email or password")
+        if not user.is_active:
+            raise ApiError(403, "ACCOUNT_DISABLED", "this account is disabled")
 
-    if user.locked_until is not None and user.locked_until > now:
-        raise ApiError(
-            429,
-            "ACCOUNT_LOCKED",
-            "too many failed sign-in attempts; try again later",
-        )
+        _clear_failed_logins(user)
+        token, expires_at = _issue_session(session, user, settings.auth_session_hours)
+    except DBAPIError as exc:
+        session.rollback()
+        if not is_lock_timeout(exc):
+            raise
+        logger.warning("sign-in rolled back: no database lock within %ss", SIGN_IN_LOCK_WAIT_SECONDS)
+        if session.get_bind().dialect.name == "sqlite":
+            raise ApiError(
+                503, "SIGN_IN_BUSY", "sign-in is temporarily unavailable; try again in a moment"
+            ) from exc
+        # A PostgreSQL lock may affect only an existing account or session.
+        raise _invalid_credentials() from exc
 
-    # Keep the expensive password check outside the SQLite write lock.
-    checked_hash = user.password_hash
-    valid = verify_password(payload.password, checked_hash)
-    user = _lock_account(session, user.id)
-    if user is None or user.password_hash != checked_hash:
-        raise ApiError(401, "INVALID_CREDENTIALS", "invalid email or password")
-    if user.locked_until is not None and user.locked_until > utcnow():
-        raise ApiError(429, "ACCOUNT_LOCKED", "too many failed sign-in attempts; try again later")
-    if not valid:
-        user.failed_login_count += 1
-        if user.failed_login_count >= settings.auth_max_failed_logins:
-            user.locked_until = now + timedelta(minutes=settings.auth_lockout_minutes)
-            user.failed_login_count = 0
-        session.commit()
-        raise ApiError(401, "INVALID_CREDENTIALS", "invalid email or password")
-
-    if not user.is_active:
-        raise ApiError(403, "ACCOUNT_DISABLED", "this account is disabled")
-
-    user.failed_login_count = 0
-    user.locked_until = None
-    token, expires_at = _issue_session(session, user, settings.auth_session_hours)
-    session.refresh(user)
+    # SessionLocal keeps the locked account snapshot after commit. A fresh query
+    # here could fail after the session has already been created.
     return _login_response(user, token, expires_at)
 
 
@@ -320,6 +422,8 @@ def accept_invitation(
     session.add(user)
     session.flush()
     invitation.accepted_at = now
+    # Creating the account also makes any other invites to this address unusable.
+    discard_link_emails(session, "invitation", invitation.email)
     token, expires_at = _issue_session(session, user, settings.auth_session_hours)
     session.refresh(user)
     return _login_response(user, token, expires_at)
@@ -389,6 +493,13 @@ def logout(
     return response
 
 
+_ROLE_WITH_ARTICLE = {
+    UserRole.administrator: "an Administrator",
+    UserRole.dataset_admin: "a Dataset Administrator",
+    UserRole.annotator: "an Annotator",
+}
+
+
 @router.post(
     "/invitations", response_model=InvitationCreated, status_code=status.HTTP_201_CREATED
 )
@@ -408,7 +519,7 @@ def create_invitation(
             "FORBIDDEN",
             "dataset administrators can only invite annotators",
         )
-    email = normalise_email(payload.email)
+    email = normalise_email(payload.email, for_delivery=settings.email_enabled)
     if session.scalar(select(User).where(User.email == email)) is not None:
         raise ApiError(409, "EMAIL_ALREADY_EXISTS", "an account with this email already exists")
 
@@ -421,6 +532,22 @@ def create_invitation(
         expires_at=utcnow() + timedelta(hours=settings.auth_invitation_hours),
     )
     session.add(invitation)
+    if settings.email_enabled:
+        # Queued in the invitation's transaction: no committed invitation without its email.
+        inviter = principal.user.full_name if principal.user is not None else ""
+        queue_email(
+            session,
+            settings,
+            kind="invitation",
+            token_hash=invitation.token_hash,
+            recipient=email,
+            values={
+                "link": app_link(settings, "invite", token),
+                "role": _ROLE_WITH_ARTICLE[payload.role],
+                "inviter": inviter.strip() or "An administrator",
+            },
+            expires_at=invitation.expires_at,
+        )
     session.commit()
     session.refresh(invitation)
     return InvitationCreated(
@@ -429,6 +556,7 @@ def create_invitation(
         role=invitation.role,
         expires_at=invitation.expires_at,
         token=token,
+        email_delivery="queued" if settings.email_enabled else "not_configured",
     )
 
 
@@ -503,15 +631,10 @@ def update_user(
             .where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None))
             .values(revoked_at=now)
         )
-        session.execute(
-            update(PasswordResetToken)
-            .where(PasswordResetToken.user_id == user.id, PasswordResetToken.used_at.is_(None))
-            .values(used_at=now)
-        )
+        _revoke_reset_links(session, user, now)
     if not user.is_active and is_active:
         # A fresh start: earlier failed attempts do not lock the reactivated account.
-        user.failed_login_count = 0
-        user.locked_until = None
+        _clear_failed_logins(user)
     user.role = role
     user.is_active = is_active
     session.commit()
@@ -530,6 +653,38 @@ PASSWORD_RESET_TOKEN_LIFETIME = timedelta(minutes=30)
 PASSWORD_RESET_RESPONSE = {"detail": "if this email is registered, a password reset link has been created"}
 
 
+def _revoke_reset_links(session: Session, user: User, now: datetime) -> None:
+    session.execute(
+        update(PasswordResetToken)
+        .where(PasswordResetToken.user_id == user.id, PasswordResetToken.used_at.is_(None))
+        .values(used_at=now)
+    )
+    discard_link_emails(session, "password_reset", user.email)
+
+
+def _new_reset_token(
+    session: Session, user: User, *, revoke_older: bool
+) -> tuple[str, PasswordResetToken]:
+    """Add a fresh single-use reset token, optionally invalidating the older open links.
+
+    An Administrator's new link replaces the previous one. A self-service request
+    keeps the earlier emails working until one is used: confirming any link burns
+    them all.
+    """
+    now = utcnow()
+    if revoke_older:
+        _revoke_reset_links(session, user, now)
+    token = secrets.token_urlsafe(32)
+    record = PasswordResetToken(
+        user_id=user.id,
+        token_hash=hash_token(token),
+        expires_at=now + PASSWORD_RESET_TOKEN_LIFETIME,
+        created_at=now,
+    )
+    session.add(record)
+    return token, record
+
+
 def _mint_password_reset_link(
     session: Session, request: Request, user: User
 ) -> PasswordResetLinkOut:
@@ -540,24 +695,7 @@ def _mint_password_reset_link(
     if not user.is_active:
         raise ApiError(409, "ACCOUNT_DISABLED", "this account is disabled")
     settings = request.app.state.settings
-    now = utcnow()
-    # Only the newest link stays valid; old links are single-use and time-limited.
-    session.execute(
-        update(PasswordResetToken)
-        .where(
-            PasswordResetToken.user_id == user.id,
-            PasswordResetToken.used_at.is_(None),
-        )
-        .values(used_at=now)
-    )
-    token = secrets.token_urlsafe(32)
-    record = PasswordResetToken(
-        user_id=user.id,
-        token_hash=hash_token(token),
-        expires_at=now + PASSWORD_RESET_TOKEN_LIFETIME,
-        created_at=now,
-    )
-    session.add(record)
+    token, record = _new_reset_token(session, user, revoke_older=True)
     session.commit()
     session.refresh(record)
     if settings.auth_dev_log_reset_tokens:
@@ -615,42 +753,61 @@ def create_password_reset_link_for_user(
 
 @public_router.post("/password-reset/request", status_code=status.HTTP_202_ACCEPTED)
 def request_password_reset(
-    payload: PasswordResetRequest, request: Request, session: Session = Depends(get_db)
+    payload: PasswordResetRequest, request: Request, background: BackgroundTasks
 ) -> dict:
-    """Dev-only email-less reset request; no transport means no orphaned tokens.
+    """Email a reset link to the account, if it exists and is active.
 
-    The product has no mail transport. An Administrator generates a single-use
-    link from Users -> Reset password and hands it over out of band. The
-    self-service endpoint only exists when the explicit local dev logging flag
-    is on (never on a real deployment).
+    The answer is the same for every well-formed address and is sent before any
+    database work, so neither its content nor its timing reveals whether an
+    account exists. Without an email backend there is no way to deliver the
+    link: the request is refused and no token is minted. An Administrator then
+    generates a link from Users -> Reset password and hands it over.
     """
     settings = request.app.state.settings
-    if not settings.auth_dev_log_reset_tokens:
+    if not (settings.email_enabled or settings.auth_dev_log_reset_tokens):
         raise ApiError(
             501,
             "EMAIL_DELIVERY_UNAVAILABLE",
             "automatic password-reset email is not configured; ask an Administrator "
             "to generate a single-use reset link from Users -> Reset password",
         )
-    email = normalise_email(payload.email)
-    user = session.scalar(select(User).where(User.email == email))
-    if user is not None:
-        user = _lock_account(session, user.id)
-    if user is not None and user.is_active:
-        token = secrets.token_urlsafe(32)
-        session.add(
-            PasswordResetToken(
-                user_id=user.id,
-                token_hash=hash_token(token),
-                expires_at=utcnow() + PASSWORD_RESET_TOKEN_LIFETIME,
-            )
-        )
-        session.commit()
-        if settings.auth_dev_log_reset_tokens:
-            # Local-dev delivery: no email service exists, so the token goes to
-            # the server log. Off by default; enable only on throwaway dev installs.
-            logger.warning("DEV password reset token for %s: %s", user.email, token)
+    email = normalise_email(payload.email, for_delivery=settings.email_enabled)
+    background.add_task(_issue_requested_reset, settings, email)
     return PASSWORD_RESET_RESPONSE
+
+
+def _issue_requested_reset(settings: Settings, email: str) -> None:
+    """Runs after the response: mint the token and queue its email in one commit."""
+    try:
+        with db_module.SessionLocal() as session:
+            user = session.scalar(select(User).where(User.email == email))
+            if user is not None:
+                user = _lock_account(session, user.id)
+            if user is None or not user.is_active:
+                session.rollback()
+                return
+            token, record = _new_reset_token(session, user, revoke_older=False)
+            if settings.email_enabled:
+                queue_email(
+                    session,
+                    settings,
+                    kind="password_reset",
+                    token_hash=record.token_hash,
+                    recipient=user.email,
+                    values={
+                        "link": app_link(settings, "reset-password", token),
+                        "lifetime": f"{int(PASSWORD_RESET_TOKEN_LIFETIME.total_seconds() // 60)} minutes",
+                    },
+                    expires_at=record.expires_at,
+                )
+            session.commit()
+            if settings.auth_dev_log_reset_tokens:
+                # Local-dev delivery: the token goes to the server log. Off by
+                # default; enable only on throwaway dev installs.
+                logger.warning("DEV password reset token for %s: %s", user.email, token)
+    except Exception as exc:
+        # Database and template errors can contain the message body or its link.
+        logger.error("a password reset request could not be processed (%s)", type(exc).__name__)
 
 
 @public_router.post("/password-reset/confirm")
@@ -662,14 +819,16 @@ def confirm_password_reset(payload: PasswordResetConfirm, request: Request, sess
     now = utcnow()
     if record is None or record.used_at is not None or record.expires_at <= now:
         raise ApiError(400, "INVALID_RESET_TOKEN", "the reset token is invalid, already used, or expired")
-    user = session.get(User, record.user_id, with_for_update=True)
-    if user is None or not user.is_active:
-        raise ApiError(400, "INVALID_RESET_TOKEN", "the reset token is invalid, already used, or expired")
     settings = request.app.state.settings
     _enforce_password_policy(payload.new_password, settings)
-    user.password_hash = hash_password(payload.new_password)
-    user.failed_login_count = 0
-    user.locked_until = None
+    new_hash = hash_password(payload.new_password)
+    # Include failures committed during hashing when clearing the sign-in history.
+    user = _lock_account(session, record.user_id)
+    now = utcnow()
+    if user is None or not user.is_active or record.expires_at <= now:
+        raise ApiError(400, "INVALID_RESET_TOKEN", "the reset token is invalid, already used, or expired")
+    user.password_hash = new_hash
+    _clear_failed_logins(user)
     # Two-step atomic claim. First claim the PRESENTED token itself:
     # exactly one concurrent confirm can win this row, so a token consumed
     # between our SELECT and this UPDATE makes the loser see rowcount 0.
@@ -685,12 +844,7 @@ def confirm_password_reset(payload: PasswordResetConfirm, request: Request, sess
         raise ApiError(400, "INVALID_RESET_TOKEN", "the reset token is invalid, already used, or expired")
     # Then burn the account's other open links in the same transaction, so a
     # recovery after a compromise kills every outstanding reset URL.
-    session.execute(
-        update(PasswordResetToken)
-        .where(PasswordResetToken.user_id == record.user_id)
-        .where(PasswordResetToken.used_at.is_(None))
-        .values(used_at=now)
-    )
+    _revoke_reset_links(session, user, now)
     for user_session in session.scalars(
         select(UserSession).where(UserSession.user_id == user.id, UserSession.revoked_at.is_(None))
     ):

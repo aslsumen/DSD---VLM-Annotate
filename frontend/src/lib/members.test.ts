@@ -6,6 +6,7 @@ import {
   assignableUsers,
   canRemoveMember,
   invitableRoles,
+  invitationEmailQueued,
   invitationLink,
   memberErrorMessage,
   needsMembership,
@@ -186,5 +187,13 @@ describe("removeMemberErrorMessage", () => {
 
   it("falls back to the server message", () => {
     expect(removeMemberErrorMessage(error("HTTP_500", "Internal error"), "Ada")).toBe("Internal error");
+  });
+});
+
+describe("invitationEmailQueued", () => {
+  it("treats the link as a fallback only when the server queued an email", () => {
+    expect(invitationEmailQueued({ email_delivery: "queued" })).toBe(true);
+    expect(invitationEmailQueued({ email_delivery: "not_configured" })).toBe(false);
+    expect(invitationEmailQueued({})).toBe(false);
   });
 });

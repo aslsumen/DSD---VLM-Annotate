@@ -32,7 +32,7 @@
 | PB-A04 | M | Acceptance Test Report PPTX by Jan 4; final deck upload Jan 11; final presentation Jan 12 | **OPEN (planned)** | QA/team; blueprint `07-...`; record human uploads |
 | PB-A05 | M | Final Report ≤20 pages + final installation package by Jan 17 | **NOT STARTED** | All owners; `docs/FINAL_REPORT.md` to create; use existing evidence/limitations |
 | PB-A06 | M | Confirm capacity, names, supervisor access, official guidelines | **OPEN / PENDING TEAM CONFIRMATION** | Product Owner/Scrum Master |
-| PB-A07 | S | Email transport for invitations/password reset (replace manual out-of-band links) | **DEFERRED** | Future work; self-service reset request returns 501 by default until then |
+| PB-A07 | S | Email transport for invitations/password reset (replace manual out-of-band links) | **DONE (2026-12-22)** | SMTP to the customer's server, off by default; `test_email_delivery.py`, browser QA `--email`; without configuration the reset request still returns 501 |
 | PB-A08 | S | Existing-user deactivation/reactivation and role changes (`USR-7`) | **DONE (2026-12-21)** | `PATCH /auth/users/{id}` + Users page; `test_user_management.py`, `users.test.ts`, browser QA `--dataset-ui` |
 | PB-A09 | S | Shared/distributed rate limiting and production deployment (TLS, managed infra) | **DEFERRED** | Local MVP uses per-process limiter and local SQLite; NFR-8 production review open |
 | PB-A10 | M | Decide baseline vs improved default with evidence; decide 53-video/20–30-min rerun window | **OPEN — Jan 8 Gordan check-in** | ML lead + Gordan; keep 2026-12-04 historical label until a real rerun occurs |

@@ -69,6 +69,8 @@ describe("parseRoute", () => {
     expect(parseRoute("#/users")).toEqual({ name: "users" });
     expect(parseRoute("#/benchmarks")).toEqual({ name: "benchmarks" });
     expect(parseRoute("#/benchmarks/extra").name).toBe("notFound");
+    expect(parseRoute("#/email")).toEqual({ name: "email" });
+    expect(parseRoute("#/email/extra").name).toBe("notFound");
   });
 
   it("rejects unknown or malformed paths", () => {

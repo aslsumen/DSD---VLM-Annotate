@@ -167,6 +167,7 @@ def auth_settings(settings: Settings) -> Settings:
         database_url=settings.database_url,
         data_dir=settings.data_dir,
         auth_max_failed_logins=3,
+        auth_failed_login_window_minutes=15,
         auth_lockout_minutes=5,
     )
 
