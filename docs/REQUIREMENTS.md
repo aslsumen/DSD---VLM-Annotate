@@ -1,10 +1,7 @@
 # Requirements Definition — working repository copy
 
 **Project:** VLM Annotate · **Customer:** Visage Technologies (Gordan Kreković)
-**Version:** 1.5 (repository working copy) · **Date:** 2026-12-22 · **Aligned with:** team's Requirements Definition v1.4 (customer and supervisors' meetings of 2026-12-18) · **Previous status:** audit-remediation re-baseline against the verified code/tests on `main`; review rules (REV-3, REV-5) from 10 Dec 2026 remain in force. Status column reflects evidence actually present on 2026-12-19; unexecuted/deferred items are marked partial or not implemented.
-**Supersedes:** this repository's v1.0 (2026-11-05). **Aligned with:** team's Requirements Definition v1.1
-(`docs/inputs/2026-11-12/VLM_Annotate_-_Requirements_Definition_v1.1.pdf`) **plus** the latest customer reply
-(CE-2).
+**Version:** 1.5 (repository working copy, not the team submission) · **Updated:** 2026-12-29 · **Requirement basis:** team Requirements Definition v1.4 (2026-12-22). Implementation notes use `main` at `c3b904c`; they are code/document review, not a release acceptance run. The team PDF and any later approved decisions remain authoritative.
 
 > **What v1.5 changes.** Requirement texts follow the team's v1.4: DS-6, PR-3, PR-4, DET-5, DET-6, REV-6 and EXP-5
 > added; independent annotations without override; rejected candidates optional in the export; emails through the
@@ -16,8 +13,7 @@
 > approval is claimed for anything not written in the emails.
 
 Priority scale: **Must** = MVP · **Should** = after the MVP works · **Could** = if time allows.
-Source codes: **CP** customer proposal · **CM** meeting 2026-10-30 · **CE-1** email 2026-11-05 · **CE-2** latest
-email · **CM3** meeting 2026-12-04 (as recorded in `REVIEW_API_CONTRACT.md` §9) · **T** team.
+Source codes: **CP** customer proposal · **CM** meeting 2026-10-30 · **CM2** later customer meeting cited by the team v1.4 (date/record to confirm) · **CM3** meeting 2026-12-04 (as recorded in `REVIEW_API_CONTRACT.md` §9) · **CM4** customer meeting 2026-12-18 · **SM** supervisor meeting 2026-12-18 · **CE-1** email 2026-11-05 · **CE-2** subsequent customer reply · **CE** customer email, number unspecified · **T** team. The authoritative CM4/SM minutes and any later scope approval are not in this repository; the PO must link them before sign-off. These labels do not establish an unrecorded decision.
 
 > **What v1.3 changes.** REV-3 and REV-5 replace the team v1.2 rules "decisions are final" and "one reviewer per
 > video" with reversible decisions, candidate-level ownership and authorized overrides. The 2026-12-18 post-Beta
@@ -90,13 +86,13 @@ Status column: **I** implemented in the current repository · **P** partial · *
 
 | ID | Requirement | Priority | Source | Status |
 |---|---|---|---|---|
-| DS-1 | Administrator or Dataset Administrator uploads videos into a dataset; only **MP4** is accepted. Annotators cannot upload | Must | CP/CM/CE | **P** (upload restricted to managers; `.mov`, `.m4v`, `.webm` and `.mkv` are also accepted) |
+| DS-1 | Administrator or Dataset Administrator uploads videos into a dataset; only **MP4** is accepted. Annotators cannot upload | Must | CP/CM/CE | **P** (the UI restricts selection to MP4, but the backend accepts additional containers; align the API with the requirement or obtain an approved scope change) |
 | DS-2 | Dataset = collection of videos, named after its use case; list of its videos | Must | CM/CE | **P** (`Dataset` entity + `GET /datasets/{id}/videos`; the name is free text and `use_case` was dropped in Design v1.2, so "named after its use case" is a convention, not a field) |
 | DS-3 | User selects a dataset as the target of a search | Must | CM | **I** (a search is created against `dataset_id`; the SPA's new-search screen picks the dataset and runs the prompt over its ready videos) |
 | DS-4 | Accept videos **up to 5 minutes** | Must | CM | **I** (limit is higher) |
 | DS-5 | Accept videos **up to 30 minutes**; longer videos may be split | Could | CP/CM | **P** (limit configured; not validated on real 30-min footage) |
-| DS-6 | A video belongs to exactly one dataset; to reuse it, upload it again under another file name | Must | CM2 | **I** (not yet confirmed by acceptance evidence) |
-| DS-7 | Adding videos to a dataset with searches asks for confirmation; every existing search then runs on the new videos only, keeping earlier results | Should | CM2 | **N** (no extend endpoint or confirmation on `main`; a search is run again by hand) |
+| DS-6 | A video belongs to exactly one dataset; to reuse it, upload it again under another file name | Must | CM2 | **P** (uploads create separate dataset-owned records, including for the same filename and bytes; renaming is not enforced. Confirm whether renaming is a required restriction or user guidance; acceptance pending) |
+| DS-7 | Adding videos to a dataset with searches asks for confirmation; every existing search then runs on the new videos only, keeping earlier results | Should | CM2 | **P** (a manager can manually extend each search to newly added videos; existing results and search configuration are preserved. Upload-time confirmation and automatic extension of all applicable searches remain absent) |
 
 ### 3.2 Prompts (PR)
 
@@ -104,7 +100,7 @@ Status column: **I** implemented in the current repository · **P** partial · *
 |---|---|---|---|---|
 | PR-1 | Administrator/Dataset Admin writes a free-text prompt describing a temporal event; several prompts can be run on the same dataset, each a separate search | Must | CP/CM/CE | **I** (`Search` entity: `searches.prompt` + auto `title`, one row per prompt run over a dataset, with per-video `search_videos` fan-out and aggregated status) |
 | PR-2 | Edit a previous prompt and run it again on the same dataset | Could | T | **P** (the prompt is stored per search and a new search reuses it; editing a stored prompt is not offered) |
-| PR-3 | Show a short title for a long prompt, generated or typed; full prompt on demand | Could | CM2 | **P** (automatic title; not confirmed by acceptance evidence) |
+| PR-3 | Show a short title for a long prompt, generated or typed; full prompt on demand | Could | CM2 | **P** (automatic and manually entered titles exist by code inspection; acceptance verification pending) |
 | PR-4 | Improve prompt: the system rewrites it (Gemini) with a default instruction the user can override; apply or discard | Could | CM3/CM4 | **I** |
 
 ### 3.3 Detection (DET)
@@ -116,7 +112,7 @@ Status column: **I** implemented in the current repository · **P** partial · *
 | DET-3 | Search runs in the background; user sees queued/running/done/failed and can leave the page | Must | CM/T | **I** (per-video jobs + dataset search fan-out with aggregated/history status, staged progress, cooperative cancel, retry/restart and progressive review; UI polls via HTTP, no SSE; verified by `test_searches.py`, `test_job_stages.py`, `test_phase4_progress_controls.py`, browser QA) |
 | DET-4 | Confidence score shown when available; candidates sortable by it | Could | T | **I** (score stored/sorted) |
 | DET-5 | Show progress per video and search; candidates of finished videos can be reviewed while the rest run | Must | CM4 | **I** |
-| DET-6 | Cancel a queued or running search and retry it; the self-hosted model continues from saved progress. No separate pause button | Must | CM4 | **I** (resume of VideoJev-4B not tested) |
+| DET-6 | Cancel a queued or running search and retry it; the self-hosted model continues from saved progress. No separate pause button | Must | CM4 | **P** (completed videos are preserved and retry creates replacement jobs; VideoJev checkpoints are job-specific, so continuation of completed inference windows across replacement jobs is not demonstrated) |
 
 ### 3.4 Review (REV)
 
@@ -173,7 +169,7 @@ Status column: **I** implemented in the current repository · **P** partial · *
 | NFR-10 | Installable by an outsider from the docs | Clean-machine install | Must | **P** (Windows local workflow scripted + documented; WSL2 GPU recipe documented; clean-machine install with the final commit was not re-executed independently; Docker/production deployment is out of MVP scope) |
 | NFR-11 | Passwords hashed; invitation links single-use, expire in **48 h** | Reuse/expire test | Must | **I** (PBKDF2-HMAC-SHA256 password hashing, 260,000 iterations, per-user salt; invitation token hashed, single-use and 48 h expiry; reuse/expiry/password-policy tests in `test_auth.py`, `test_auth_refresh_reset.py`, `test_password_reset_links.py`; the worker emails links when configured, otherwise the inviter shares them manually) |
 | NFR-12 | Sign-out from any page; protected pages/API refuse old session | Sign out and retry | Must | **I** (logout revokes the session row, clears media cookie, evaporates local token across tabs; old session token rejected on `/auth/me`, datasets, admin, media; browser QA and `test_auth_refresh_reset.py`, `test_security_matrix.py` pass) |
-| NFR-13 | Session expires after inactivity (proposed 2 h); no silent loss of unsaved review changes | Inactivity test | Should | **I** (default 7200 s sliding `last_activity_at`; 401 `SESSION_INACTIVITY_EXPIRED`; readable 2-hour notice in browser QA; in-memory review drafts retained for same user/dataset/search/candidate; `test_session_inactivity.py` and frontend session tests pass) |
+| NFR-13 | Session expires after inactivity (proposed 2 h); no silent loss of unsaved review changes | Inactivity test | Should | **P** (default 7200 s sliding session; background requests can count as activity. Test idle behaviour on each polling screen and draft recovery after re-authentication on the release build) |
 | NFR-14 | After 5 failed sign-ins within 15 min, block 15 min; message does not reveal whether the email exists | Wrong password ×5 | Should | **I** (5 failures in a sliding 15-minute window trigger a 15-minute lock. Each failure expires exactly 15 minutes after it occurs. An unknown email, a wrong password and a locked account all receive the same `401 INVALID_CREDENTIALS` body after one password check. See AT-09 and `test_auth.py`. The route also has a separate rate limit.) |
 
 ## 5. Detection engine requirements (ENG-1…ENG-13)
@@ -203,17 +199,20 @@ These refine DET-1/DET-2 and are owned by the detection-engine workstream (Desig
 |---|---|---|
 | Event recall (coverage) | Share of manually marked events with at least 50% of their duration inside one candidate of the same prompt, on a fully watched sample; not one-to-one, so a long candidate may cover several events | ≥ 0.85 |
 | Lift over chance | Coverage minus chance coverage, where chance coverage is what the same candidates would reach with no model signal (the candidates of a prompt circularly shifted by one random offset per event, lengths kept), as defined in the evaluation report; reported next to coverage | To be agreed with the customer |
-| Review load | Candidate seconds (union of all candidates of all prompts, present and absent) ÷ (video duration × number of prompts): the share of the video a reviewer must watch; reported next to coverage | To be agreed with the customer |
-| Complete clip rate | Accepted candidates whose clip contains the whole event | ≥ 0.85 |
-| Boundary adjustment | Mean seconds reviewers move start/end of accepted candidates | Reported |
+| Review load | Historical `heldout_bench.py`: sum of per-prompt unions of candidate seconds ÷ video-duration × prompt count. `scripts/benchmark_kpis.py` instead sums candidate durations, counting overlaps more than once. Name the scorer; the values are not interchangeable. | To be agreed with the customer |
+| Complete clip rate | Of one-to-one same-prompt matches at IoU ≥ 0.3, the share whose candidate misses at most 2 s at each ground-truth boundary; report numerator and match denominator. This is not a fraction of all ground-truth events or human-accepted candidates. | ≥ 0.85 proposed |
+| Boundary adjustment | Actual reviewer changes to accepted candidates' start/end, in seconds; report sample size. Ground-truth boundary error is a separate labelled-set diagnostic, not observed reviewer effort. | Reported |
 | Boundary quality (diagnostic): event recall at IoU ≥ 0.3 | Share of manually marked events found one-to-one at temporal IoU ≥ 0.3 (the earlier definition of event recall), on a fully watched sample | Reported, no pass/fail target |
 | False candidates on absent prompts | Candidates returned for prompts whose event never happens in the videos (reviewer time wasted) | Reported; target TBD |
 | R@IoU 0.3/0.5/0.7, mIoU | Strict boundary overlap; diagnostic only | Reported, no target |
+| Labelled precision / human acceptance | IoU ≥ 0.3 matched predictions ÷ all predictions / accepted decisions ÷ reviewed candidates, respectively; different populations and meanings | Reported separately |
 | Engine real-time factor (RTF) | For one video × one prompt, engine wall-clock processing time divided by that video’s duration; RTF < 1 means faster than the video duration | Required reporting; target TBD after 10–30 min video measurements |
 | Upload-to-candidates latency | Elapsed time from upload completion to candidates and their preview clips being available, or a successful zero-candidate result; includes queueing and backend work | Required reporting; target TBD after 10–30 min video measurements |
 | Per-stage processing time | Seconds spent in queueing, model loading, coarse scan, refinement, optional verification, preview extraction and result persistence | Required reporting; diagnostic, no separate target |
 
 The tool is recall-first: it produces data for reviewers, who remove false positives, and boundaries only need about 2 s of tolerance. Coverage is therefore the recall KPI, read next to its chance level and the review load; IoU at 0.3 would count a long candidate that fully contains the event as a miss, so it is kept as a boundary-quality diagnostic. Definitions and the 2026-12-04 measurements are in [the evaluation report](../video_grounding/docs/EVALUATION.md#11-metric-definitions).
+
+For each release measurement record the dataset and ground truth revisions, scorer/version, model and configuration, prompt mode, requested/completed/failed units, missing results, raw counts and evidence location. Aggregate by pooled numerators and denominators, with per-domain values and sample sizes; record unavailable metrics as unavailable, not zero. Compare unrounded values to targets before display rounding. Keep the historical 53-video evaluation, matched short clips and release-specific measurements separate. The proposed targets require customer confirmation; a waiver never changes a failed measurement into a pass.
 
 Worked example: the ground-truth event is "turn left" at 100–104 s. A "turn left" candidate at 95–110 s is covered (4 s of the event inside it). One at 102–120 s is covered (2 s, exactly half). One at 103–120 s is not covered (1 s). A "turn right" candidate at the same time is not covered, because the candidate must belong to the same prompt. By contrast, a candidate at 95–130 s covers the event, but its IoU is 4/35 ≈ 0.11, below 0.3, so the old IoU rule calls it a miss. A candidate spanning the whole video would give 100% coverage, which is why coverage is always read together with review load and chance level.
 
@@ -253,6 +252,8 @@ administrator-controlled access to sensitive faces · file access history/activi
 
 ## 9. MVP scope for the January 8, 2027 delivery
 
+The following inventory records the team's v1.4 proposed scope, not an independently approved change to the priorities above. **Mandatory:** requirements individually marked Must, including DET-6 and ENG-9, subject to recorded acceptance decisions. **Optional:** Should/Could items not explicitly promoted by an approved decision. **Awaiting confirmation:** whether the listed PR-4, EXP-2, EXP-5, USR-6, NFR-13 and NFR-6 capabilities are January exit gates despite their individual priorities; USR-5 is Must, including invitation email. Record the decision and source before the test session; do not silently promote or waive a requirement. Long-video validation (DS-5/ENG-13) remains deferred and is not a prerequisite for mandatory engine tests.
+
 | Included | Requirements |
 |---|---|
 | Independent annotations per user; export uses the latest saved decision | REV-5, EXP-1 |
@@ -290,8 +291,8 @@ invitation.
 | PR-1, DS-7 | `models.Search`/`SearchVideo`, `api/searches.py` | `test_searches.py` (fan-out, status aggregation, idempotency request scope, cancel/restart, extension to new videos, candidate paging) |
 | DET-2/3/4 | `services/pipeline.py`, `worker.py`, `models.ProcessingJob/Candidate` | `test_flow.py`, `test_worker.py` |
 | REV-1…4 | `api/candidates.py` (incl. `GET /candidates/{id}/thumbnail`), `frontend/src/pages/ReviewPage.tsx` | `test_flow.py`, `test_dataset_authz.py` (thumbnail matrix), UI E2E report |
-| REV-3/5 (backend) | `api/candidates.py`: ownership and conditional writes (#88); consistent decision/`ETag` responses, candidate-scoped mutations and owner migration (#89) | `test_review_reversible.py`, `test_review_ownership.py`, `test_review_integrity_migration.py` |
-| REV-3/5 (UI) | `frontend/src/pages/ReviewPage.tsx` | UI E2E report is baseline evidence only; REV-5 is **partial**: video-wide lock by display name (also for override roles), save and clear omit `If-Match`. **To verify in the browser:** per-candidate permissions, authorized override, `412`/`409` handling |
+| REV-3/5 (backend) | `api/candidates.py`, `services/review.py`: independent reviewer-scoped annotations and clocks, conditional saves/clears | `test_independent_annotations.py`, `test_review_ownership.py`, `test_review_reversible.py` |
+| REV-3/5 (UI) | `frontend/src/pages/ReviewPage.tsx`: caller's decision, conditional save/clear, stale-write recovery; no cross-user override | Browser evidence is historical; rerun independent decisions and stale save/clear on the release build |
 | EXP-1/2 | `api/exports.py` (dataset-scoped) + `services/pipeline.py` (ZIP export) — the JSON export still comes from the project ZIP | `test_flow.py`, `test_dataset_export.py` |
 | USR-1…5 | `api/auth.py`, `security.py`, `deps.py`, `models.User/Invitation/UserSession` | `test_auth.py` |
 | DS-1/2/3 (access) | `api/datasets.py`, `app/access.py`, `models.Dataset/DatasetMembership` | `test_datasets.py`, `test_auth.py`, `test_dataset_authz.py` |
