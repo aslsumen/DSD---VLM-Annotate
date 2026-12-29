@@ -1,20 +1,34 @@
 # Design Description — working repository copy
 
 **Project:** VLM Annotate · **Customer:** Visage Technologies
-**Version:** 1.5 (repository working copy) · **Date:** 2026-12-09 · **Status:** review design (§6.1) aligned with PR #88; D1–D5 and revised REV-5 confirmed by the Product Owner on 10 Dec 2026 ([Judith’s formal confirmation](https://github.com/aslsumen/DSD---VLM-Annotate/pull/91#issuecomment-7571246477))
+**Version:** 1.6 (repository working copy, not the team submission) · **Updated:** 2026-12-29 · **Basis:** team's Design Description v1.4; implementation baseline `main` at `c3b904c`. Independent review replaced the earlier ownership/override design on 2026-12-18 (§6.1). Obtain the authoritative meeting records and subsequent decisions before sign-off.
 **Aligned with:** team's Design Description v1.1 (`docs/inputs/2026-11-12/VLM_Annotate_Design_Description_v1.1.pdf`)
 and the latest customer reply (CE-2).
 
-> **Read this with the requirements.** The target design below is the team's v1.1 design updated with CE-2
-> (Dataset Administrators may invite; roles global; email-only accounts). The **implementation status** section
-> is separate and honest: the current repository implements a narrower slice.
+> **Read this with the requirements.** The operative architecture describes the repository baseline; proposed and historical material is explicitly labelled. Implementation is not proof of customer acceptance.
 
 > **As-built detail for the implemented prototype:** [docs/as-built/IMPLEMENTED_BASELINE_2026-11-05.md](as-built/IMPLEMENTED_BASELINE_2026-11-05.md).
+
+## 0. Alignment with Design Description v1.4 (2026-12-22)
+
+Where the target design below differs from this section, this section applies.
+
+- **Stack (also final):** React/TypeScript, FastAPI, SQLite with Alembic, a separate worker process and local
+  file storage. PostgreSQL, Celery/Redis and object storage are not part of the MVP.
+- **Models:** `mock`, `gemini` and self-hosted VideoJev-4B behind one adapter interface, on the team's computers.
+- **Review:** independent annotation per candidate and reviewer, no override (§6.1); export uses the latest saved one.
+- **Searches:** progress per video, partial results, cancel and retry. No pause button.
+- **Accounts:** email delivery is implemented but disabled until configured; SMTP delivery at the deployment must be verified. Default inactivity limit is 2 h; background requests can extend activity. Five failed attempts within 15 min cause a 15 min block with a neutral response.
+- **Pending on `main`:** optional rejected candidates in the export and Dataset Administrators inviting Dataset Administrators; checkpoint continuation across replacement jobs is not demonstrated.
+
+**Future improvements (not in the MVP):** Verifier role and conflict resolution; other aggregation rules; video
+assignment; pause/resume button; running benchmarks from the interface; import of exported annotations; cloud GPU
+deployment; video summary, tags and scene search.
 
 ## 1. Goals and constraints
 
 1. One loop: **sign-in → dataset → prompt → detection → review → JSON export**.
-2. Detection is offline and can take hours: never inside a web request.
+2. Detection runs asynchronously and can take hours: never inside a web request. Local VideoJev and external Gemini have different data boundaries.
 3. The model is replaceable (API or self-hosted) behind one interface.
 4. Videos may contain faces: storage on approved infrastructure, external AI only with written approval.
 5. Roles are global; access is scoped per dataset; accounts exist only by invitation.
@@ -26,74 +40,74 @@ Six external entities, two of them still unresolved:
 
 | Entity | Role | Status |
 |---|---|---|
-| Vision-language model | Detect events from a prompt: commercial API (Gemini) or open-source (VideoJev-4B/Qwen) | VideoJev-4B is integrated as the first real detector ([ADR-0007](decisions/ADR-0007-videojev-zero-shot-grounding-adapter.md)); Gemini verify exists but is off in the product adapter; Qwen-VL is a stub |
+| Vision-language model | Detect events from a prompt: commercial API (Gemini) or local VideoJev-4B | VideoJev and Gemini detection adapters are integrated; the separate optional Gemini verification stage in VideoJev is off in the product adapter; Qwen-VL is a stub |
 | Compute | Runs or calls the model: GPU server, 12 GB laptop, or API | **Open** — 12 GB laptops offered, remote access TBD |
 | Server + database hosting | Hosts the app, videos, annotations | **Open** — customer vs university |
 | Email service | Invitations and password resets | **SMTP, provided and configured by the deploying organisation** (2026-12-22): the app ships no mail server; `VLM_EMAIL_BACKEND=smtp` plus `VLM_SMTP_*`, a `console` backend for development and a custom-sender hook for HTTP providers. Emails are queued in `email_outbox` and sent by the worker (INSTALLATION_MANUAL §5.3) |
 | Video datasets | Test and real footage | Public datasets selected (see `MODEL_EVALUATION.md`) |
 | Downstream training | Consumes exported JSON | Customer side, not built |
 
-## 3. Target architecture (v1.2)
+## 3. Operative architecture (repository baseline)
 
 ```
- React SPA ──HTTPS/JWT──► FastAPI backend ──SQL──► PostgreSQL
-     │                        │
-     │ signed links            ├── enqueue ──► Redis (Celery broker)
-     ▼                        │
- object storage ◄─────────────┴── Celery workers ──in-process──► Detection engine (GPU)
- (videos, clips, export)                                            │
-                                                              VideoJev-4B (library)
+ React SPA ── bearer session ──► FastAPI ──SQL──► SQLite / job and email queues
+     │                              │                       ▲
+     │ media session cookie         │                       │ claim jobs
+     └──────────────► protected media│                 worker process
+                                    │                       │
+                              local storage ◄───────────────┤
+                       (videos, clips, archives)             ├── VideoJev (local GPU)
+                                                            ├── Gemini (external, opt-in)
+                                                            └── configured SMTP server
 ```
 
-| Component | Responsibility | Proposed technology |
+| Component | Responsibility | Technology |
 |---|---|---|
 | Web client | Sign-in, datasets, upload, search, review, export, user management | React + TypeScript |
-| Backend API | Auth/roles, dataset access checks, upload registration, search/export jobs, signed media links | FastAPI (Python) |
-| Task queue | Long-running detection and export jobs | Celery + Redis |
-| Workers | One detection job per video; call the engine; store candidates; cut preview clips | Celery workers |
+| Backend API | Auth/roles, dataset access checks, uploads, search/export jobs and protected media | FastAPI (Python) |
+| Task queue | Persistent detection, export and email work | SQLite-backed job and outbox tables |
+| Workers | Claim per-video jobs, call adapters, store candidates and clips, send configured email | Separate worker process |
 | Detection engine | Windowed zero-shot grounding, fusion, flags, clips, KPIs | Python library (`video_grounding/`) loaded by the GPU worker; also a debug/eval CLI |
-| Database | Users, sessions, invitations, datasets, videos, searches, candidates, exports | PostgreSQL |
-| Object storage | Source videos, preview clips, export archives | MinIO or S3 |
-| Deployment | Reproducible single-command setup | Docker Compose |
+| Database | Users, sessions, invitations, datasets, videos, searches, candidates, exports | SQLite + Alembic |
+| File storage | Source videos, preview clips, export archives | Local filesystem |
+| Deployment | Documented local setup; production hosting and TLS require approval | See [INSTALLATION_MANUAL.md](INSTALLATION_MANUAL.md) |
 
 **Why a separate engine package:** it pins the model, GPU and memory profile; the API process does not import it
 (only the GPU worker does); the same package runs on a laptop with a low-VRAM profile or on a GPU server, and CI
 can replay recorded outputs without a GPU. It has no HTTP server (removed; the backend owns queueing, review
 and export), so a separate engine service is not built.
 
-## 4. Current implementation vs target (honest status)
+## 4. Current implementation and outstanding work
 
-| Target concern | Current repository (table written 2026-11-12; the Auth, Export and Tests rows are refreshed to 2026-12-08) |
+| Concern | Repository baseline; acceptance and production deployment remain separate |
 |---|---|
-| React SPA | **Exists** (projects, workspace, review) — screens for auth/datasets/searches missing |
-| FastAPI API | **Exists**, but domain is Project/Action, not Dataset/Search |
-| Celery + Redis | **Not used** — DB-backed queue + single worker process |
-| PostgreSQL | **SQLite**; models are PostgreSQL-portable, no deployment tested |
-| Object storage | **Local filesystem** behind a `StorageBackend` protocol |
-| Detection engine | `mock` adapter is the default (deterministic, labelled); `videojev` adapter runs the VideoJev-4B engine in the worker (opt-in, GPU). Backend tests (fake engine) and engine tests pass; real-model smoke on the 8 GB laptop is pending (2026-11-16). Gemini verify is off in the adapter |
-| Auth | **Optional single bearer token**; no users, roles, invitations, sessions *(as of 2026-11-12 — since 2026-11-19 the backend has users, global roles, invitations and sessions; see `docs/API_CONTRACTS.md`)* |
-| Review integrity | **Ownership and overrides enforced** since 2026-12-09 (§6.1); `If-Match` is sent by the review UI, which recovers `412` stale writes and permits per-candidate editing |
+| React SPA and API | Auth, datasets, searches, review and export; legacy project routes also exist |
+| Jobs and storage | DB-backed queue and worker, SQLite and local filesystem; no Celery/Redis or object store in the baseline |
+| Detection engine | `mock`, opt-in local VideoJev GPU adapter and external Gemini detection; real-model results are historical, not release acceptance |
+| Auth | Users, global roles, dataset memberships, opaque bearer sessions and media cookie; email transport configurable and off by default |
+| Review integrity | Independent caller-scoped decisions and clocks; UI sends conditional save/clear, with stale-write recovery (§6.1) |
 | Export | **ZIP + manifest + CSV + `openlabel.json`** (OpenLABEL 1.0.0); a dataset-scoped export API exists since 2026-12-08 (`POST/GET /api/v1/datasets/{id}/exports`, covering every search of a dataset) — a per-search export does not |
-| Tests | 234 backend (233 run, 1 skipped without `GEMINI_API_KEY`) as of 2026-12-08; frontend unit suite = 9 vitest spec files (`npm test` in `frontend/`, quote the number it prints); real-ffmpeg smoke (26/26) |
+| Tests | Historical results are listed in the acceptance plan §9. Run and record release-commit evidence separately. |
 
 **Reuse:** media upload/probe/range streaming, clip extraction, job queue semantics, candidate model with
 proposal/preview separation, review API/UX, provenance, error envelope, test harness.
-**Replace/expand:** domain model (Dataset/Search), auth/roles/permissions, export format, detector backend,
-deployment packaging.
+**Outstanding:** production deployment, customer SMTP verification, optional rejected filtering, peer-admin invitations, and acceptance evidence.
 
-## 5. Data model (target)
+## 5. Data model (conceptual; not a schema contract)
+
+The following describes principal entities and some proposed fields, not literal database column names. Consult [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md) and migrations for the implemented schema.
 
 | Entity | Key fields | Notes |
 |---|---|---|
 | User | id, email, password_hash, role, status, failed_sign_ins, locked_until | Global role: administrator / annotator / dataset_admin |
 | Invitation | id, email, role, token_hash, invited_by, expires_at, used_at | Single-use, 48 h (NFR-11); inviter may be Admin or Dataset Admin (CE-2) |
-| Session | id, user_id, refresh_token_hash, last_activity_at, expires_at, revoked_at | Sign-out revokes; inactivity expiry 2 h proposed |
-| Dataset | id, name, use_case, created_by, created_at | Ownership scopes Dataset Admin rights |
+| Session | user, token hash, last activity, expiry, revocation | Opaque server-side session; sign-out revokes |
+| Dataset | id, name, created_by, created_at | Ownership scopes Dataset Admin rights; no required use-case field |
 | DatasetAssignment | user_id, dataset_id, assigned_by, assigned_at | Composite PK; grants access |
 | Video | id, dataset_id, file_name, storage_key, duration_s, resolution, status, summary, tags | `summary`/`tags` empty until EXP-3 (non-MVP) |
 | Search | id, dataset_id, prompt, model_config_id, status, created_by, timestamps, error | One prompt per search, all videos of the dataset |
 | ModelConfig | id, provider_type, model_name, frame_rate, resolution, parameters | `api` or `self_hosted`; makes KPIs reproducible |
-| Candidate | id, search_id, video_id, original_start_s, original_end_s, start_s, end_s, confidence, preview_key, review_version, needs_review, review_reasons | `review_version` increases on every save and clear (§6.1); flags from ENG-6 |
+| Candidate | id, search_id, video_id, original bounds, score, preview key | Review versions belong to reviewer-scoped annotation clocks, not a shared candidate lock (§6.1) |
 | Annotation | id, candidate_id, verdict, corrected_start_s, corrected_end_s, note, reviewer_user_id (nullable FK), reviewer, created_at, updated_at, review_version | Independent decision per `(candidate_id, reviewer_user_id)` (`uq_annotation_candidate_reviewer`); no own row = unreviewed for that caller. `annotation_clocks` keeps the pair's monotonic version across clear/recreate. Raw times stay on Candidate |
 | Export | id, dataset_id, search_id (optional), status, storage_key, include_unreviewed, created_by, timestamps | Async (EXP-1) |
 
@@ -103,13 +117,11 @@ deactivated, not deleted.
 
 ## 6. Access control and account lifecycle
 
-1. **Invitation:** Admin or Dataset Admin submits email + role (+ datasets for assignment). A single-use token
-   is emailed; the person sets a password; the account becomes active. No username (CE-2).
+1. **Invitation:** Admin may invite all roles; Dataset Admin currently invites Annotators only. A single-use token is shown once and optionally queued for email; the person sets a password. Inviting peer Dataset Admins is pending.
 2. **Sign-in:** email + password. Passwords hashed with **PBKDF2-HMAC-SHA256** (260,000 iterations, per-user salt; implemented in `backend/app/security.py`), not Argon2. Session token is an opaque random bearer token stored hashed (not JWT), with a media-only HttpOnly cookie for playback; sign-out revokes server-side.
 3. **Authorization:** every request resolves the user's global role and dataset scope; Dataset Administrators
    act only within datasets they created or were assigned; Annotators only within assigned datasets.
-4. **Lockout/session:** 5 failed attempts in 15 min → 15 min block, neutral message (NFR-14); 2 h inactivity
-   expires the session (NFR-13); unsaved review edits survive re-authentication.
+4. **Lockout/session:** 5 failed attempts in 15 min → 15 min block, neutral message (NFR-14); inactivity defaults to 2 h, but background activity and draft recovery require release verification.
 5. **Deactivation:** Admin sets `status=deactivated`; sessions revoked; history kept.
 
 ### 6.1 Independent review annotations and integrity (REV-3, REV-5; replaced ownership overrides 2026-12-18)
@@ -127,7 +139,7 @@ Full API contract: [REVIEW_API_CONTRACT.md](REVIEW_API_CONTRACT.md).
 ## 7. Search and detection flow
 
 1. User selects a dataset, writes one prompt, launches a search.
-2. API validates access, creates `Search(status=queued)`, enqueues one Celery job **per video**, returns the
+2. API validates access, creates `Search(status=queued)`, enqueues one database-backed job **per video**, returns the
    search id immediately (202).
 3. Each worker passes the video (or a signed URL/path) + prompt to the detection engine in-process, receives
    events, stores candidates with raw times, flags and preview clips.
@@ -140,6 +152,8 @@ Full API contract: [REVIEW_API_CONTRACT.md](REVIEW_API_CONTRACT.md).
    the latest saved decision per candidate by `reviewed_at` supplies verdict, note and corrected bounds, and
    `annotation_count` records how many reviewers annotated it without exposing reviewer identity. Clips are cut
    at the final reviewed bounds (frame-accurate when the source has an exact frame index).
+
+Managers can extend an individual search to newly uploaded videos while preserving its prior configuration and results; automatic extension/confirmation is not implemented. Cancellation preserves completed video results. Retry creates replacement jobs; the engine's job-local journal does not by itself establish window-level continuation across those jobs.
 
 ## 8. Detection engine (v1.1 §6.1, adapted)
 
@@ -154,8 +168,7 @@ Full API contract: [REVIEW_API_CONTRACT.md](REVIEW_API_CONTRACT.md).
   `video_grounding/configs/default.yaml`.
 - **Timestamp integrity:** PTS minus stream start; frame-pair sampling; alignment marked exact/estimated/unknown;
   engine never guesses when probability and timestamp arrays disagree (`AlignmentError`).
-- **Resume/idempotency:** window-level SQLite journal; job-local results; stable `event_id` hash; re-run skips
-  succeeded windows.
+- **Resume/idempotency:** window-level SQLite journal and stable `event_id` hashes within a reused job-local journal. A search retry creates replacement jobs; cross-job checkpoint continuation remains unverified.
 - **Hardware profiles:** `reference_gpu`, `dev_low_vram` (8 GB laptop, `configs/rtx3070.yaml`, CPU offload; OOM ladder lowers the frame count),
   `replay` (CI without GPU).
 
@@ -171,9 +184,11 @@ Charades-STA numbers below are reference only: it may be in VideoJev's training 
 | Turning a curve into events | 0.5 s grid, hysteresis 0.25 / 0.15, then `min_event_score` | Hysteresis keeps a noisy curve from splitting one action into fragments. Narrower fusion (higher segment threshold, trimming to 50% of peak) made every length bin worse: wide events come from the model scoring a long stretch high, not from fusion. `min_event_score` 0.9 → 0.5 gave recall +8.1 points and cut queries with no event 12.3% → 1.1% for −3.1 points precision; checked on the held-out long videos (3.6 candidates per absent cooking prompt, 8.3 per absent driving prompt, against 9.4 per present driving prompt): kept, but on driving it does not separate present from absent prompts. |
 | Verify stage | Optional yes/no check *after* refine that can only remove events | It asks about the final clip, so it judges what the reviewer would see, costs one call per event, and can never move a boundary. Added because of false events on other test sets: on one YouCook2 composite the model proposed 134 false events next to 13 true ones, and absent prompts (actions not in the video) still produced events. Qwen3-VL-4B (offline) fixed the absent prompts but did not help on driving footage. `gemini-decision-1` removed 197/220 false cooking events with 0/26 true ones lost, and all 88 absent-prompt events. |
 | Verify default | Off; always off in the product adapter | On driving footage it cost recall (BDD-X: 8/36 true events lost; Nexar crashes: 1/8 kept). On Charades, where every query happens, it removed 35% of false events for −14 points recall. The human reviewer already removes false events, and keeping it off means no footage leaves the machine. |
-| Failure handling | SQLite journal per window, stable `event_id`, OOM ladder | Hours-long jobs resume after a crash (a real run killed with `kill -9` at unit 189 resumed from there); an OOM lowers the frame count instead of failing the job. |
+| Failure handling | SQLite journal per window, stable `event_id`, OOM ladder | A historical engine run killed with `kill -9` at unit 189 resumed using the same journal; this does not prove a replacement search job reuses it. An OOM lowers the frame count instead of failing the job. |
 
-## 9. Export format — proposal for the customer (Q4)
+## 9. Export format — historical proposal and current baseline
+
+The following sketch is historical, not the implemented schema. The current dataset export supplies OpenLABEL, manifest, CSV and clips, with ActivityNet/THUMOS formats available; all reviewed rejections are currently included, and unreviewed candidates require an option. Selection occurs when the export job reads decisions; finished archives do not change with later reviews. See [API_CONTRACTS.md](API_CONTRACTS.md) and acceptance plan AT-26 for exact artefacts and verification.
 
 The customer asked the team to propose the structure, referencing an OpenLABEL-based example that we do **not**
 have in the repository. The team should send this one-page proposal by **2026-11-17** and confirm it before
@@ -218,7 +233,9 @@ implementing. Sketch:
 Open points for the customer: reject-as-negative block, whether clips must be included, and whether `type`
 strings must match a controlled vocabulary. Exports omit reviewer identity (display name and email).
 
-## 10. API (target)
+## 10. API (historical target sketch)
+
+The following pre-v1 sketch is historical and must not be used as the current contract. Current endpoints and authentication are in [API_CONTRACTS.md](API_CONTRACTS.md), including `/api/v1/auth/*`, dataset-scoped search/export and protected media routes.
 
 | Method | Endpoint | Purpose |
 |---|---|---|
@@ -238,18 +255,17 @@ strings must match a controlled vocabulary. Exports omit reviewer identity (disp
 Conventions: JSON error envelope; pagination envelope (`items`, `total_items`, `current_page`); 202 + polling for
 long operations; signed short-lived media URLs; role checks on every route.
 
-The **current implemented API** (`/api/v1/projects`, `/actions`, `/videos`, `/jobs`, `/candidates`, `/exports`)
-is documented in `docs/API_CONTRACTS.md`; it will be migrated, not maintained in parallel.
+The historical proposal above is not a migration commitment.
 
 ## 11. Non-functional design
 
-- **Privacy:** self-hosted detection by default; API use only with written approval; signed media URLs; no
+- **Privacy:** local VideoJev or external Gemini only within the approved processing boundary; protected media session/bearer access; no
   secrets in Git; deletion cascades; retention configurable.
 - **Security:** hashed passwords, single-use 48 h invitations, server-side session revocation, neutral login
   errors, lockout, role/dataset checks, upload validation, path traversal protection.
 - **Performance:** detection offline; API is I/O-light; preview clips pre-cut; pagination; 24 h search target.
-- **Reliability:** per-window journal and resume; per-video partial failures; retry/backoff; stable IDs.
-- **Deployability:** Docker Compose; documented configuration; health endpoints.
+- **Reliability:** job-local per-window journal; per-video partial results; retry/backoff; cross-job resume requires verification.
+- **Deployability:** documented local configuration and health endpoints; production deployment remains open.
 
 ## 12. Open design decisions
 
@@ -259,12 +275,12 @@ is documented in `docs/API_CONTRACTS.md`; it will be migrated, not maintained in
 | Compute | Gemini API / 12 GB laptop / 24 GB GPU / AWS | Customer + supervisors |
 | Hosting | Customer / university / cloud | Supervisors |
 | JSON schema | Team proposal §9 / customer example | Customer (by 2026-11-17) |
-| Auth scheme | http-only cookie session / JWT bearer | Team (Sprint 3 planning) |
-| Stack migration | keep DB-queue + SQLite + local storage for MVP, or move to Celery/Redis/Postgres/MinIO | Team capacity |
+| Auth scheme | Opaque bearer session and media-only HttpOnly cookie in the current baseline | Production deployment review |
+| Stack | DB queue + SQLite + local storage in the current baseline | Production deployment review |
 | Review flags in DB | store `needs_review`/reasons or engine-only | Team |
 | Email service | ~~SMTP host vs provider~~ **Closed 2026-12-22:** SMTP, configured by the customer | Team / PO |
 | Session limits | 2 h / 5 attempts / 15 min | Customer |
-| Require `If-Match` on edits of an existing decision (`428` if missing) | after the Beta demo | Review UI sending the header |
+| Review concurrency | Reviewer-scoped conditional saves and clears implemented; release verification pending | AT-22/23 |
 | KPI targets | proposed values | Customer |
 
 ## 13. Trade-offs recorded
@@ -276,7 +292,7 @@ is documented in `docs/API_CONTRACTS.md`; it will be migrated, not maintained in
 | Global roles | per-dataset roles | Customer preference; simpler authorization (CE-2) |
 | Keep raw + final timestamps | overwrite on review | Required for boundary-precision KPI (NFR-5) |
 | Reversible decisions | Final once saved | Customer asked for it (4 Dec); annotators must be able to fix their mistakes |
-| Ownership per candidate | One reviewer per video | Several annotators can share a video without overwriting each other |
+| Independent annotations per reviewer | Shared owner or one reviewer per video | Several reviewers can annotate the same candidate without overwriting one another |
 | Version counter as `ETag` | `updated_at` timestamp | Clocks can repeat or go backwards; a cleared and re-created decision must not reuse a token |
 | Latest decision only | Review history | Customer request (CM3) |
 | English-only UI copy for now | i18n | Team time; customer works in English |
