@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+from bisect import bisect_left
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -42,10 +43,19 @@ DECODE_COUNT_TIMEOUT_SECONDS = 300
 #: Tolerance when checking that the source data reaches the end of the clip interval.
 SOURCE_END_TOLERANCE_SECONDS = 0.1
 
-#: Stored seconds are rounded to milliseconds, so a frame stamped exactly on an
-#: interval edge (e.g. 1/3 s stored as 0.333) needs a little slack when counting
-#: the source frames inside the interval.
+#: Stored seconds are rounded to milliseconds, so the start of an interval can sit
+#: just before a frame stamped exactly on its edge (e.g. 1/3 s stored as 0.333).
+#: The end bound moves in instead, so the frame after a label is not counted.
 TIMESTAMP_EPSILON_SECONDS = 1e-3
+
+
+@dataclass(frozen=True)
+class _SourceTimeline:
+    """What clip verification needs from a source file, computed once per file state."""
+
+    media_end_seconds: float
+    #: Every video packet timestamp in seconds, sorted.
+    video_times: tuple[float, ...]
 
 
 class MediaError(Exception):
@@ -119,7 +129,7 @@ def resolve_ffmpeg_binary(explicit: str | None = None) -> str:
 class FFmpegMediaProbe:
     def __init__(self, ffmpeg_binary: str | None = None) -> None:
         self._ffmpeg = ffmpeg_binary
-        self._timeline_cache: dict[tuple[str, int, int], PacketTimeline] = {}
+        self._timeline_cache: dict[tuple[str, int, int], _SourceTimeline] = {}
 
     def probe(self, path: Path) -> VideoMetadata:
         # `read_frames` starts ffmpeg and yields a metadata dict first; we never
@@ -184,7 +194,7 @@ class FFmpegMediaProbe:
         if decoded <= 0:
             raise MediaError("CLIP_EXTRACTION_FAILED", "extracted clip has no usable video stream")
         timeline = self._source_timeline(source)
-        media_end = self._media_end_seconds(timeline)
+        media_end = timeline.media_end_seconds
         if media_end < end_seconds - SOURCE_END_TOLERANCE_SECONDS:
             raise MediaError(
                 "CLIP_EXTRACTION_FAILED",
@@ -197,7 +207,9 @@ class FFmpegMediaProbe:
                     f"extracted clip is incomplete: {decoded} of {expected_frames} frames decoded",
                 )
             return
-        source_frames = self._source_video_frames(timeline, start_seconds, end_seconds)
+        source_frames = self._count_video_times(
+            timeline.video_times, start_seconds, end_seconds
+        )
         if source_frames == 0:
             raise MediaError(
                 "CLIP_EXTRACTION_FAILED",
@@ -212,8 +224,13 @@ class FFmpegMediaProbe:
                 f"{source_frames} source frames decoded",
             )
 
-    def _source_timeline(self, source: Path) -> PacketTimeline:
-        """Packet timestamps of ``source`` (video and audio), cached per file state."""
+    def _source_timeline(self, source: Path) -> _SourceTimeline:
+        """Source media times, normalized like ``extract``'s ``-ss`` and cached per file state.
+
+        Without ``-copyts`` ffmpeg shifts every stream by the same offset, so files whose
+        timestamps start at 5 s are checked on the zero-based timeline the cut uses.  A
+        real delay between sound and picture survives that common shift.
+        """
         try:
             stat = source.stat()
         except OSError as exc:
@@ -231,7 +248,6 @@ class FFmpegMediaProbe:
                     "-loglevel",
                     "error",
                     "-nostdin",
-                    "-copyts",
                     "-i",
                     str(source),
                     "-map",
@@ -255,11 +271,15 @@ class FFmpegMediaProbe:
             ) from exc
         except OSError as exc:
             raise MediaError("FFMPEG_NOT_FOUND", f"could not start ffmpeg: {exc}") from exc
-        timeline = parse_framemd5_packets(result.stdout) if result.returncode == 0 else None
-        if timeline is None:
+        packets = parse_framemd5_packets(result.stdout) if result.returncode == 0 else None
+        if packets is None:
             raise MediaError(
                 "CLIP_EXTRACTION_FAILED", "could not verify clip against the source"
             )
+        timeline = _SourceTimeline(
+            media_end_seconds=self._media_end_seconds(packets),
+            video_times=self._video_times(packets),
+        )
         self._timeline_cache[key] = timeline
         while len(self._timeline_cache) > 4:
             self._timeline_cache.pop(next(iter(self._timeline_cache)))
@@ -299,23 +319,43 @@ class FFmpegMediaProbe:
     ) -> int:
         """Number of source video packets whose timestamp lies in the interval.
 
-        The bounds are widened by a millisecond because stored seconds are rounded
-        to milliseconds: an exact frame stamp like ``1/3`` is stored as ``0.333``
-        and would otherwise fall outside ``[0.333, ...)``.
+        The lower bound is widened by a millisecond because stored seconds are rounded
+        to milliseconds: an exact frame stamp like ``1/3`` is stored as ``0.333`` and
+        would otherwise fall outside ``[0.333, ...)``.  The upper bound moves in so a
+        label ending on a frame edge does not include the frame after it.
         """
-        count = 0
-        lower = start_seconds - TIMESTAMP_EPSILON_SECONDS
-        upper = end_seconds + TIMESTAMP_EPSILON_SECONDS
+        return FFmpegMediaProbe._count_video_times(
+            FFmpegMediaProbe._video_times(timeline), start_seconds, end_seconds
+        )
+
+    @staticmethod
+    def _video_times(timeline: PacketTimeline) -> tuple[float, ...]:
+        """Return every video packet timestamp in seconds, sorted."""
+        times: list[float] = []
         for stream, packets in timeline.packets.items():
             if timeline.media_types.get(stream) != "video":
                 continue
             time_base = timeline.time_bases.get(stream)
             if time_base is None:
                 continue
-            for pts, _duration in packets:
-                if lower <= float(pts * time_base) < upper:
-                    count += 1
-        return count
+            times.extend(float(pts * time_base) for pts, _duration in packets)
+        return tuple(sorted(times))
+
+    @staticmethod
+    def _count_video_times(
+        video_times: tuple[float, ...], start_seconds: float, end_seconds: float
+    ) -> int:
+        """Count timestamps in ``[start - eps, end - eps)`` with two binary searches.
+
+        The lower slack absorbs millisecond rounding of a boundary stored just before
+        its frame.  The upper bound moves in, so a label ending exactly on a frame edge
+        does not count the next frame.
+        """
+        lower = start_seconds - TIMESTAMP_EPSILON_SECONDS
+        upper = end_seconds - TIMESTAMP_EPSILON_SECONDS
+        lo = bisect_left(video_times, lower)
+        hi = bisect_left(video_times, upper)
+        return max(0, hi - lo)
 
     def decode_frame_count(self, path: Path) -> int:
         """Number of video frames that actually decode from ``path``.
@@ -442,6 +482,7 @@ class FFmpegClipExtractor:
         self._timeout = timeout_seconds
 
     def extract(self, source: Path, destination: Path, start: float, end: float) -> None:
+        """Cut by seconds, keeping every decoded frame on its own timestamp."""
         duration = round(end - start, 3)
         if duration <= 0:
             raise MediaError("INVALID_CLIP_INTERVAL", f"invalid clip interval {start}-{end}")
@@ -461,6 +502,7 @@ class FFmpegClipExtractor:
             f"{duration:.3f}",
             "-vf",
             "scale='min(1280,iw)':-2",
+            *_fps_passthrough_args(ffmpeg),
             "-c:v",
             "libx264",
             "-preset",
@@ -493,10 +535,11 @@ class FFmpegClipExtractor:
         * ``scale`` runs before ``setpts``: on ffmpeg 7.1 ``setpts`` drops the frame
           rate and a following ``scale`` ends the stream at the last frame's start,
           which makes the default output sync drop the last frame;
-        * ``setpts=N/fps/TB`` restamps the kept frames on the exact frame grid, so source
-          jitter cannot make the encoder duplicate or drop one;
+        * ``setpts=N/fps/TB`` restamps the kept frames on the exact frame grid, and
+          ``fps`` immediately after it writes on that grid; source jitter cannot make
+          the encoder duplicate or drop one, and ffmpeg 7.1.1 keeps the final frame;
         * the output is written in passthrough mode so ffmpeg keeps every selected frame
-          with its exact ``setpts`` timestamp instead of falling back to CFR;
+          with the timestamp the filters assigned; output sync does no frame timing;
         * audio is trimmed to the same frame edges and restarted at zero.
         """
         if last < first or first < 0 or fps <= 0:
@@ -513,11 +556,13 @@ class FFmpegClipExtractor:
             "-i", str(source),
             "-vf",
             f"select='gte(t,{begin:.6f})*lt(t,{end:.6f})',"
-            f"scale='min(1280,iw)':-2,setpts=N/({rate_text})/TB",
+            f"scale='min(1280,iw)':-2,setpts=N/({rate_text})/TB,"
+            f"fps={rate_text}",
             "-af", f"atrim=start={first / fps:.6f}:end={(last + 1) / fps:.6f},asetpts=PTS-STARTPTS",
-            # Do NOT force `-r`/CFR here.  The frames already carry exact timestamps
-            # from setpts; forcing a CFR pass made ffmpeg 9 duplicate jittered frames
-            # that sit near the half-frame boundary (e.g. 35,35 instead of 35).
+            # Do NOT use `-r` here.  The frames already carry exact timestamps from
+            # setpts, which `fps` then writes on the grid.  `-r` maps the original
+            # jittered stamps instead and makes ffmpeg 9 duplicate frames near the
+            # half-frame boundary (e.g. 35,35 instead of 35).
             *_fps_passthrough_args(ffmpeg),
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
             "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",

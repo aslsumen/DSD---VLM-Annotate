@@ -20,12 +20,14 @@ from app.services.media import FFmpegClipExtractor, FFmpegMediaProbe
 from app.services.pipeline import _cut_export_clip, _final_frames
 from app.services.storage import LocalStorage
 from tests.frame_media import (
+    _run,
     audio_longer_source,
     decode_frame_numbers,
     delayed_picture_source,
     frame_source,
     jittered_source,
     mux_audio,
+    shift_timestamps,
     truncate_copy,
     variable_rate_source,
 )
@@ -305,6 +307,94 @@ def test_clip_to_the_end_of_audio_longer_than_picture_is_ready(tmp_path: Path) -
     assert len(_clip_frames(tmp_path, item)) >= 90
 
 
+def test_frame_accurate_mp4_label_to_longer_sound_end_is_ready(tmp_path: Path) -> None:
+    """The container ends in the sound, not in an extra picture frame."""
+    source = audio_longer_source(
+        tmp_path / "long_audio.mp4", video_seconds=3.0, rate="30", audio_seconds=3.04
+    )
+    metadata = FFmpegMediaProbe().probe(source)
+    assert metadata.frame_count == 90
+    assert metadata.duration_seconds > 3.0
+    fps = 30.0
+    candidate_id = next(_candidate_ids)
+    item = {
+        "candidate_id": candidate_id,
+        "clip": {
+            "file": None,
+            "status": "failed",
+            "start_seconds": frame_edge(60, fps),
+            "end_seconds": metadata.duration_seconds,
+        },
+        "final": {
+            "start_seconds": frame_edge(60, fps),
+            "end_seconds": metadata.duration_seconds,
+            "start_frame": 60,
+            "end_frame": 89,
+        },
+        "video": {"fps": fps, "frame_count": 90},
+    }  # fmt: skip
+    item = _run_cut(tmp_path, source, item)
+    assert item["clip"]["status"] == "ready", item
+    assert len(_clip_frames(tmp_path, item)) == 30
+
+
+@pytest.mark.parametrize("extension", ["mp4", "mkv", "webm"])
+def test_complete_shifted_video_keeps_labels_at_start_and_end(
+    tmp_path: Path, extension: str
+) -> None:
+    base = frame_source(tmp_path / "base.mp4", "25", 225)
+    encoded = base
+    if extension == "webm":
+        encoded = tmp_path / "encoded.webm"
+        _run(
+            ["-i", str(base), "-c:v", "libvpx-vp9", "-b:v", "1M", "-an", str(encoded)]
+        )  # fmt: skip
+    shifted = shift_timestamps(encoded, tmp_path / f"shifted.{extension}", 5.0)
+    for start, end in ((0.0, 3.0), (6.0, 9.0)):
+        item = _seconds_item(next(_candidate_ids), start, end, fps=25.0)
+        item = _run_cut(tmp_path, shifted, item)
+        assert item["clip"]["status"] == "ready", (start, end, item)
+        assert len(_clip_frames(tmp_path, item)) == 75
+
+
+def test_shifted_clip_from_picture_starting_after_sound_is_ready(tmp_path: Path) -> None:
+    delayed = delayed_picture_source(tmp_path / "delayed.mkv")
+    source = shift_timestamps(delayed, tmp_path / "shifted.mkv", 5.0)
+    item = _seconds_item(next(_candidate_ids), 0.0, 3.0, fps=30.0)
+    item = _run_cut(tmp_path, source, item)
+    assert item["clip"]["status"] == "ready", item
+    assert sorted(set(_clip_frames(tmp_path, item))) == list(range(75))
+
+
+def test_truncated_shifted_source_with_a_late_label_is_not_ready(tmp_path: Path) -> None:
+    complete = frame_source(tmp_path / "complete.mkv", "25", 225)
+    shifted = shift_timestamps(complete, tmp_path / "shifted.mkv", 5.0)
+    source = truncate_copy(shifted, tmp_path / "truncated.mkv", 0.8)
+    item = _seconds_item(next(_candidate_ids), 6.0, 9.0, fps=25.0)
+    item = _run_cut(tmp_path, source, item)
+    assert item["clip"]["status"] == "failed", item
+
+
+def test_variable_rate_frame_aligned_labels_are_ready(tmp_path: Path) -> None:
+    source = variable_rate_source(
+        tmp_path / "vfr.mp4",
+        slow_seconds=1.0,
+        slow_rate=10,
+        fast_seconds=4.0,
+        fast_rate=30,
+        audio=False,
+    )
+    dropped = []
+    for frame in range(40):
+        start = round(1.0 + frame / 30, 3)
+        end = round(start + 0.1, 3)
+        item = _seconds_item(next(_candidate_ids), start, end, fps=None)
+        item = _run_cut(tmp_path, source, item)
+        if item["clip"]["status"] != "ready":
+            dropped.append((start, end))
+    assert not dropped, dropped
+
+
 def test_clip_from_picture_starting_after_sound_is_ready(tmp_path: Path) -> None:
     source = delayed_picture_source(tmp_path / "delayed.mkv")
     item = _seconds_item(next(_candidate_ids), 0.0, 3.0, fps=30.0)
@@ -361,7 +451,7 @@ def test_frame_accurate_label_entirely_after_picture_is_not_ready(tmp_path: Path
 def test_extract_frames_command_keeps_timestamps_on_ffmpeg_7_1(
     monkeypatch, tmp_path: Path
 ) -> None:
-    """scale must run before setpts, and output sync must be passthrough."""
+    """scale must run before setpts; fps follows setpts and sync stays passthrough."""
     from app.services import media as media_module
 
     monkeypatch.setattr(media_module, "resolve_ffmpeg_binary", lambda *_a, **_k: "ffmpeg")
@@ -382,5 +472,6 @@ def test_extract_frames_command_keeps_timestamps_on_ffmpeg_7_1(
     vf = command[command.index("-vf") + 1]
     assert "scale=" in vf and "setpts=" in vf
     assert vf.index("scale=") < vf.index("setpts=")
+    assert vf.index("setpts=") < vf.index("fps=")
     assert "-fps_mode" in command and "passthrough" in command
     assert "-r" not in command

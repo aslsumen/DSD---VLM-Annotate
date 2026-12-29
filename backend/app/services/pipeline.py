@@ -1173,16 +1173,16 @@ def _cut_export_clip(
         # Verify the *decoded* content, not metadata: a truncated MP4 keeps its
         # header (codec, size, duration), and a 4 ms single frame rounds to a
         # 0.00 s duration, so neither a metadata probe nor a packet count can tell
-        # a complete clip from a broken one.  The verification uses the *label*
-        # interval, not the frame-clamped clip interval, so a truncated source
-        # cannot pass just because its frame count shortened the expected range.
+        # a complete clip from a broken one.  The source-end check still uses the
+        # *label* interval, so a truncated source cannot pass merely because its
+        # frame count shortened the extracted range.
         expected_frames = None
         if final["start_frame"] is not None and fps:
-            # Use the *label* interval, not the frame numbers clamped to the stored
-            # frame count: a label that runs past the picture must fail verification
-            # instead of looking complete because the clamp shortened the range.
-            label_first = max(0, frame_at(final["start_seconds"], fps))
-            expected_frames = max(1, frame_at(final["end_seconds"], fps) - label_first)
+            # Frame numbers are the selected picture frames.  The label's end can lie
+            # in slightly longer sound, so deriving the count from seconds would
+            # expect a frame the file does not have.  The source-end and outside-video
+            # checks still reject labels that run past the available data.
+            expected_frames = max(1, final["end_frame"] - final["start_frame"] + 1)
         probe.verify_clip(
             cut,
             source=source,

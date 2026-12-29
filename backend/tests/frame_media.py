@@ -125,7 +125,10 @@ def variable_rate_source(
 def audio_longer_source(
     path: Path, *, video_seconds: float = 3.0, rate: str = "30", audio_seconds: float = 3.05
 ) -> Path:
-    """A non-frame-accurate (MKV) source whose sound runs slightly past the picture."""
+    """A source whose sound runs slightly past the picture.
+
+    An MP4 with exact video stays frame-accurate; MKV uses the seconds path.
+    """
     video = frame_source(
         path.with_name(path.stem + "_v.mp4"),
         rate,
@@ -169,6 +172,19 @@ def mux_audio(video: Path, destination: Path, *, audio_seconds: float) -> Path:
             "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=44100:duration={audio_seconds}",
             "-map", "0:v:0", "-map", "1:a:0",
             "-c:v", "copy", "-c:a", "aac", "-movflags", "+faststart", str(destination),
+        ]
+    )  # fmt: skip
+    return destination
+
+
+def shift_timestamps(source: Path, destination: Path, seconds: float) -> Path:
+    """Remux ``source`` with every stream's timestamps moved by ``seconds``."""
+    _run(
+        [
+            "-i", str(source),
+            "-c", "copy",
+            "-output_ts_offset", f"{seconds:g}",
+            str(destination),
         ]
     )  # fmt: skip
     return destination

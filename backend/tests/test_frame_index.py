@@ -83,6 +83,16 @@ def test_source_frame_count_tolerates_millisecond_rounding() -> None:
     assert FFmpegMediaProbe._source_video_frames(timeline, 0.667, 1.0) == 1
 
 
+def test_source_frame_count_does_not_include_a_frame_at_the_end() -> None:
+    """A label ending exactly on a frame may not count the next frame."""
+    timeline = PacketTimeline(
+        time_bases={0: Fraction(1, 100)},
+        media_types={0: "video"},
+        packets={0: [(0, 1), (1, 1), (2, 1)]},
+    )
+    assert FFmpegMediaProbe._source_video_frames(timeline, 0.0, 0.02) == 2
+
+
 def test_decode_order_does_not_matter_and_rate_is_exact() -> None:
     index = analyse_frame_index(".mp4", Fraction(1, 24000), [0, 3003, 1001, 2002])
     assert index is not None
