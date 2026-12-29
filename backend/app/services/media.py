@@ -48,6 +48,10 @@ SOURCE_END_TOLERANCE_SECONDS = 0.1
 #: The end bound moves in instead, so the frame after a label is not counted.
 TIMESTAMP_EPSILON_SECONDS = 1e-3
 
+#: Extra input read past the cut end.  ``trim``/``atrim`` bound the clip, so this only
+#: keeps the read bound clear of the last kept frame.
+CUT_READ_MARGIN_SECONDS = 1.0
+
 
 @dataclass(frozen=True)
 class _SourceTimeline:
@@ -480,9 +484,19 @@ class FFmpegClipExtractor:
     def __init__(self, ffmpeg_binary: str | None = None, timeout_seconds: int = 600) -> None:
         self._ffmpeg = ffmpeg_binary
         self._timeout = timeout_seconds
+        self._audio_cache: dict[tuple[str, int, int], bool] = {}
 
     def extract(self, source: Path, destination: Path, start: float, end: float) -> None:
-        """Cut by seconds, keeping every decoded frame on its own timestamp."""
+        """Cut by seconds, keeping every decoded frame on its own timestamp.
+
+        The picture interval is bounded by ``trim`` and the sound by ``atrim`` (only
+        when the file has an audio stream); ``-t`` is only an input read bound.  An
+        output ``-t`` must not bound the cut: ffmpeg 7.1.1 tears the output down as
+        soon as one stream reaches it, so a picture that starts after its sound loses
+        the last frame still queued in the video pipeline (75 frames become 74).
+        ffmpeg 9.0 flushes each stream and is unaffected; ``extract_frames`` avoids the
+        same trap by bounding the read with an input ``-t``.
+        """
         duration = round(end - start, 3)
         if duration <= 0:
             raise MediaError("INVALID_CLIP_INTERVAL", f"invalid clip interval {start}-{end}")
@@ -496,12 +510,15 @@ class FFmpegClipExtractor:
             "-y",
             "-ss",
             f"{round(start, 3):.3f}",
+            "-t",
+            f"{duration + CUT_READ_MARGIN_SECONDS:.3f}",
             "-i",
             str(source),
-            "-t",
-            f"{duration:.3f}",
             "-vf",
-            "scale='min(1280,iw)':-2",
+            f"trim=end={duration:.6f},scale='min(1280,iw)':-2",
+            # `-af` makes ffmpeg exit with "matches no streams" on a source without
+            # sound, so the audio trim is only passed for files that have an audio stream.
+            *(["-af", f"atrim=end={duration:.6f}"] if self._has_audio(source) else []),
             *_fps_passthrough_args(ffmpeg),
             "-c:v",
             "libx264",
@@ -570,6 +587,55 @@ class FFmpegClipExtractor:
         ]  # fmt: skip
         destination.parent.mkdir(parents=True, exist_ok=True)
         self._run(command, destination)
+
+    def _has_audio(self, source: Path) -> bool:
+        """Whether ``source`` has an audio stream, cached per file state.
+
+        ``-af`` makes ffmpeg exit with "matches no streams" when the input has no
+        audio, so the audio trim is only passed for files that have one.  The check
+        reads a single audio packet, so it costs one short ffmpeg call per file.
+        """
+        try:
+            stat = source.stat()
+        except OSError:
+            return False
+        key = (str(source), stat.st_size, stat.st_mtime_ns)
+        cached = self._audio_cache.get(key)
+        if cached is not None:
+            return cached
+        has_audio = False
+        try:
+            result = subprocess.run(
+                [
+                    resolve_ffmpeg_binary(self._ffmpeg),
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-nostdin",
+                    "-i",
+                    str(source),
+                    "-map",
+                    "0:a:0",
+                    "-frames:a",
+                    "1",
+                    "-c",
+                    "copy",
+                    "-f",
+                    "null",
+                    "-",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=FRAME_INDEX_TIMEOUT_SECONDS,
+                check=False,
+            )
+            has_audio = result.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            has_audio = False
+        self._audio_cache[key] = has_audio
+        while len(self._audio_cache) > 4:
+            self._audio_cache.pop(next(iter(self._audio_cache)))
+        return has_audio
 
     def _run(self, command: list[str], destination: Path) -> None:
         try:
