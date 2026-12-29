@@ -306,6 +306,7 @@ describe("session termination", () => {
     const stop = monitorSession("session", onResult);
     await vi.advanceTimersByTimeAsync(30_000);
     expect(onResult).toHaveBeenNthCalledWith(1, expect.objectContaining({ mode: "unavailable" }));
+    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get("X-Session-Check")).toBe("passive");
     await vi.advanceTimersByTimeAsync(30_000);
     expect(onResult).toHaveBeenNthCalledWith(2, { mode: "signed-in", user, token: "session" });
     await vi.advanceTimersByTimeAsync(60_000);

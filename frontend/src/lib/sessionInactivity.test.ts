@@ -8,11 +8,13 @@ import {
 } from "./sessionLifecycle";
 
 describe("session inactivity notice", () => {
-  it("explains a 2-hour inactivity sign-out in readable language", () => {
+  it("uses the configured timeout notice, with a generic fallback", () => {
     expect(SESSION_INACTIVITY_NOTICE).toBe(
-      "You were signed out after 2 hours of inactivity. Sign in again to continue.",
+      "You were signed out due to inactivity. Sign in again to continue.",
     );
     expect(sessionEndedNotice(SESSION_INACTIVITY_EXPIRED)).toBe(SESSION_INACTIVITY_NOTICE);
+    expect(sessionEndedNotice(SESSION_INACTIVITY_EXPIRED, "Signed out after 15 seconds."))
+      .toBe("Signed out after 15 seconds.");
   });
 
   it("keeps the generic notice for ordinary session expiry", () => {

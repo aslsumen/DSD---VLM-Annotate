@@ -34,6 +34,7 @@ export function InviteDialog({
   const [error, setError] = useState<ApiError | null>(null);
   const [created, setCreated] = useState<InvitationCreated | null>(null);
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState(false);
 
   const link = created ? invitationLink(window.location, created.token) : "";
 
@@ -57,8 +58,10 @@ export function InviteDialog({
     try {
       await navigator.clipboard.writeText(link);
       setCopied(true);
+      setCopyError(false);
     } catch {
       setCopied(false);
+      setCopyError(true);
     }
   }
 
@@ -76,7 +79,7 @@ export function InviteDialog({
       >
         <div className="stack">
           <p>
-            {queued ? "An invitation email has been queued for " : "Send this link to "}
+            {queued ? "An invitation email is scheduled to be sent to " : "Send this link to "}
             <strong>{created.email}</strong> ({ROLE_LABEL[created.role]}).{" "}
             {queued && "If it does not arrive, send them this link instead. "}
             It works once and expires on {formatDateTime(created.expires_at)}.
@@ -88,11 +91,12 @@ export function InviteDialog({
               {copied ? "Copied" : "Copy"}
             </button>
           </div>
+          {copyError ? <p className="field-error" role="alert">Could not copy the link. Select it above and copy it manually.</p> : null}
           {queued ? (
             <p className="muted small">This link is shown only once.</p>
           ) : (
             <Notice tone="warning">
-              This server does not send emails, so share the link yourself. It is shown only once.
+              Share this link yourself; it will only be shown once.
             </Notice>
           )}
           {membershipStep && needsMembership(created.role) ? <p className="muted small">{membershipStep}</p> : null}
@@ -156,7 +160,7 @@ export function InviteDialog({
               </button>
             ))}
           </div>
-          <span className="muted small">Roles are global: the same role applies to every dataset.</span>
+          <span className="muted small">This role applies across the app.</span>
         </div>
         {error ? <ErrorNotice error={error} title="The invitation was not created" /> : null}
       </form>

@@ -128,11 +128,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setWorkspaceSession(null);
     const lifetime = new AbortController();
     logoutLifetime.current = lifetime;
-    const expire = watchSessionUnauthorized((token, code) => {
+    const expire = watchSessionUnauthorized((token, code, message) => {
       if (workspace.current?.token !== token || getStoredToken() !== token) return;
       begin();
       clearToken();
-      show({ mode: "signed-out", notice: sessionEndedNotice(code) });
+      show({ mode: "signed-out", notice: sessionEndedNotice(code, message) });
     });
     const sync = (event: StorageEvent) => {
       if (event.key !== null && event.key !== TOKEN_STORAGE_KEY && event.key !== LOGOUT_KEY) return;

@@ -38,7 +38,9 @@ describe("inactive session signalling", () => {
         status: 401,
         code: "SESSION_INACTIVITY_EXPIRED",
       });
-      expect(expired).toHaveBeenCalledWith("tok-idle", "SESSION_INACTIVITY_EXPIRED");
+      expect(expired).toHaveBeenCalledWith(
+        "tok-idle", "SESSION_INACTIVITY_EXPIRED", "You were signed out after 2 hours of inactivity.",
+      );
     } finally {
       stop();
     }

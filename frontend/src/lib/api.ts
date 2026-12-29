@@ -146,20 +146,18 @@ function assertWorkspaceToken(token: string): void {
   if (workspace && token !== getStoredToken()) throw new DOMException("Session changed", "AbortError");
 }
 
-let sessionUnauthorized: ((token: string, code?: string) => void) | undefined;
+let sessionUnauthorized: ((token: string, code?: string, message?: string) => void) | undefined;
 
-export function watchSessionUnauthorized(listener: (token: string, code?: string) => void): () => void {
+export function watchSessionUnauthorized(listener: (token: string, code?: string, message?: string) => void): () => void {
   sessionUnauthorized = listener;
   return () => {
     if (sessionUnauthorized === listener) sessionUnauthorized = undefined;
   };
 }
 
-function reportUnauthorized(status: number, token: string, code?: string): void {
+function reportUnauthorized(status: number, token: string, code?: string, message?: string): void {
   if (status !== 401 || !token || token !== getStoredToken()) return;
-  // Keep the long-standing one-argument callback for ordinary 401s; only the
-  // dedicated inactivity code needs a second argument for the readable notice.
-  if (code === "SESSION_INACTIVITY_EXPIRED") sessionUnauthorized?.(token, code);
+  if (code === "SESSION_INACTIVITY_EXPIRED") sessionUnauthorized?.(token, code, message);
   else sessionUnauthorized?.(token);
 }
 
@@ -313,7 +311,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
       && failure instanceof ApiError
       && failure.status === 401
     ) {
-      reportUnauthorized(401, token, failure.code);
+      reportUnauthorized(401, token, failure.code, failure.message);
     }
     throw failure;
   }
@@ -527,8 +525,11 @@ export const api = {
     return request<void>("/auth/logout", { method: "POST", token, signal, expectedStatus: 204 });
   },
 
-  me: async (token: string, signal?: AbortSignal): Promise<User> => {
-    const user = await request<unknown>("/auth/me", { signal, token, expectedStatus: 200 });
+  me: async (token: string, signal?: AbortSignal, passive = false): Promise<User> => {
+    const user = await request<unknown>("/auth/me", {
+      signal, token, expectedStatus: 200,
+      headers: passive ? { "X-Session-Check": "passive" } : undefined,
+    });
     if (!isUser(user)) throw invalidSessionResponse();
     return user;
   },
@@ -648,7 +649,7 @@ function uploadWithProgress(
         return;
       }
       const body = toErrorBody(parsed.value);
-      if (xhr.status === 401) reportUnauthorized(xhr.status, token, body?.code);
+      if (xhr.status === 401) reportUnauthorized(xhr.status, token, body?.code, body?.message);
       reject(
         new ApiError(
           xhr.status,
@@ -704,7 +705,7 @@ export function ensureMediaSession(force = false): Promise<void> {
     ready: request<void>("/auth/media-session", { method: "POST", token, expectedStatus: 204 })
       .catch((failure: unknown) => {
         if (mediaSession === entry) mediaSession = undefined;
-        if (failure instanceof ApiError) reportUnauthorized(failure.status, token, failure.code);
+        if (failure instanceof ApiError) reportUnauthorized(failure.status, token, failure.code, failure.message);
         throw failure;
       }),
   };
@@ -736,7 +737,7 @@ export async function probeMedia(path: string, localSignal: AbortSignal): Promis
     return null;
   }
   const problem = await errorFromResponse(response);
-  reportUnauthorized(response.status, token, problem.code);
+  reportUnauthorized(response.status, token, problem.code, problem.message);
   return problem;
 }
 
@@ -765,7 +766,7 @@ export async function fetchMedia(path: string, localSignal: AbortSignal): Promis
   signal?.throwIfAborted();
   if (!response.ok) {
     const problem = await errorFromResponse(response);
-    reportUnauthorized(response.status, token, problem.code);
+    reportUnauthorized(response.status, token, problem.code, problem.message);
     throw problem;
   }
   const blob = await response.blob();

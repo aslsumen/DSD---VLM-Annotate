@@ -17,6 +17,14 @@ The UI works on datasets and searches; legacy projects are not shown. The Export
 dataset (all its searches; Administrators and Dataset Administrators only), and members are added in the
 **Members** section of the dataset page, where **Remove** revokes access (the annotations stay). Signed-in playback streams through the media-only `vlm_media` cookie set after sign-in (HTTP is fine on a LAN; the cookie is just not `Secure` there); the legacy `VLM_API_TOKEN` mode still cannot play media (R-18). See [integration results](TEST_PLAN.md#2026-11-28--pr-56-integrated-with-51).
 
+### Users and access: demo highlights
+
+- Three roles: Administrator, Dataset Administrator and Annotator. Dataset access for non-Administrators also requires membership.
+- Invitations are single-use, expire after 48 hours and can be shared manually when email is unavailable.
+- Administrators can create single-use password reset links, valid for 30 minutes. Setting a new password revokes the account's existing sessions.
+- Administrators can deactivate accounts, signing them out while preserving memberships and review decisions.
+- Sessions have a two-hour inactivity timeout by default. Session checks do not extend it; other background data polling can still count as activity, so do not claim a strict user-interaction timeout on polling screens.
+
 ## 1. Pre-flight (10 minutes before)
 
 Build the UI from `frontend/` with `npm run build`. Use an isolated local demo database and storage
