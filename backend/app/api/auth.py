@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import secrets
+import sqlite3
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request, Response, status
@@ -388,6 +389,28 @@ def refresh_session(
     return _login_response(user, new_token, expires_at)
 
 
+def _is_user_email_conflict(exc: IntegrityError) -> bool:
+    error = exc.orig
+    if isinstance(error, sqlite3.IntegrityError):
+        # SQLite reports the columns, not the name of the unique constraint.
+        return (
+            getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_CONSTRAINT_UNIQUE
+            and str(error) == "UNIQUE constraint failed: users.email"
+        )
+    # PostgreSQL (psycopg 3 or psycopg2).
+    state = getattr(error, "sqlstate", None) or getattr(error, "pgcode", None)
+    diagnostics = getattr(error, "diag", None)
+    return state == "23505" and getattr(diagnostics, "constraint_name", None) == "uq_user_email"
+
+
+def _invitation_conflict(session: Session, invitation: Invitation) -> ApiError:
+    # The winning transaction may have consumed this token or another for the same email.
+    session.refresh(invitation, ["accepted_at"])
+    if invitation.accepted_at is not None:
+        return ApiError(400, "INVITATION_ALREADY_USED", "this invitation was already used")
+    return ApiError(409, "EMAIL_ALREADY_EXISTS", "an account with this email already exists")
+
+
 @public_router.post(
     "/accept-invitation", response_model=LoginResponse, status_code=status.HTTP_201_CREATED
 )
@@ -409,9 +432,9 @@ def accept_invitation(
         raise ApiError(400, "INVITATION_EXPIRED", "this invitation has expired")
 
     _enforce_password_policy(payload.password, settings)
-    existing = session.scalar(select(User).where(User.email == invitation.email))
+    existing = session.scalar(select(User.id).where(User.email == invitation.email))
     if existing is not None:
-        raise ApiError(409, "EMAIL_ALREADY_EXISTS", "an account with this email already exists")
+        raise _invitation_conflict(session, invitation)
 
     user = User(
         email=invitation.email,
@@ -425,15 +448,9 @@ def accept_invitation(
     except IntegrityError as exc:
         # Another request may have created the account since the check above.
         session.rollback()
-        if session.scalar(select(User.id).where(User.email == invitation.email)) is None:
+        if not _is_user_email_conflict(exc):
             raise
-        if invitation.accepted_at is not None:
-            raise ApiError(
-                400, "INVITATION_ALREADY_USED", "this invitation was already used"
-            ) from exc
-        raise ApiError(
-            409, "EMAIL_ALREADY_EXISTS", "an account with this email already exists"
-        ) from exc
+        raise _invitation_conflict(session, invitation) from exc
     invitation.accepted_at = now
     # Creating the account also makes any other invites to this address unusable.
     discard_link_emails(session, "invitation", invitation.email)

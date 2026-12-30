@@ -7,6 +7,7 @@ from threading import Barrier
 
 import pytest
 from app import db
+from app.api import auth
 from app.models import Invitation, User, UserSession
 from app.security import hash_password
 from sqlalchemy import select
@@ -310,6 +311,41 @@ def test_concurrent_acceptance_creates_one_account(
             select(Invitation.accepted_at).where(Invitation.email == "race@example.com")
         ).all()
         assert sum(at is not None for at in accepted) == 1
+
+
+def test_invitation_used_before_account_check(auth_client, monkeypatch) -> None:
+    admin = bootstrap_admin(auth_client)["access_token"]
+    token = invite_user(auth_client, admin, "early@example.com")["token"]
+    enforce = auth._enforce_password_policy
+
+    def accept_before_check(password, settings):
+        enforce(password, settings)
+        # A second request commits after the invitation read but before the user lookup.
+        monkeypatch.setattr(auth, "_enforce_password_policy", enforce)
+        accept_invitation(auth_client, token)
+
+    monkeypatch.setattr(auth, "_enforce_password_policy", accept_before_check)
+    response = auth_client.post(
+        "/api/v1/auth/accept-invitation",
+        json={"token": token, "full_name": "Late User", "password": "password-123"},
+    )
+    assert response.status_code == 400
+    assert response.json()["code"] == "INVITATION_ALREADY_USED"
+
+
+def test_concurrent_acceptance_preserves_unrelated_integrity_error(auth_client, monkeypatch) -> None:
+    admin = bootstrap_admin(auth_client)["access_token"]
+    token = invite_user(auth_client, admin, "broken-race@example.com")["token"]
+
+    def accept_then_fail_hash(password: str) -> None:
+        # The account now exists, but this insert fails on password_hash being NULL.
+        monkeypatch.setattr(auth, "hash_password", hash_password)
+        accept_invitation(auth_client, token)
+        return None
+
+    monkeypatch.setattr(auth, "hash_password", accept_then_fail_hash)
+    with pytest.raises(IntegrityError, match="password_hash"):
+        accept_invitation(auth_client, token)
 
 
 def test_acceptance_does_not_hide_other_database_errors(auth_client, monkeypatch) -> None:
