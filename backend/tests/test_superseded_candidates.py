@@ -578,10 +578,15 @@ def test_the_repair_never_deletes_a_decision(client, worker, adapter) -> None:
     assert _intervals(_listed(client, search_id)) == [A, A, B]
 
 
+@pytest.mark.parametrize("stale_row", [None, SearchVideoStatus.done, SearchVideoStatus.failed])
 @pytest.mark.parametrize("status", [SearchVideoStatus.queued, SearchVideoStatus.running])
-def test_the_repair_does_not_touch_an_active_video(client, worker, adapter, status) -> None:
+def test_the_repair_does_not_touch_an_active_video(
+    client, worker, adapter, status, stale_row
+) -> None:
+    """Not even when the row wrongly says that the video has settled."""
     _url, search_id = _start(client)
     _older_attempt(client, search_id)
+    before = _listed(client, search_id)
     with db.SessionLocal() as session:
         job_status = JobStatus(status.value)
         session.execute(
@@ -589,10 +594,11 @@ def test_the_repair_does_not_touch_an_active_video(client, worker, adapter, stat
             .where(ProcessingJob.id.in_(select(SearchVideo.job_id)))
             .values(status=job_status)
         )
-        session.execute(update(SearchVideo).values(status=status))
+        session.execute(update(SearchVideo).values(status=stale_row or status))
         session.commit()
         pipeline.reconcile_search_state(session)
-    assert len(_listed(client, search_id)) == 3
+        assert session.scalar(select(SearchVideo.status)) == status
+    assert _listed(client, search_id) == before
 
 
 def test_migration_snapshots_existing_predictions(

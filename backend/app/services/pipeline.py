@@ -2123,7 +2123,14 @@ def _repair_superseded_candidates(session: Session, storage: LocalStorage | None
     """
     owners = select(SearchVideo.job_id).where(SearchVideo.job_id.is_not(None))
     replaced = ProcessingJob.id.not_in(owners)
-    settled = SearchVideo.status.in_((SearchVideoStatus.done, SearchVideoStatus.failed))
+    # The row can lag behind its job, so the job must have finished too.
+    active = select(ProcessingJob.id).where(
+        ProcessingJob.status.in_((JobStatus.queued, JobStatus.running))
+    )
+    settled = and_(
+        SearchVideo.status.in_((SearchVideoStatus.done, SearchVideoStatus.failed)),
+        SearchVideo.job_id.not_in(active),
+    )
     found = session.execute(
         select(SearchVideo.id, SearchVideo.job_id)
         .select_from(ProcessingJob)
