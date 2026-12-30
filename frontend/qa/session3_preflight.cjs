@@ -555,6 +555,8 @@ async function main() {
       const t = await newPage({ token: admin.access_token, label: 'export' });
       await go(t.page, `export?dataset=${ds.id}`);
       await t.page.getByRole('heading', { name: 'Export dataset', exact: true }).waitFor();
+      // The formats render only once the dataset list has loaded.
+      await t.page.getByRole('radio', { name: /^OpenLABEL 1\.0\.0 bundle/ }).waitFor();
       const text = await t.page.locator('body').innerText();
       for (const required of [
         'OpenLABEL 1.0.0', 'ActivityNet', 'THUMOS', 'label_polarity: "negative"',
