@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
 import pytest
+from app import db
+from app.models import Invitation, User, UserSession
+from app.security import hash_password
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from tests.conftest import (
     accept_invitation,
     auth_header,
@@ -261,6 +269,58 @@ def test_invalid_and_duplicate_invitations(auth_client) -> None:
     )
     assert invalid.status_code == 400
     assert invalid.json()["code"] == "INVITATION_INVALID"
+
+
+@pytest.mark.parametrize(
+    ("same_invitation", "conflict"),
+    [(True, (400, "INVITATION_ALREADY_USED")), (False, (409, "EMAIL_ALREADY_EXISTS"))],
+)
+def test_concurrent_acceptance_creates_one_account(
+    auth_client, monkeypatch, same_invitation, conflict
+) -> None:
+    """Issue #142: the losing request gets a client error, not a 500."""
+    admin = bootstrap_admin(auth_client)["access_token"]
+    first = invite_user(auth_client, admin, "race@example.com")["token"]
+    second = first if same_invitation else invite_user(auth_client, admin, "race@example.com")["token"]
+    # Hashing runs after the account check and before the insert: hold both requests there.
+    both_checked = Barrier(2, timeout=10)
+
+    def hash_together(password: str) -> str:
+        both_checked.wait()
+        return hash_password(password)
+
+    monkeypatch.setattr("app.api.auth.hash_password", hash_together)
+
+    def accept(token: str):
+        return auth_client.post(
+            "/api/v1/auth/accept-invitation",
+            json={"token": token, "full_name": "Race User", "password": "password-123"},
+        )
+
+    with ThreadPoolExecutor(2) as pool:
+        won, lost = sorted(pool.map(accept, (first, second)), key=lambda r: r.status_code)
+    assert won.status_code == 201, won.text
+    assert (lost.status_code, lost.json()["code"]) == conflict
+    with db.SessionLocal() as session:
+        user_id = session.scalars(select(User.id).where(User.email == "race@example.com")).one()
+        assert user_id == won.json()["user"]["id"]
+        sessions = select(UserSession).where(UserSession.user_id == user_id)
+        assert len(session.scalars(sessions).all()) == 1
+        accepted = session.scalars(
+            select(Invitation.accepted_at).where(Invitation.email == "race@example.com")
+        ).all()
+        assert sum(at is not None for at in accepted) == 1
+
+
+def test_acceptance_does_not_hide_other_database_errors(auth_client, monkeypatch) -> None:
+    admin = bootstrap_admin(auth_client)["access_token"]
+    token = invite_user(auth_client, admin, "broken@example.com")["token"]
+    with monkeypatch.context() as patch:
+        patch.setattr("app.api.auth.hash_password", lambda password: None)  # NOT NULL column
+        with pytest.raises(IntegrityError):
+            accept_invitation(auth_client, token)
+    # Nothing was kept, so the invitation still works.
+    assert accept_invitation(auth_client, token)["user"]["email"] == "broken@example.com"
 
 
 def test_login_rejects_unknown_email(auth_client) -> None:

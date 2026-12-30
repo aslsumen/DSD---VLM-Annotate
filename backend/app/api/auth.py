@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request, Response, status
 from sqlalchemy import func, select, update
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
 from .. import db as db_module
@@ -420,7 +420,20 @@ def accept_invitation(
         role=invitation.role,
     )
     session.add(user)
-    session.flush()
+    try:
+        session.flush()
+    except IntegrityError as exc:
+        # Another request may have created the account since the check above.
+        session.rollback()
+        if session.scalar(select(User.id).where(User.email == invitation.email)) is None:
+            raise
+        if invitation.accepted_at is not None:
+            raise ApiError(
+                400, "INVITATION_ALREADY_USED", "this invitation was already used"
+            ) from exc
+        raise ApiError(
+            409, "EMAIL_ALREADY_EXISTS", "an account with this email already exists"
+        ) from exc
     invitation.accepted_at = now
     # Creating the account also makes any other invites to this address unusable.
     discard_link_emails(session, "invitation", invitation.email)
