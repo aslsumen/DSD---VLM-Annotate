@@ -88,11 +88,11 @@ export function ExportPage({ initialDatasetId }: { initialDatasetId: number | nu
       <PageHeader
         kicker="Export"
         title="Export dataset"
-        subtitle="One ZIP with every search in the dataset: OpenLABEL 1.0.0 bundle (manifest.json, labels.csv, openlabel.json, clips at each final interval), optionally with activitynet.json or thumos.csv."
+        subtitle="Build one ZIP with the labels and clips from every search in this dataset. OpenLABEL 1.0.0 is the default; you can also include ActivityNet or THUMOS files."
         back={{ href: "#/", label: "Datasets" }}
       />
       {datasets.error ? <ErrorNotice error={datasets.error} onRetry={datasets.reload} /> : null}
-      {datasets.data && datasets.data.length === 0 ? <Notice>There is no dataset to export yet.</Notice> : null}
+      {datasets.data && datasets.data.length === 0 ? <Notice>No datasets yet. Create a dataset to start exporting.</Notice> : null}
 
       {datasets.data && datasets.data.length > 0 ? (
         <div className="export-grid">
@@ -147,20 +147,22 @@ export function ExportPage({ initialDatasetId }: { initialDatasetId: number | nu
                   checked={includeUnreviewed}
                   onChange={(event) => setIncludeUnreviewed(event.target.checked)}
                 />
-                Include unreviewed candidates
+                Also include unreviewed candidates
               </label>
               <p className="muted small">
-                Rejected candidates stay in every export with <code>label_polarity: &quot;negative&quot;</code>{" "}
-                and their clips, so they can be reused as negative examples. Accepted candidates are{" "}
-                <code>positive</code>; unreviewed rows are <code>unreviewed</code>.
+                Rejected candidates are always exported (with a clip when it can be cut) and marked{" "}
+                <code>label_polarity: &quot;negative&quot;</code> so they can be reused as negative examples.
+                Missing clips are marked failed in <code>manifest.json</code>.
+                Accepted candidates are marked <code>positive</code>, and unreviewed ones are{" "}
+                <code>unreviewed</code>.
               </p>
               <Notice tone="warning" title="Mock items in exports">
-                If a search used the mock adapter, its exported items are labelled{" "}
-                <strong>{MOCK_ADAPTER_LABEL}.</strong> No video pixels were analysed for those items;
-                timestamps, clips and scores are random synthetic placeholders for workflow testing, not
-                real AI detections. Check each item&apos;s <code>provenance.mock</code> flag before use.
+                Searches that used the mock adapter produce synthetic test items, labelled{" "}
+                <strong>{MOCK_ADAPTER_LABEL}.</strong> Their timestamps, clips and scores are random
+                placeholders, not real AI detections — check each item&apos;s <code>provenance.mock</code>{" "}
+                flag before use.
               </Notice>
-              <div className="verifier-note" role="note" aria-label="Verifier architectural placeholder">
+              <div className="verifier-note" role="note" aria-label="How review decisions are exported">
                 <Icon name="info" size={16} />
                 <div>
                   <strong>{VERIFIER_NOTE_TITLE}</strong>
@@ -183,10 +185,10 @@ export function ExportPage({ initialDatasetId }: { initialDatasetId: number | nu
 
           <section className="stack">
             <h3>Exports</h3>
-            {error ? <ErrorNotice error={error} title="Export action failed" /> : null}
+            {error ? <ErrorNotice error={error} title="Couldn't complete that action" /> : null}
             {exports.loading && !exports.data ? <Loading /> : null}
             {exports.error ? <ErrorNotice error={exports.error} onRetry={reload} /> : null}
-            {exports.data && exports.data.length === 0 ? <Notice>No export has been created for this dataset.</Notice> : null}
+            {exports.data && exports.data.length === 0 ? <Notice>No exports yet. Create one to download this dataset.</Notice> : null}
             {exports.data && exports.data.length > 0 ? (
               <div className="table-wrap">
                 <table className="table">
@@ -206,12 +208,15 @@ export function ExportPage({ initialDatasetId }: { initialDatasetId: number | nu
                         <td className="tabular">
                           #{item.id}
                           <span className="muted small"> · {EXPORT_FORMAT_LABEL[item.format] ?? item.format}</span>
-                          {item.include_unreviewed ? <span className="muted small"> · with unreviewed</span> : null}
+                          {item.include_unreviewed ? <span className="muted small"> · includes unreviewed</span> : null}
                         </td>
                         <td>
                           <span className={`chip chip--export-${item.status}`} title={item.error_message ?? undefined}>
                             {EXPORT_LABEL[item.status]}
                           </span>
+                          {item.status === "failed" && item.error_message ? (
+                            <div className="field-error small">{item.error_message}</div>
+                          ) : null}
                         </td>
                         <td className="right tabular">{item.item_count}</td>
                         <td className="right tabular">{formatBytes(item.size_bytes)}</td>

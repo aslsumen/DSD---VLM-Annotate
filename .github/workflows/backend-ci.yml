@@ -51,6 +51,7 @@ jobs:
         run: |
           mkdir -p "${{ runner.temp }}/pytest-tmp"
           pytest -q
+
       - name: Benchmark KPI regressions
         run: python -m pytest -q --noconftest ../video_grounding/tests/test_benchmark_kpis.py
 
@@ -71,3 +72,67 @@ jobs:
         run: >-
           python -m pytest -q --noconftest video_grounding/tests/test_benchmark_kpis.py
           -k "cache or interrupted or overlapping_scans or busy_unit or failed_report"
+
+  ffmpeg-matrix:
+    name: FFmpeg ${{ matrix.version }} media tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: "7.1.1"
+            expected: "7\\.1\\.1"
+          - version: "9.0"
+            expected: "9\\.0"
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: backend/requirements.lock.txt
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --disable-pip-version-check --progress-bar off -r requirements.lock.txt
+      - name: Install FFmpeg ${{ matrix.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin_dir="$RUNNER_TEMP/ffmpeg-bin"
+          mkdir -p "$bin_dir"
+          if [ "${{ matrix.version }}" = "7.1.1" ]; then
+            archive="$RUNNER_TEMP/ffmpeg-7.1.1.tar.xz"
+            mkdir -p "$RUNNER_TEMP/ffmpeg-7.1.1"
+            curl -fsSL \
+              "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2025-05-31-14-01/ffmpeg-n7.1.1-20-g9373b442a6-linux64-gpl-7.1.tar.xz" \
+              -o "$archive"
+            tar -xJf "$archive" -C "$RUNNER_TEMP/ffmpeg-7.1.1" --strip-components=1
+            ln -sf "$RUNNER_TEMP/ffmpeg-7.1.1/bin/ffmpeg" "$bin_dir/ffmpeg"
+          else
+            bundled=$(python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())")
+            ln -sf "$bundled" "$bin_dir/ffmpeg"
+          fi
+          echo "$bin_dir" >> "$GITHUB_PATH"
+      - name: Verify FFmpeg version
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v ffmpeg
+          ffmpeg -version > "$RUNNER_TEMP/ffmpeg-version.txt"
+          head -n 1 "$RUNNER_TEMP/ffmpeg-version.txt"
+          grep -Eq '${{ matrix.expected }}' "$RUNNER_TEMP/ffmpeg-version.txt"
+      - name: Frame media tests
+        env:
+          TMPDIR: ${{ runner.temp }}/pytest-tmp
+          TEMP: ${{ runner.temp }}/pytest-tmp
+          TMP: ${{ runner.temp }}/pytest-tmp
+        run: |
+          mkdir -p "${{ runner.temp }}/pytest-tmp"
+          pytest -q tests/test_frame_cut_groundtruth.py tests/test_frame_index.py

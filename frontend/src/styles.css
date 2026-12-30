@@ -450,6 +450,7 @@ textarea.input {
   gap: 6px;
   color: var(--bad-ink);
   font-size: 13px;
+  overflow-wrap: anywhere;
 }
 .check {
   display: inline-flex;
@@ -2431,7 +2432,7 @@ a.dataset-card:hover {
   border-left: 3px solid var(--color-accent-600);
 }
 
-/* Read-only Verifier architectural placeholder (Export + admin Dataset view) */
+/* Read-only review consolidation note (Export + admin Dataset view) */
 .verifier-note {
   display: flex;
   gap: 9px;
