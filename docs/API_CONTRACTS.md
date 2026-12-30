@@ -314,6 +314,31 @@ at it, and the worker refuses to run one. Enqueueing a replacement under a deter
 considered and rejected: two concurrent inserts of the same key would collide on the unique constraint and poison
 the transaction, while the conditional update already guarantees a single survivor.
 
+**Candidates of a replaced or repeated attempt (#151).** A video's candidates in a search belong to the job its
+`SearchVideo` points at, so lists, counts and exports show each prediction once. An attempt can stop after it has
+written candidates, for example when it is cancelled while its preview clips are being cut:
+- `POST .../searches/{search_id}/retry` deletes the unreviewed candidates of the replaced job, with their clips, in
+  the transaction that installs the new job. A candidate reviewed by anyone moves to the new job and keeps its `id`,
+  decisions, corrections and ETags. `GET /api/v1/jobs/{job_id}/candidates` then returns `[]` for the replaced job.
+- When the new attempt writes its predictions, one with the same start and end (to the millisecond) as a reviewed
+  candidate reuses that candidate. A reviewed candidate that is not predicted again stays, ranked after the new ones.
+  A job that runs again under the same id (job retry, lost worker) follows the same rule.
+- Saving a decision on a candidate that a new attempt has replaced answers `404 CANDIDATE_NOT_FOUND`. Reload the list.
+
+The API's `job_id` identifies the current owner. In the export manifest, `job` and `provenance` identify the
+attempt that produced the prediction. An exact match updates the score, model notes and provenance together.
+An unmatched reviewed candidate retains its original prediction, even when the same job restarts with a new
+adapter version.
+
+`reconcile_search_state` applies these rules to historical duplicates. If both copies were reviewed, both stay.
+Before discarding a duplicate, the worker checks for a nonempty preview file. If the reviewed candidate's
+file is missing, the worker reuses the other copy's file when available. A transient storage error defers
+the repair. A live retry regenerates missing or empty previews, including those marked `ready`.
+
+Cancellation and terminal failure mark outstanding previews `failed` for that job. A worker that loses its
+lease while another attempt is still scheduled leaves those previews `pending`. Reviewers can use the
+source video when no preview is available.
+
 **Search status aggregation.** A `Search` mirrors its `SearchVideo` rows: `queued` (all queued), `running` (any
 running, or a mix of queued with done/failed), `done` (all done — or no rows left, i.e. every video was deleted),
 `failed` (all failed), `partial` (no queued/running left, at least one done and one failed). `finished_at` is

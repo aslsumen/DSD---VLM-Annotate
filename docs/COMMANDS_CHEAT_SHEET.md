@@ -148,7 +148,7 @@ Backups contain personal data/credentials; keep them local and gitignored (never
 
 ### 2.2 Alembic migrations
 
-Run from **`backend/`** (where `alembic.ini` lives). Alembic reads the active database URL from application settings (`VLM_DATA_DIR`, `VLM_DATABASE_URL` or `VLM_ENV_FILE`), not from the placeholder in `alembic.ini`. Default DB: `data/vlm_annotate.db`; single current head: **`a6d9c3e71b42`** (sliding sign-in window, after `f3b86d0c7e15`).
+Run from **`backend/`** (where `alembic.ini` lives). Alembic reads the active database URL from application settings (`VLM_DATA_DIR`, `VLM_DATABASE_URL` or `VLM_ENV_FILE`). The default database is `data/vlm_annotate.db`. The current head is **`d7b1a5c9e342`** (candidate provenance, after `a6d9c3e71b42`).
 
 Before upgrading an existing SQLite database to `b7f3e1a9c5d2`, stop the API and workers, back up the
 database and storage, and check free space for table copies and the transaction journal. The migration
@@ -186,7 +186,7 @@ cd <repo-root>/backend
 cd ..
 ```
 
-- `alembic heads` should show one head (`a6d9c3e71b42`). `alembic check` should report no new upgrade operations. CI additionally runs `alembic upgrade head`, `alembic current --check-heads` and `alembic check` on a clean DB.
+- `alembic heads` should show one head (`d7b1a5c9e342`). `alembic check` should report no new upgrade operations. CI additionally runs `alembic upgrade head`, `alembic current --check-heads` and `alembic check` on a clean DB.
 - `VLM_AUTO_CREATE_SCHEMA=false` is the default, `.env.example` baseline and launcher default; do not run the API before `upgrade head` on a real data dir. Never delete a real DB to recover from a migration-order mistake; stop services, restore the backup, fix, migrate.
 - `VLM_DATABASE_URL` example: `sqlite:///C:/path/to/vlm_annotate.db` (Windows, forward slashes) or `sqlite:////abs/path/vlm_annotate.db` (Linux). Prefer changing `VLM_DATA_DIR` for routine separate test data. PostgreSQL is not verified and its driver is not pinned.
 
