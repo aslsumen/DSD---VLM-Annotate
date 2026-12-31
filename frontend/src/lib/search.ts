@@ -92,6 +92,19 @@ export function retryActionLabel(canceled: number, failed: number): string {
   return "Retry failed videos";
 }
 
+/** Label for running a search on the videos added to its dataset since it ran (DS-7). */
+export function extendActionLabel(newVideos: number): string {
+  return `Run on ${newVideos} new ${newVideos === 1 ? "video" : "videos"}`;
+}
+
+/** What the new videos are, shown next to the action. */
+export function newVideosMessage(newVideos: number, canManage: boolean): string {
+  const subject = newVideos === 1 ? "1 ready video of this dataset is" : `${newVideos} ready videos of this dataset are`;
+  return canManage
+    ? `${subject} not part of this search yet. Run the search on them to add their candidates to the same review queue; videos already processed are not run again.`
+    : `${subject} not part of this search yet. A Dataset Administrator or Administrator can run the search on them.`;
+}
+
 /** History rows only get SearchOut (no jobs): derive Canceled from the additive count. */
 export function historySearchStatus(
   search: { status: Search["status"]; failed_videos: number; canceled_videos?: number },

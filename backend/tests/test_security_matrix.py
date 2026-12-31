@@ -83,10 +83,28 @@ def test_security_matrix_all_roles(auth_client) -> None:
         ("outsider", _h(people, "outsider"), 403),
         ("admin", admin_h, 200),
     ]:
-        r = auth_client.get("/api/v1/auth/users", headers=headers)
-        assert r.status_code == status, (who, r.status_code, r.text)
         r = auth_client.get("/api/v1/admin/benchmarks", headers=headers)
         assert r.status_code == status, (who, r.status_code, r.text)
+
+    # The account list: everyone for Administrators, their level and below for
+    # Dataset Administrators (member or not), nothing for Annotators.
+    for who, headers, status in [
+        ("anonymous", {}, 401),
+        ("annotator", _h(people, "annotator"), 403),
+        ("dataset_admin", _h(people, "dataset_admin"), 200),
+        ("outsider", _h(people, "outsider"), 200),
+        ("admin", admin_h, 200),
+    ]:
+        r = auth_client.get("/api/v1/auth/users", headers=headers)
+        assert r.status_code == status, (who, r.status_code, r.text)
+        if status == 200:
+            roles = {user["role"] for user in r.json()}
+            expected = (
+                {"administrator", "dataset_admin", "annotator"}
+                if who == "admin"
+                else {"dataset_admin", "annotator"}
+            )
+            assert roles == expected, (who, roles)
 
     invitation_calls = [
         ("anonymous", {}, 401),

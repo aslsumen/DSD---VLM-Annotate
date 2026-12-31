@@ -6,6 +6,7 @@ import {
   assignableUsers,
   canRemoveMember,
   invitableRoles,
+  invitationEmailQueued,
   invitationLink,
   memberErrorMessage,
   needsMembership,
@@ -78,6 +79,7 @@ describe("memberErrorMessage", () => {
   });
 
   it("covers duplicates, invalid addresses and role limits", () => {
+    expect(message("ACCOUNT_DISABLED")).toContain("An Administrator must reactivate the account");
     expect(message("MEMBER_EXISTS")).toBe("x@example.test is already a member of this dataset.");
     expect(message("INVALID_EMAIL")).toBe("Enter a valid email address.");
     expect(message("VALIDATION_ERROR")).toBe("Enter a valid email address.");
@@ -189,5 +191,13 @@ describe("removeMemberErrorMessage", () => {
 
   it("falls back to the server message", () => {
     expect(removeMemberErrorMessage(error("HTTP_500", "Internal error"), "Ada")).toBe("Internal error");
+  });
+});
+
+describe("invitationEmailQueued", () => {
+  it("treats the link as a fallback only when the server queued an email", () => {
+    expect(invitationEmailQueued({ email_delivery: "queued" })).toBe(true);
+    expect(invitationEmailQueued({ email_delivery: "not_configured" })).toBe(false);
+    expect(invitationEmailQueued({})).toBe(false);
   });
 });

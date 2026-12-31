@@ -124,6 +124,12 @@ const ICONS = {
   ),
   moon: <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9z" />,
   menu: <path d="M3 6h18M3 12h18M3 18h18" />,
+  mail: (
+    <>
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <path d="M3 7l9 6 9-6" />
+    </>
+  ),
 } as const;
 
 export type IconName = keyof typeof ICONS;

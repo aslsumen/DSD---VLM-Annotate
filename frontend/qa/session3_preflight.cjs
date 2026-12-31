@@ -302,29 +302,29 @@ async function main() {
       const t = await newPage({ token: admin.access_token, label: 'benchmarks' });
       await go(t.page, 'benchmarks');
       await t.page.getByRole('heading', { name: 'Model benchmarks', exact: true }).waitFor();
-      await t.page.getByRole('heading', { name: 'Verified real-model KPI runs' }).waitFor();
+      await t.page.getByRole('heading', { name: 'Results by run' }).waitFor();
       const body = await t.page.locator('body').innerText();
       for (const required of [
-        'Verified real-model KPI runs', 'Recall and mIoU at a glance', 'Baseline vs improved — open tuning decision',
-        'Live Gemini model audit', 'Historical reference only', 'HISTORICAL REFERENCE ONLY',
-        'Raw vs auto-refined prompt', 'Long-video real API + worker stress',
-        'Plug-and-play adapter evaluation contract', 'Adapter interface', 'KPI JSON schema', 'scripts/benchmark_kpis.py',
+        'Results by run', 'Recall and mIoU at a glance', 'Baseline and improved configurations',
+        'Gemini model comparison', 'Historical reference only', '53-video',
+        'Raw vs auto-refined prompt', 'Long-video processing test',
+        'Adapter evaluation requirements', 'Adapter interface', 'KPI JSON schema', 'scripts/benchmark_kpis.py',
         'cooking clip', 'driving clip',
       ]) assert.ok(body.toLowerCase().includes(required.toLowerCase()), `benchmarks missing: ${required}`);
       assert.match(body, /34 listed/);
       assert.match(body, /gemini-3\.5-flash-lite/);
       assert.match(body, /gemini-3\.1-flash-lite/);
       assert.match(body, /334\.9 s/);
-      assert.match(body, /7,?556\.\d+ MB|7556\.\d+ MB/);
+      assert.match(body, /7,?556\.\d+ MiB|7556\.\d+ MiB/);
       assert.match(body, /open for review/i);
       assert.equal(await t.page.getByRole('link', { name: 'Benchmarks', exact: true }).count(), 1);
       await overflowCheck(t.page, 'benchmarks');
       await imageCheck(t.page, 'benchmarks');
       await shot(t.page, '03_admin_benchmarks_top.png', { fullPage: false });
       await shot(t.page, '03_admin_benchmarks.png', { fullPage: true });
-      await t.page.getByRole('heading', { name: 'Live Gemini model audit' }).scrollIntoViewIfNeeded();
+      await t.page.getByRole('heading', { name: 'Gemini model comparison' }).scrollIntoViewIfNeeded();
       await shot(t.page, '03c_benchmarks_models_history.png', { fullPage: false });
-      await t.page.getByRole('heading', { name: 'Plug-and-play adapter evaluation contract' }).scrollIntoViewIfNeeded();
+      await t.page.getByRole('heading', { name: 'Adapter evaluation requirements' }).scrollIntoViewIfNeeded();
       await shot(t.page, '03d_benchmarks_contract.png', { fullPage: false });
       expectClean(t.state, 'benchmarks');
       ok('Admin Benchmarks tab renders 13 real runs, charts, audit, A/B, stress, historical label and contract');
@@ -333,6 +333,14 @@ async function main() {
       const m = await newPage({ width: 390, height: 844, token: admin.access_token, label: 'benchmarks mobile' });
       await go(m.page, 'benchmarks');
       await m.page.getByRole('heading', { name: 'Model benchmarks', exact: true }).waitFor();
+      const labels = m.page.getByRole('table', { name: 'Historical full-set reference' }).locator('tbody td:first-child');
+      await labels.first().waitFor();
+      await m.page.evaluate(() => document.fonts.ready);
+      assert.deepEqual(await labels.evaluateAll(cells => cells.map(cell => {
+        const range = document.createRange();
+        range.selectNodeContents(cell);
+        return range.getClientRects().length;
+      })), [1, 1], 'Historical dataset names must each fit on one line');
       await overflowCheck(m.page, 'benchmarks mobile');
       await imageCheck(m.page, 'benchmarks mobile');
       await shot(m.page, '03e_benchmarks_mobile.png', { fullPage: false });
@@ -351,11 +359,11 @@ async function main() {
       await imageCheck(t.page, 'dataset');
       await overflowCheck(t.page, 'dataset');
       const text = await t.page.locator('body').innerText();
-      assert.match(text, /Review consolidation · future Verifier extension point/);
+      assert.match(text, /How review decisions are exported/);
       assert.match(text, /latest saved verdict/);
       await shot(t.page, '04_dataset.png', { fullPage: true });
       expectClean(t.state, 'dataset');
-      ok('Dataset view shows videos, searches, admin verifier placeholder note, no broken images');
+      ok('Dataset view shows videos, searches, admin review-consolidation note, no broken images');
       await t.context.close();
 
       const n = await newPage({ token: admin.access_token, label: 'new search' });
@@ -542,16 +550,18 @@ async function main() {
       await m.context.close();
     }
 
-    // 9. Export screen — OpenLABEL primary, ActivityNet/THUMOS, negative polarity, mock notice, Verifier note
+    // 9. Export screen — OpenLABEL primary, ActivityNet/THUMOS, negative polarity, mock notice, review-consolidation note
     {
       const t = await newPage({ token: admin.access_token, label: 'export' });
       await go(t.page, `export?dataset=${ds.id}`);
       await t.page.getByRole('heading', { name: 'Export dataset', exact: true }).waitFor();
+      // The formats render only once the dataset list has loaded.
+      await t.page.getByRole('radio', { name: /^OpenLABEL 1\.0\.0 bundle/ }).waitFor();
       const text = await t.page.locator('body').innerText();
       for (const required of [
         'OpenLABEL 1.0.0', 'ActivityNet', 'THUMOS', 'label_polarity: "negative"',
-        'Mock items in exports', 'Review consolidation · future Verifier extension point',
-        'latest saved verdict', 'future Verifier adjudication role',
+        'Mock items in exports', 'How review decisions are exported',
+        'latest saved verdict', 'Multi-reviewer adjudication is not part of this release',
       ]) assert.ok(text.includes(required), `export missing: ${required}`);
       assert.equal(await t.page.getByRole('radio', { name: /^OpenLABEL 1\.0\.0 bundle/ }).getAttribute('aria-checked'), 'true');
       await overflowCheck(t.page, 'export');
@@ -567,7 +577,7 @@ async function main() {
       await shot(t.page, '09_export.png', { fullPage: true });
       await shot(t.page, '09b_export_view.png', { fullPage: false });
       expectClean(t.state, 'export');
-      ok('Export screen shows formats, primary OpenLABEL, negative polarity, mock notice, verifier note and a ready real THUMOS export');
+      ok('Export screen shows formats, primary OpenLABEL, negative polarity, mock notice, review-consolidation note and a ready real THUMOS export');
       await t.context.close();
     }
 

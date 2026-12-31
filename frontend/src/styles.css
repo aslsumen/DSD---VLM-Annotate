@@ -450,6 +450,7 @@ textarea.input {
   gap: 6px;
   color: var(--bad-ink);
   font-size: 13px;
+  overflow-wrap: anywhere;
 }
 .check {
   display: inline-flex;
@@ -862,6 +863,14 @@ textarea.input {
   vertical-align: middle;
   max-width: 320px;
 }
+/* Users table: a long name or email wraps inside its cell instead of widening the table.
+   The minimum width keeps ordinary names whole: "anywhere" alone lets the column shrink. */
+.user-identity {
+  min-width: 11rem;
+}
+.user-identity > span {
+  overflow-wrap: anywhere;
+}
 .table tbody tr:hover {
   background: color-mix(in srgb, var(--color-text) 4%, transparent);
 }
@@ -949,12 +958,15 @@ textarea.input {
   font-family: var(--font-heading);
   font-weight: 600;
   font-size: 21px;
+  /* Long account names and emails in titles such as "Change role of …". */
+  overflow-wrap: anywhere;
 }
 .dialog-body {
   font-size: 14px;
   display: flex;
   flex-direction: column;
   gap: 10px;
+  overflow-wrap: anywhere;
 }
 .dialog-actions {
   display: flex;
@@ -1170,6 +1182,12 @@ textarea.input {
   gap: 4px;
   min-width: 0;
 }
+/* Long unbroken names (datasets, files) wrap instead of widening the page or a dialog. */
+.page-header h1,
+.dialog-title,
+.dialog-body {
+  overflow-wrap: anywhere;
+}
 .page-header__actions {
   display: flex;
   gap: 8px;
@@ -1206,6 +1224,41 @@ textarea.input {
 }
 
 /* datasets list */
+.dataset-search {
+  align-items: center;
+  margin-bottom: 16px;
+}
+
+.dataset-search .input {
+  max-width: 420px;
+}
+
+/* Administrator Email page */
+.email-page {
+  gap: 32px;
+}
+.email-facts {
+  padding: 14px 16px;
+}
+.mono {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  overflow-wrap: anywhere;
+}
+.email-test {
+  align-items: center;
+  flex-wrap: wrap;
+}
+.email-test .input {
+  max-width: 360px;
+}
+.email-issue__recipient,
+.email-issue__error {
+  overflow-wrap: anywhere;
+}
+.email-issue__error {
+  min-width: 220px;
+}
+
 .card-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
@@ -2124,7 +2177,22 @@ a.dataset-card:hover {
 /* ------------------------------------------------------------------ */
 /* Admin Benchmarks tab (read-only verified evidence + contract)      */
 /* ------------------------------------------------------------------ */
+.benchmarks .table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.benchmarks .bench-history td:first-child,
+.benchmarks .table th,
+.benchmarks .table .tabular {
+  white-space: nowrap;
+}
+@media (max-width: 480px) {
+  .benchmarks .bench-history :is(th, td) {
+    padding-inline: 3px;
+  }
+}
 .benchmarks {
+  overflow-wrap: anywhere;
   gap: var(--space-6);
 }
 .bench-kpis {
@@ -2175,7 +2243,7 @@ a.dataset-card:hover {
 }
 .bench-bars-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(220px, 45%)), 1fr));
   gap: var(--space-3) var(--space-6);
 }
 .bench-bar {
@@ -2364,7 +2432,7 @@ a.dataset-card:hover {
   border-left: 3px solid var(--color-accent-600);
 }
 
-/* Read-only Verifier architectural placeholder (Export + admin Dataset view) */
+/* Read-only review consolidation note (Export + admin Dataset view) */
 .verifier-note {
   display: flex;
   gap: 9px;

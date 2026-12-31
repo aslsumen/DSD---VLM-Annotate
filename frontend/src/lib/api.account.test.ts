@@ -90,4 +90,17 @@ describe("password reset API methods", () => {
     });
     expect(new Headers(init?.headers).get("Authorization")).toBeNull();
   });
+
+  it("reads the public health capabilities without the stored session token", async () => {
+    storeToken("tok-stale");
+    fetchMock.mockResolvedValueOnce(Response.json({
+      status: "ok", app: "VLM Annotate", version: "1", environment: "test", database: "sqlite",
+      adapter: "mock", email_delivery: true,
+    }));
+    await expect(api.getPublicHealth()).resolves.toMatchObject({ email_delivery: true });
+    const init = fetchMock.mock.calls[0]?.[1];
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/v1/health");
+    expect(new Headers(init?.headers).get("Authorization")).toBeNull();
+    expect(init?.credentials).toBe("omit");
+  });
 });

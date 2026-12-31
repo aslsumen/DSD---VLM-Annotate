@@ -5,6 +5,7 @@ import {
   barWidth,
   chartRuns,
   fmtInterval,
+  fmtMemory,
   fmtNumber,
   fmtPercent,
   fmtSeconds,
@@ -77,4 +78,22 @@ describe("benchmark formatting", () => {
       "driving_clip_videojev_raw_improved",
     ]);
   });
+});
+
+it("distinguishes missing memory from a measured zero", () => {
+  expect(fmtMemory(undefined)).toBe("—");
+  expect(fmtMemory(null)).toBe("—");
+  expect(fmtMemory(0)).toBe("0.0 MiB");
+  expect(fmtMemory(7556.76)).toBe("7556.8 MiB");
+});
+
+it.each([undefined, NaN, Infinity, -Infinity, -1])("hides invalid time and memory measurements (%s)", (value) => {
+  expect(fmtMemory(value)).toBe("—");
+  expect(fmtSeconds(value)).toBe("—");
+});
+
+it("keeps extreme finite memory readable and rejects incomplete intervals", () => {
+  expect(fmtMemory(Number.MAX_VALUE)).toBe("1.7976931348623157e+308 MiB");
+  expect(fmtInterval([1, NaN])).toBe("—");
+  expect(fmtInterval([1])).toBe("—");
 });

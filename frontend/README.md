@@ -71,7 +71,7 @@ At start-up the app verifies the session or anonymously checks access to `GET /a
 
 - **Sign in** (`POST /auth/login`) stores the session token in `localStorage`
   (`vlm-annotate.api-token`) and sends it as `Authorization: Bearer <token>`.
-  Wrong credentials always show the same message (NFR-14).
+  Wrong credentials and a locked account always show the same message (NFR-14).
 - **Session checks.** The browser checks `/auth/me` 30 seconds after the previous check settles.
   Checks time out after 10 seconds of active browser time. A verified role change updates the route
   guards. A current authenticated 401 ends the session and stops protected requests and polling.
@@ -88,10 +88,15 @@ At start-up the app verifies the session or anonymously checks access to `GET /a
 - **Tabs.** A tab closes its workspace when the shared token is removed. A new token opens a
   workspace after successful verification. Other tabs show sign-in after a shared sign-out,
   including in development. Refreshing without a stored token repeats the anonymous access check.
-- **Invitations** (Users page): no mail transport exists yet, so the invitation
-  link is shown once to the inviter. `#/invite/:token` creates the account
+- **Invitations** (Users page): when the server sends emails (`VLM_EMAIL_BACKEND`), the
+  "Invitation created" dialog confirms the email is queued for delivery. With email disabled,
+  it asks the inviter to share the link. Either way the link is shown
+  once. `#/invite/:token` creates the account
   (full name + password, at least 8 characters); used or expired links show an
   explicit message (NFR-11, 48 h).
+- **Forgot password** (`#/forgot-password`): reads `email_delivery` from the public
+  `GET /health`. With email it shows a form, then "Check your email" (same answer for
+  unknown addresses). Without email it explains that an Administrator shares the link.
 - **First administrator**: created with `POST /auth/bootstrap` and
   `VLM_BOOTSTRAP_TOKEN` (see the installation manual); there is no UI for it.
 - **Roles**: Administrators and Dataset Administrators see Export and Users,
@@ -110,13 +115,14 @@ Dataset Administrators and Annotators see their memberships. The server checks e
 
 | Screen | Requests and behavior |
 | --- | --- |
-| `#/` | List and create datasets. Cards summarize videos, searches and returned review decisions. |
-| `#/workspace/datasets/:id` | Read the dataset, list/upload videos, delete a video, and read paginated search history. Deleting a video also removes its associated reviews. Managers also see **Members**: list, add an existing account by email, or invite a new one. |
+| `#/` | Filter accessible datasets by name while `GET /datasets/stats` loads video and search counts and your review progress. |
+| `#/workspace/datasets/:id` | Read the dataset, list/upload videos, delete a video, and read paginated search history. Deleting a video also removes its associated reviews. Managers confirm **Delete dataset** by name. The request sends `If-Match` with the dataset tag and the displayed video and search counts. A changed summary returns 412 and requires confirmation again. Active work returns `409 DATASET_BUSY`. Managers also see **Members**: list, add an existing account by email, or invite a new one. |
 | `#/workspace/datasets/:id/searches/new` | Submit one prompt and optional title to `POST /datasets/{id}/searches`. A retry after a lost response uses the same body and idempotency key. |
-| `#/workspace/datasets/:id/searches/:searchId` | Poll `GET /searches/{id}` after each previous load settles. The parent supplies the state and counts. Its linked jobs supply model, progress and errors. Managers can cancel active work and retry failed jobs. Canceled jobs are terminal on this backend. |
+| `#/workspace/datasets/:id/searches/:searchId` | Poll `GET /searches/{id}` after each previous load settles. The parent supplies the state and counts. Its linked jobs supply model, progress and errors. Managers can cancel active work and retry failed jobs. **Run on N new videos** sends `POST /datasets/{id}/searches/{search_id}/extend` for newly eligible videos (DS-7). Canceled jobs are terminal on this backend. |
 | `#/workspace/datasets/:id/searches/:searchId/review` | Read candidates from the selected search and save decisions through `PUT /candidates/{id}/annotation`. |
 | `#/export` | Managers see the dataset export availability notice. Project ZIP export remains available through the legacy project API. |
-| `#/users` | Manage invitations and, for administrators, list users. |
+| `#/users` | Manage invitations and list users. Administrators see every account and can change, deactivate or reset it. Dataset Administrators see Dataset Administrators and Annotators, read-only. Annotators have no Users page. |
+| `#/email` | Administrators only. Shows the email settings from `GET /admin/email` (read-only, never the SMTP password), the queue and latest failures, warns about overdue and stuck deliveries, tests the sender (`POST /admin/email/test`, API log only in console mode) and asks for confirmation before clearing all given-up emails (`DELETE /admin/email/failed`). Polls every 5 s while emails are waiting. |
 
 Legacy project links and pre-cutover dataset/search bookmarks open the dataset list. Project IDs, action IDs, dataset IDs and search IDs belong to separate namespaces. This change does not convert legacy records.
 
@@ -205,7 +211,7 @@ frontend/src/
 
 ## Contract limits
 
-- The API has no dataset delete or route to add videos to an existing search (DS-7). Create a new search to process the current set of ready videos. Dataset-scoped export exists (`POST/GET /api/v1/datasets/{id}/exports`) and the export screen uses it.
+- Dataset-scoped export exists (`POST/GET /api/v1/datasets/{id}/exports`) and the export screen uses it.
 - The candidate endpoint pages with `limit` (1…1000, default 200) and `offset`. The client reads pages of 1,000 until one is incomplete, so every candidate is listed. A row seen twice means a candidate was inserted before the offset during the read: the client still reads to the last page, then reads the list again, three times at most, and reports `CANDIDATES_CHANGED` with the rows of every read. The result also carries `changed`: true when the list shifted during every read, or when a 5xx or network failure ended the loading after a shift was seen (the failure is then the error reported). A complete read that sees no shift clears it, since that read stands alone. Both screens then show only the number of candidates loaded ("N candidates loaded" in the search title and Done step), never the search's `candidates_total`. If a new read fails on the server or network side, the rows read before it stay listed with **Retry**. A deletion during the read is not detected (the listing has no total). If a later page fails on the server or network side, the rows already read stay available with **Retry**. Dataset cards and history use the candidate and reviewed totals returned by the search list. History also uses its blended progress value.
 - Signed-in playback sets `<video src>` to the same-origin `/stream` or `/clip` URL after `POST /auth/media-session` stores the `vlm_media` HttpOnly cookie, so the browser streams with Range requests and seeks. If the element errors, one Bearer `Range: bytes=0-0` probe distinguishes a server error (shown), an expired cookie (re-minted once, position kept) and an unplayable format.
 - The backend accepts edits to saved annotations and does not lock a video to a reviewer across searches. The UI locks saved decisions and recognizes another reviewer in the loaded candidates. Concurrent decisions require server enforcement.

@@ -563,9 +563,9 @@ async function main() {
       },
     });
 
-    // ================= SCENE 6: Exports, verifier placeholder, mock notice, ready export (~20 s) =================
+    // ================= SCENE 6: Exports, review-consolidation note, mock notice, ready export (~20 s) =================
     await record({
-      id: 's6_export', scene: 6, banner: '[ADMIN — Export · OpenLABEL / ActivityNet / THUMOS · verifier placeholder]', token: admin.access_token,
+      id: 's6_export', scene: 6, banner: '[ADMIN — Export · OpenLABEL / ActivityNet / THUMOS · review consolidation note]', token: admin.access_token,
       prepare: async (page) => { await page.goto(base + '/#/export?dataset=' + ds.id); await page.getByRole('heading', { name: 'Export dataset', exact: true }).waitFor(); },
       actions: async (page, { mark, installOverlay }) => {
         await sleep(2400);

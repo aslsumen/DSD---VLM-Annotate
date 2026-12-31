@@ -1,4 +1,4 @@
-﻿# Acceptance Test Plan — VLM Annotate (December 2026)
+# Acceptance Test Plan — VLM Annotate (December 2026)
 
 **Status:** planned / ready for execution · **Audience:** DSD team, Antonio, Gordan, Judith · **Meeting:** Monday 21 December 2026, 10:30–11:30 (upload by 25 December)
 **Distinct from:** `docs/ACCEPTANCE_TEST_REPORT_2026-12.md` — the executed acceptance report for the 4 January review, with real measured evidence and PASS/PARTIAL/BLOCKED statuses.
@@ -68,7 +68,7 @@ No browser, package or dataset downloads are required to execute the fast plan: 
 | EXP-1 | Export formats: OpenLABEL 1.0.0 primary, ActivityNet JSON, THUMOS CSV | T-EXP-01 | yes | ZIP ready; verifier/schema checks pass |
 | EXP-2 | Rejected candidates exported as negatives with clips; polarity correct | T-EXP-02 | yes | `negative` label + clip; accepted `positive`; unreviewed as chosen |
 | EXP-3 | PII-free exports; no account identities; honest note handling | T-EXP-03 | yes | no emails/@/account fields; generic note documented |
-| EXP-4 | Latest-decision consolidation; count only; Verifier extension note | T-EXP-04 | yes | one consolidated item per candidate; note visible read-only |
+| EXP-4 | Latest-decision consolidation; count only; read-only consolidation note | T-EXP-04 | yes | one consolidated item per candidate; note visible read-only |
 | ADM-1 | Admin-only `GET /api/v1/admin/benchmarks`; fresh-clone snapshot; safe local overlay | T-BENCH-01 | yes | admin 200; non-admin 403; no secret/path leak |
 | ADM-2 | Admin Benchmarks tab: real KPIs, baseline/improved tradeoff, raw/refined A/B, 10-min stress, historical label, adapter contract | T-BENCH-02 | yes | renders all sections; no console/network error; mobile readable |
 | ADM-3 | Plug-and-play adapter evaluation contract documented + discoverable | T-BENCH-03 | yes | protocol/CLI/schema/steps shown; historical boundary honest |
@@ -105,7 +105,7 @@ No browser, package or dataset downloads are required to execute the fast plan: 
 | T-EXP-01 | Reviewed search, mock | Create OpenLABEL, ActivityNet, THUMOS exports; download all | Ready ZIPs; OpenLABEL parses; manifest/labels/video counts match; all formats contain final intervals and clips |
 | T-EXP-02 | One accepted TP + one rejected FP | Export with and without unreviewed; inspect labels | TP exported `positive`; FP exported `negative` with clip; unreviewed handled per checkbox |
 | T-EXP-03 | Export archive | Scan ZIP/JSON/CSV/README for PII/secrets | No emails/@, reviewer account names/ids, keys; generic note presence documented; no account PII |
-| T-EXP-04 | Same candidate independently reviewed by two | Export; inspect item count/annotation_count and UI note | One consolidated item per candidate; latest decision by `reviewed_at`; `annotation_count` only; read-only Verifier placeholder note visible in Export/admin Dataset view |
+| T-EXP-04 | Same candidate independently reviewed by two | Export; inspect item count/annotation_count and UI note | One consolidated item per candidate; latest decision by `reviewed_at`; `annotation_count` only; read-only "How review decisions are exported" note visible in Export/admin Dataset view |
 | T-BENCH-01 | Auth enabled, isolated or committed snapshot | Admin `GET /admin/benchmarks`; dataset_admin/annotator requests; inspect snapshot | Admin 200 with 13 real runs, model audit, contract, historical label; others 403; snapshot <50 KB, no personal paths/secrets; local overlay optional/allow-listed |
 | T-BENCH-02 | Built frontend, admin login | Open Admin → Benchmarks; inspect full page desktop and mobile; refresh; check console/network | All cards/tables/charts render from snapshot; benchmark tab missing for non-admin; no console error/4xx/5xx; no overflow |
 | T-BENCH-03 | Admin Benchmarks tab + `docs/BENCHMARK_ADAPTER_CONTRACT.md` | Verify adapter protocol, CLI flags/commands, schema sections, extension steps, historical boundary | All shown/readable; no implication that a new model is auto-integrated without adapter work |
