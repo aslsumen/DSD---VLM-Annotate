@@ -8,8 +8,8 @@ export const SESSION_INACTIVITY_NOTICE =
 const SESSION_CHECK_INTERVAL = 30_000;
 
 /** Session termination notice; inactivity has a dedicated, actionable message. */
-export function sessionEndedNotice(code?: string, message?: string): string {
-  return code === SESSION_INACTIVITY_EXPIRED ? message || SESSION_INACTIVITY_NOTICE : SESSION_ENDED;
+export function sessionEndedNotice(code?: string): string {
+  return code === SESSION_INACTIVITY_EXPIRED ? SESSION_INACTIVITY_NOTICE : SESSION_ENDED;
 }
 
 export type SessionSnapshot =
@@ -40,7 +40,7 @@ export async function resolveSession(
     signal.throwIfAborted();
     const error = toApiError(failure);
     return error.status === 401
-      ? { mode: "signed-out", notice: sessionEndedNotice(error.code, error.message) }
+      ? { mode: "signed-out", notice: sessionEndedNotice(error.code) }
       : { mode: "unavailable", error };
   }
 }
