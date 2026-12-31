@@ -148,7 +148,7 @@ Backups contain personal data/credentials; keep them local and gitignored (never
 
 ### 2.2 Alembic migrations
 
-Run from **`backend/`** (where `alembic.ini` lives). Alembic reads the active database URL from application settings (`VLM_DATA_DIR`, `VLM_DATABASE_URL` or `VLM_ENV_FILE`), not from the placeholder in `alembic.ini`. Default DB: `data/vlm_annotate.db`; single current head: **`f4c7a2e9d1b6`** (export `include_rejected`, after `a6d9c3e71b42`).
+Run from **`backend/`** (where `alembic.ini` lives). Alembic reads the active database URL from application settings (`VLM_DATA_DIR`, `VLM_DATABASE_URL` or `VLM_ENV_FILE`). The default database is `data/vlm_annotate.db`. The current head is **`f4c7a2e9d1b6`** (export `include_rejected`, after `d7b1a5c9e342`).
 
 Before upgrading an existing SQLite database to `b7f3e1a9c5d2`, stop the API and workers, back up the
 database and storage, and check free space for table copies and the transaction journal. The migration

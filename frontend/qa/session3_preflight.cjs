@@ -359,11 +359,11 @@ async function main() {
       await imageCheck(t.page, 'dataset');
       await overflowCheck(t.page, 'dataset');
       const text = await t.page.locator('body').innerText();
-      assert.match(text, /Review consolidation · future Verifier extension point/);
+      assert.match(text, /How review decisions are exported/);
       assert.match(text, /latest saved verdict/);
       await shot(t.page, '04_dataset.png', { fullPage: true });
       expectClean(t.state, 'dataset');
-      ok('Dataset view shows videos, searches, admin verifier placeholder note, no broken images');
+      ok('Dataset view shows videos, searches, admin review-consolidation note, no broken images');
       await t.context.close();
 
       const n = await newPage({ token: admin.access_token, label: 'new search' });
@@ -550,21 +550,25 @@ async function main() {
       await m.context.close();
     }
 
-    // 9. Export screen — OpenLABEL primary, ActivityNet/THUMOS, negative polarity, mock notice, Verifier note
+    // 9. Export screen — OpenLABEL primary, ActivityNet/THUMOS, negative polarity, mock notice, review-consolidation note
     {
       const t = await newPage({ token: admin.access_token, label: 'export' });
       await go(t.page, `export?dataset=${ds.id}`);
       await t.page.getByRole('heading', { name: 'Export dataset', exact: true }).waitFor();
+      // The formats render only once the dataset list has loaded.
+      await t.page.getByRole('radio', { name: /^OpenLABEL 1\.0\.0 bundle/ }).waitFor();
       const text = await t.page.locator('body').innerText();
       for (const required of [
         'OpenLABEL 1.0.0', 'ActivityNet', 'THUMOS', 'label_polarity: "negative"',
-        'Mock items in exports', 'Review consolidation · future Verifier extension point',
-        'latest saved verdict', 'future Verifier adjudication role',
+        'Mock items in exports', 'How review decisions are exported',
+        'latest saved verdict', 'Multi-reviewer adjudication is not part of this release',
       ]) assert.ok(text.includes(required), `export missing: ${required}`);
       assert.equal(await t.page.getByRole('radio', { name: /^OpenLABEL 1\.0\.0 bundle/ }).getAttribute('aria-checked'), 'true');
       await overflowCheck(t.page, 'export');
       // Exercise the real create-export + worker path, then show the ready row.
       await t.page.getByRole('radio', { name: /THUMOS-style CSV/ }).click();
+      // Bruno's rejection is the latest decision, so the export needs the negatives (EXP-2).
+      await t.page.getByRole('checkbox', { name: 'Include rejected candidates as negatives' }).check();
       const reqP = t.page.waitForRequest((r) => r.method() === 'POST' && /\/datasets\/\d+\/exports$/.test(new URL(r.url()).pathname));
       await t.page.getByRole('button', { name: 'Create export', exact: true }).click();
       const req = await reqP;
@@ -575,7 +579,7 @@ async function main() {
       await shot(t.page, '09_export.png', { fullPage: true });
       await shot(t.page, '09b_export_view.png', { fullPage: false });
       expectClean(t.state, 'export');
-      ok('Export screen shows formats, primary OpenLABEL, negative polarity, mock notice, verifier note and a ready real THUMOS export');
+      ok('Export screen shows formats, primary OpenLABEL, negative polarity, mock notice, review-consolidation note and a ready real THUMOS export');
       await t.context.close();
     }
 

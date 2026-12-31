@@ -450,6 +450,7 @@ textarea.input {
   gap: 6px;
   color: var(--bad-ink);
   font-size: 13px;
+  overflow-wrap: anywhere;
 }
 .check {
   display: inline-flex;
@@ -1445,12 +1446,6 @@ a.dataset-card:hover {
 }
 
 /* export */
-.export-error {
-  max-width: 32ch;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
 .export-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
@@ -2437,7 +2432,7 @@ a.dataset-card:hover {
   border-left: 3px solid var(--color-accent-600);
 }
 
-/* Read-only Verifier architectural placeholder (Export + admin Dataset view) */
+/* Read-only review consolidation note (Export + admin Dataset view) */
 .verifier-note {
   display: flex;
   gap: 9px;

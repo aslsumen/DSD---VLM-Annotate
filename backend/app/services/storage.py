@@ -31,6 +31,16 @@ class StorageError(Exception):
     pass
 
 
+class StorageLimitError(StorageError):
+    """A stream exceeded the configured byte limit.
+
+    Deterministic and non-retryable: the same input will exceed the same limit
+    on every attempt.  Callers distinguish it from a generic ``StorageError``
+    (an unsafe key, also deterministic) so they can surface an actionable
+    message that names the limit.
+    """
+
+
 # ``Path.resolve`` can fail for two unrelated reasons, and they must not be
 # conflated.  Only these two errnos mean the *key itself* cannot name a path on
 # this host (an over-long component, or a character the filesystem rejects).
@@ -91,7 +101,9 @@ class LocalStorage:
                         break
                     size += len(chunk)
                     if size > max_bytes:
-                        raise StorageError(f"upload exceeds the {max_bytes} byte limit")
+                        # Keep the word "exceeds": the upload API maps that phrase
+                        # to 413 UPLOAD_TOO_LARGE.
+                        raise StorageLimitError(f"upload exceeds the {max_bytes} byte limit")
                     digest.update(chunk)
                     out.write(chunk)
             os.replace(temp_path, final_path)

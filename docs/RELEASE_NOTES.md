@@ -6,6 +6,21 @@ The release candidate on `main` (branch `fix/audit-remediation` merged after the
 independent audit findings and prepares the remaining course deliverables as Markdown. It is a **self-hosted/local
 MVP**: no managed cloud deployment, bundled mail server or full Verifier workflow is included.
 
+### Searches: no duplicate candidates after a retry (#151, 2026-12-24)
+
+- Cancelling a search while its preview clips were being cut, then retrying it, listed the same predictions twice. The
+  retry now replaces the unreviewed candidates of the interrupted attempt and removes their clips.
+- Reviewed candidates are kept with their decisions, including when a job restarts under the same ID. Before, such a
+  restart deleted them. If the new attempt no longer predicts a reviewed candidate, it stays in the list.
+- Stop the API and workers before upgrading. `scripts/vlm.sh start` applies migrations automatically. For a
+  manual launch, run `alembic upgrade head` from `backend/` before restarting the services. Migration
+  `d7b1a5c9e342` records the originating job and adapter from each candidate's current job. It cannot reconstruct
+  provenance already overwritten by an earlier deployment.
+- The worker cleans up existing duplicates. If reviewers decided on both copies, both stay. Exact matches keep the
+  current prediction's score and model notes. The worker checks preview files before discarding duplicates
+  and regenerates missing or empty previews on retry. Cancellation or terminal failure marks outstanding
+  previews as failed. An error during candidate replacement rolls back the partial results and rank changes.
+
 ### Email delivery (USR-5, USR-6, 2026-12-22)
 
 - The app can now **email invitations and password-reset links** through the deploying organisation's own mail

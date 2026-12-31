@@ -5,7 +5,7 @@ Adds ``dataset_exports.include_rejected``. New exports leave rejected
 revision contained them, so existing rows are marked ``true`` to stay accurate.
 
 Revision ID: f4c7a2e9d1b6
-Revises: a6d9c3e71b42
+Revises: d7b1a5c9e342
 Create Date: 2026-12-22 15:00:00.000000
 
 """
@@ -17,7 +17,7 @@ from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "f4c7a2e9d1b6"
-down_revision: str | Sequence[str] | None = "a6d9c3e71b42"
+down_revision: str | Sequence[str] | None = "d7b1a5c9e342"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

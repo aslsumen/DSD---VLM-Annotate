@@ -100,7 +100,7 @@ def test_upgrade_marks_existing_exports_as_including_rejected(tmp_path, monkeypa
     config.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
     database = tmp_path / "before.sqlite"
     monkeypatch.setattr(settings, "database_url", f"sqlite:///{database}")
-    command.upgrade(config, "a6d9c3e71b42")
+    command.upgrade(config, "d7b1a5c9e342")
     with sqlite3.connect(database) as conn:
         conn.execute(
             "INSERT INTO datasets (id, name, description, created_at, updated_at) "
@@ -121,13 +121,13 @@ def test_upgrade_marks_existing_exports_as_including_rejected(tmp_path, monkeypa
         assert conn.execute("SELECT include_rejected FROM dataset_exports WHERE id = 2").fetchone() == (0,)
         sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'dataset_exports'").fetchone()[0]
         assert "AUTOINCREMENT" in sql  # added in place, not rebuilt
-    command.downgrade(config, "a6d9c3e71b42")
+    command.downgrade(config, "d7b1a5c9e342")
     with sqlite3.connect(database) as conn:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(dataset_exports)")}
     assert "include_rejected" not in columns
 
 
-BEFORE, AFTER = "a6d9c3e71b42", "f4c7a2e9d1b6"
+BEFORE, AFTER = "d7b1a5c9e342", "f4c7a2e9d1b6"
 
 
 @pytest.fixture
