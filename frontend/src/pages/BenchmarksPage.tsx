@@ -125,6 +125,22 @@ function BenchmarkTable({ data }: { data: AdminBenchmarks }) {
   );
 }
 
+function cancelRetrySummary(run: NonNullable<AdminBenchmarks["long_video_stress"]["cooperative_cancel_restart"]>) {
+  // Older runs record a canceled job as "failed". Use the measured video count.
+  const count = run.after_cancel.canceled_videos;
+  const cancellation = run.cancel_http >= 200 && run.cancel_http < 300 && count > 0
+    ? `Processing was canceled for ${count} ${count === 1 ? "video" : "videos"}.`
+    : "Cancellation could not be confirmed.";
+
+  if (run.retry_http < 200 || run.retry_http >= 300) return `${cancellation} The retry request failed.`;
+  const elapsed = fmtSeconds(run.retry_elapsed_s);
+  switch (run.retry_status) {
+    case "done": return `${cancellation} The retry completed in ${elapsed}.`;
+    case "failed": return `${cancellation} The retry failed after ${elapsed}.`;
+    default: return `${cancellation} Retry status: ${run.retry_status}.`;
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value != null && typeof value === "object" && !Array.isArray(value);
 }
@@ -307,7 +323,7 @@ export function BenchmarksPage() {
         <div className="section-title">
           <h3 id="bench-tuning-heading">Baseline and improved configurations</h3>
         </div>
-        <Notice tone="warning" title={tune.status}>
+        <Notice tone="warning" title={tune.status === "open for review" ? "No final choice yet" : tune.status}>
           {tune.summary}
         </Notice>
       </section>
@@ -319,7 +335,7 @@ export function BenchmarksPage() {
             <span className="muted small">listed {primary.listed_model_count} · {primary.audited_at}</span>
           </div>
           <div className="table-wrap" role="region" aria-label="Gemini models" tabIndex={0}>
-            <table className="table" aria-label="Gemini model audit">
+            <table className="table" aria-label="Gemini model comparison">
               <thead>
                 <tr>
                   <th>Candidate</th>
@@ -363,7 +379,7 @@ export function BenchmarksPage() {
             </table>
           </div>
           <div className="bench-eliminated">
-            <span className="label">Eliminated during audit</span>
+            <span className="label">Excluded models</span>
             <ul>
               {primary.eliminated.map((item) => (
                 <li key={item.model}>
@@ -377,15 +393,15 @@ export function BenchmarksPage() {
 
         <section className="stack" aria-labelledby="bench-history-heading">
           <div className="section-title">
-            <h3 id="bench-history-heading">Historical reference only</h3>
+            <h3 id="bench-history-heading">Earlier evaluation</h3>
             <span className="chip chip--partial">Archived</span>
           </div>
-          <Notice tone="warning" title="Earlier evaluation">
+          <Notice tone="warning" title="For reference only">
             The {hist.videos}-video held-out evaluation{historicalDate && ` from ${historicalDate}`} was not repeated.
-            It used a different sample and hardware. Results are shown for context only.
+            It used a different sample and hardware, so its results cannot be compared with the ones above.
           </Notice>
           <div className="table-wrap" role="region" aria-label="Historical results" tabIndex={0}>
-            <table className="table bench-history" aria-label="Historical full-set reference">
+            <table className="table bench-history" aria-label="Earlier evaluation results">
               <thead>
                 <tr>
                   <th>Set</th>
@@ -476,7 +492,7 @@ export function BenchmarksPage() {
         <div className="bench-stages">
           {Object.entries(long.stages).map(([name, stage]) => (
             <div key={name} className="bench-stage">
-              <span className="label">{name}</span>
+              <span className="label">{name.charAt(0).toUpperCase() + name.slice(1)}</span>
               <strong className="tabular">{fmtSeconds(stage?.seconds)}</strong>
               <span className="muted small">
                 {stage?.total != null ? `${count(stage.processed)}/${count(stage.total)} windows` : stage?.processed != null ? `${count(stage.processed)} processed` : null}
@@ -504,10 +520,7 @@ export function BenchmarksPage() {
               </li>
               {long.cooperative_cancel_restart?.after_cancel ? (
                 <li>
-                  Cooperative cancel + restart on {long.cooperative_cancel_restart.search}: cancel HTTP {long.cooperative_cancel_restart.cancel_http} →{" "}
-                  {long.cooperative_cancel_restart.after_cancel.status} (canceled {long.cooperative_cancel_restart.after_cancel.canceled_videos}, “{long.cooperative_cancel_restart.after_cancel.error_message}”) → retry HTTP{" "}
-                  {long.cooperative_cancel_restart.retry_http} → {long.cooperative_cancel_restart.retry_status} in{" "}
-                  {fmtSeconds(long.cooperative_cancel_restart.retry_elapsed_s)}.
+                  Cancel and retry test ({long.cooperative_cancel_restart.search}): {cancelRetrySummary(long.cooperative_cancel_restart)}
                 </li>
               ) : null}
               <li className="muted">{long.limitations}</li>

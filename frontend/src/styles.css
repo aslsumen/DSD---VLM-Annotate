@@ -1685,6 +1685,12 @@ a.dataset-card:hover {
   gap: 16px;
   max-width: 1040px;
 }
+/* A filename may be a single long identifier in both player and timeline. */
+.player__bar > .small,
+.timeline > .row-between:first-child > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .player {
   background: var(--video);
   color: #e3e5e8;
@@ -2023,13 +2029,13 @@ a.dataset-card:hover {
 @media (max-width: 1080px) {
   .export-grid,
   .review__extra {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
 @media (max-width: 860px) {
   .review__body {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .review__list {
     position: static;
@@ -2042,6 +2048,8 @@ a.dataset-card:hover {
 @media (max-width: 760px) {
   .shell {
     grid-template-columns: 1fr;
+    /* The top bar keeps its height on short pages. */
+    grid-template-rows: auto 1fr;
   }
   .sidebar {
     position: sticky;
@@ -2404,7 +2412,9 @@ a.dataset-card:hover {
 }
 .bench-steps {
   margin: 6px 0;
-  padding-left: 20px;
+  padding-left: 0;
+  /* Each step text already starts with its number. */
+  list-style: none;
   font-size: 0.84rem;
   line-height: 1.5;
 }

@@ -60,6 +60,8 @@ def test_refine_without_api_key_is_a_clear_503() -> None:
         refine_prompt("a person opens a door", None, settings)
     assert error.value.status_code == 503
     assert error.value.code == "GEMINI_NOT_CONFIGURED"
+    assert "administrator" in error.value.message
+    assert "GEMINI_API_KEY" not in error.value.message
 
 
 def test_refine_falls_back_when_primary_model_is_high_demand(monkeypatch) -> None:

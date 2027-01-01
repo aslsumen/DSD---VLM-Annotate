@@ -148,10 +148,10 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
               aria-hidden="true"
             />
             {health.data
-              ? `API ${health.data.status} · model ${health.data.adapter}`
+              ? `Server online · model ${health.data.adapter}`
               : health.error
-                ? "API unreachable"
-                : "Checking API…"}
+                ? "Server unreachable"
+                : "Checking server…"}
           </div>
           <div className="sidebar__user">
             {session.user ? (

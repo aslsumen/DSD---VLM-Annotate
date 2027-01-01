@@ -336,8 +336,11 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
                             {video.original_filename}
                           </span>
                           {video.status !== "ready" ? (
-                            <span className="chip chip--failed" title={video.error_message ?? undefined}>
-                              {video.status}
+                            <span
+                              className={video.status === "failed" ? "chip chip--failed" : "chip chip--running"}
+                              title={video.error_message ?? undefined}
+                            >
+                              {video.status === "failed" ? "Failed" : "Processing"}
                             </span>
                           ) : null}
                         </span>
@@ -391,7 +394,7 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
                 ? readyVideos.length
                   ? "Describe an action in plain language and run it on every video of this dataset."
                   : "Upload a video, then run a search."
-                : "Searches launched by an administrator will appear here."}
+                : "Searches started by an Administrator or Dataset Administrator will appear here."}
             </EmptyState>
           )}
           {!session.canManage ? (
