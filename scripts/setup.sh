@@ -67,8 +67,7 @@ if [ "${SKIP_FRONTEND:-0}" != "1" ]; then
     echo "npm not found. Install Node.js 20.19+ (22 LTS recommended)." >&2
     exit 1
   fi
-  NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
-  if [ "$NODE_MAJOR" -lt 20 ]; then
+  if ! node -e "const [a, b] = process.versions.node.split('.').map(Number); process.exit(a > 20 || (a === 20 && b >= 19) ? 0 : 1)"; then
     echo "Node 20.19+ required (found $(node --version))." >&2
     exit 1
   fi
@@ -80,5 +79,5 @@ echo ""
 echo "Setup complete. Next:"
 echo "  1) scripts/vlm.sh admin    # create the first administrator (once per data dir)"
 echo "  2) scripts/vlm.sh start    # API + worker  (--detach to background, 'stop' to stop)"
-echo "Then open http://127.0.0.1:8000  (API docs: http://127.0.0.1:8000/api/docs)"
+echo "Then open http://127.0.0.1:8000"
 echo "The real GPU engine is optional: see video_grounding/README.md."

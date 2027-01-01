@@ -76,6 +76,8 @@ if (-not $SkipFrontend) {
     if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
         throw "npm not found. Install Node.js 20.19+ (22 LTS recommended)."
     }
+    & node -e "const [a, b] = process.versions.node.split('.').map(Number); process.exit(a > 20 || (a === 20 && b >= 19) ? 0 : 1)"
+    if ($LASTEXITCODE -ne 0) { throw "Node 20.19+ required (found $(& node --version))." }
     Write-Host "Installing and building the frontend ..."
     Push-Location (Join-Path $root "frontend")
     npm ci
@@ -89,5 +91,5 @@ Write-Host ""
 Write-Host "Setup complete. Next:" -ForegroundColor Green
 Write-Host "  1) scripts\vlm.ps1 admin    # create the first administrator (once per data dir)"
 Write-Host "  2) scripts\vlm.ps1 start    # API + worker  (-Detach to background, 'stop' to stop)"
-Write-Host "Then open http://127.0.0.1:8000  (API docs: http://127.0.0.1:8000/api/docs)"
+Write-Host "Then open http://127.0.0.1:8000"
 Write-Host "The real GPU engine is optional: see video_grounding/README.md."

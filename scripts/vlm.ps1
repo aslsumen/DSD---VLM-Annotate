@@ -182,6 +182,8 @@ switch ($Command) {
         if ((Test-Alive $apiPid) -or (Test-Alive $workerPid)) {
             throw "already running for this data dir (pid files in $runDir); only one worker may run per GPU machine. Stop it first: $stopCmd"
         }
+        & $py (Join-Path $root "scripts\check_port.py") $BindHost $Port
+        if ($LASTEXITCODE -ne 0) { exit 1 }
         Invoke-Migrate
         New-Item -ItemType Directory -Force -Path $runDir, $logDir | Out-Null
         Use-DataTempDir   # inherited by both child processes

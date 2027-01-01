@@ -169,6 +169,7 @@ case "$CMD" in
     if alive "$API_PID" uvicorn || alive "$WORKER_PID" app.worker; then
       die "already running for this data dir (pid files in $RUN_DIR); only one worker may run per GPU machine. Stop it first: scripts/vlm.sh stop${ENV_FILE:+ --env-file $ENV_FILE}"
     fi
+    "$PY" "$ROOT/scripts/check_port.py" "$HOST" "$PORT" || exit 1
     migrate
     mkdir -p "$RUN_DIR" "$LOG_DIR"
     nohup "$PY" -m uvicorn app.main:app --host "$HOST" --port "$PORT" \

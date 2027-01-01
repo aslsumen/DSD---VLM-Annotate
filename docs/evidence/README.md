@@ -29,8 +29,8 @@ weekly report.
 ## How to reproduce
 
 ```powershell
-# end-to-end slice with real ffmpeg (writes a new smoke-e2e-<timestamp>.json)
-.\.venv\Scripts\python.exe scripts\smoke_e2e.py
+# end-to-end slice with real ffmpeg (writes a new smoke-e2e-<timestamp>.json here)
+.\.venv\Scripts\python.exe scripts\smoke_e2e.py --save-evidence
 
 # OpenLABEL schema validation
 .\.venv\Scripts\python.exe -m pytest backend\tests\test_export_openlabel.py -q
@@ -41,6 +41,7 @@ cd frontend; npm run test:browser
 
 `smoke_e2e.py` creates a synthetic video with ffmpeg (`testsrc` + `sine`), runs the API in-process, processes the
 job with the real worker, labels a candidate, exports a ZIP and verifies it, then writes the JSON file.
+Without `--save-evidence` the file goes to the temporary workspace and the repository stays clean.
 
 ## What this evidence does **not** prove
 

@@ -1,9 +1,10 @@
-"""Real end-to-end smoke test with actual ffmpeg probing and clip extraction.
+r"""Real end-to-end smoke test with actual ffmpeg probing and clip extraction.
 
 Unlike the pytest suite (which injects a fake extractor for speed), this script
 synthesises a real H.264/AAC video, drives the HTTP API in-process, lets the
 real worker probe the video and cut preview clips, reviews candidates, exports a
-dataset ZIP and inspects the archive.  It writes a JSON evidence file.
+dataset ZIP and inspects the archive.  It writes a JSON evidence file to its
+temporary workspace, or to docs/evidence/ with --save-evidence.
 
 Usage (from the repository root, Windows):
 
@@ -14,6 +15,7 @@ Exit code 0 = every check passed.
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import subprocess
@@ -84,6 +86,13 @@ def make_video(path: Path, seconds: int = 120) -> None:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="End-to-end smoke test with real ffmpeg.")
+    parser.add_argument(
+        "--save-evidence",
+        action="store_true",
+        help="write the JSON evidence to docs/evidence/ (to commit it) instead of the temporary workspace",
+    )
+    args = parser.parse_args()
     started = time.time()
     video_path = WORKSPACE / "synthetic_2min.mp4"
     make_video(video_path, seconds=120)
@@ -226,7 +235,7 @@ def main() -> int:
             "are real."
         ),
     }
-    evidence_dir = ROOT / "docs" / "evidence"
+    evidence_dir = ROOT / "docs" / "evidence" if args.save_evidence else WORKSPACE
     evidence_dir.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     evidence_path = evidence_dir / f"smoke-e2e-{stamp}.json"

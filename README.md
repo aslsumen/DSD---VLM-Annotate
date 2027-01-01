@@ -96,12 +96,16 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r backend\requirements.lock.txt
 cd backend
 ..\.venv\Scripts\python.exe -m alembic upgrade head
-..\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000      # terminal 1
-..\.venv\Scripts\python.exe -m app.worker --loop                    # terminal 2
+..\.venv\Scripts\python.exe -m app.cli create-admin                  # first administrator
 cd ..\frontend
 npm ci
-npm run build
+npm run build                                                        # before the API: it mounts dist/ at startup
+cd ..\backend
+..\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000      # terminal 1
+..\.venv\Scripts\python.exe -m app.worker --loop                    # terminal 2, also from backend/
 ```
+
+On macOS/Linux, create the environment with `python3 -m venv .venv`, then use `.venv/bin/python` and forward slashes.
 
 > **Migration order and schema authority.** The release/demo baseline in `.env.example` sets
 > `VLM_AUTO_CREATE_SCHEMA=false`; `scripts/vlm.ps1`/`vlm.sh` default it to `false` and run `alembic upgrade head`
@@ -146,13 +150,13 @@ apply to a real `videojev` search.
 ```powershell
 # Windows (from the repository root; the backend pytest config lives in backend/)
 cd backend
-..\.venv\Scripts\python.exe -m pytest -q                       # 511 passed, 9 skipped (2026-12-19)
+..\.venv\Scripts\python.exe -m pytest -q                       # 0 failed; 4 live-Gemini tests skipped (+5 symlink tests on Windows)
 ..\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider   # leaves no test scratch behind
 ..\.venv\Scripts\python.exe -m ruff check app tests
 ..\.venv\Scripts\python.exe -m alembic heads; ..\.venv\Scripts\python.exe -m alembic check
 cd ..
 .\.venv\Scripts\python.exe scripts\smoke_e2e.py                # real ffmpeg, isolated open profile, 26/26
-cd frontend; npm test; npm run build                           # 27 files / 323 tests + tsc/Vite build
+cd frontend; npm test; npm run build                           # all tests pass + tsc/Vite build
 ```
 
 ```bash
@@ -197,7 +201,7 @@ traceback when you ask for help.
 | Candidate intervals with proposal/preview separation | Working, tested |
 | True/false-positive review, corrections, explicit unreviewed | Working (API + UI), tested |
 | Dataset export: manifest, labels.csv, clips, provenance | Working, tested |
-| Responsive web UI | Working — 27 Vitest files / **323 tests**, TypeScript/Vite build, Playwright browser QA (desktop + mobile 390×844) and 14-check visual preflight evidenced in `docs/evidence/` |
+| Responsive web UI | Working — Vitest unit tests, TypeScript/Vite build, Playwright browser QA (desktop + mobile 390×844) and 14-check visual preflight evidenced in `docs/evidence/` |
 | **Real VLM inference (optional GPU worker)** | Integrated and evidenced — `videojev` adapter (VideoJev-4B, WSL2 + RTX 4060 8 GB, torch 2.8.0+cu128) passed a real 40 s web smoke on 2026-12-18 (197.5 s, 1 candidate, export ready); three real matched clips + `long_10min` stress were measured. `mock` remains the explicit default. |
 | 10–30 minute real footage validation | `long_10min` (600 s) real API+worker stress passed (`334.9 s`, 0 OOM/failures). Full 20-minute and 30-minute GPU runs were **not executed**; the 2026-12-04 53-video held-out result is retained as a clearly labelled historical reference, not rerun. |
 
@@ -210,7 +214,7 @@ backend/
     services/          storage, media (ffmpeg), pipeline (queue/export)
 adapters/          VLMAdapter boundary: mock (test), gemini (optional), videojev (real)
   alembic/             database migrations (initial schema verified)
-  tests/               511 passed + 9 skipped in 40+ files (2026-12-19; incl. full-route role matrix,
+  tests/               pytest suite in 50+ files (incl. full-route role matrix,
                        job-lifecycle sync on cancel / reaper / retry / video delete, review-filter combinations,
                        concurrent search completion and restart, dataset authorization on the shared legacy routes,
                        job/SearchVideo/Search consistency and the reconcile sweep, video deletion atomicity and

@@ -2,11 +2,10 @@
 
 **Status:** living document (2027-01-17 static deliverable will freeze this)
 **Verified environment:** Windows 11 · Python 3.14.4 · Node 24.22 · ffmpeg bundled via `imageio-ffmpeg`
-**Verified on:** the full local workflow was exercised on Windows 11 throughout Sessions 1–3. As of the
-2026-12-19 audit remediation the backend reports **511 passed, 9 skipped** (4 opt-in live Gemini tests + 5 Windows
-symlink limits), the frontend has **27 Vitest files / 323 tests**, the WSL2 engine has **97 tests**, and
-`smoke_e2e.py` passes **26/26**. A clean-machine reinstall is a release checklist item; re-run §6 on your host.
-macOS/Linux use the same steps with `.venv/bin/python` instead of `.venv\Scripts\python.exe`.
+**Verified on:** the full local workflow was exercised on Windows 11 throughout Sessions 1–3. On 2027-01-01 the
+steps below were followed from a fresh clone on macOS 27 (Apple Silicon, Python 3.12 and 3.14, Node 26, no system
+ffmpeg), including §6 and the browser workflow. That Mac already had Python, Node and git: a clean-machine reinstall
+is still a release checklist item. Re-run §6 on your host.
 **GPU engine:** `video_grounding/` is optional, Linux/WSL2 only, and documented separately — it is **not**
 needed to run the web app.
 
@@ -21,7 +20,7 @@ course demo all three run on one machine.
 | Node.js | **≥ 20.19** (22 LTS recommended; verified 24.22) | `node --version` — Vite 7 fails on older Node |
 | npm | bundled with Node | `npm --version` |
 | Disk | ≥ 5 GB free | videos, clips and exports |
-| OS | Windows 10/11 verified end-to-end; macOS/Linux expected (same commands, `.venv/bin/python`) | macOS/Linux not yet verified on a clean machine |
+| OS | Windows 10/11 verified end-to-end; macOS verified from a fresh clone; Linux expected | Linux not yet verified with these steps (CI runs the backend and frontend tests on Ubuntu) |
 | NVIDIA GPU | optional | only for `video_grounding/` (Linux/WSL2); the app runs without it |
 
 ffmpeg does **not** need a system install: the `imageio-ffmpeg` wheel ships a binary. Set
@@ -58,10 +57,10 @@ matches `backend/requirements.lock.txt`. Then create the first administrator and
 
 ## 3. Backend and worker
 
-Windows commands below; on macOS/Linux replace `.\.venv\Scripts\python.exe` with `.venv/bin/python` and use
-forward slashes (the setup scripts handle this automatically).
+The setup script of §2.1 already does this. To do it step by step:
 
 ```powershell
+# Windows
 # 1. virtual environment at the repository root
 python -m venv .venv
 
@@ -74,6 +73,16 @@ Copy-Item .env.example .env
 # 4. database schema
 cd backend
 ..\.venv\Scripts\python.exe -m alembic upgrade head
+cd ..
+```
+
+```bash
+# macOS / Linux
+python3 -m venv .venv
+.venv/bin/python -m pip install -r backend/requirements.lock.txt
+cp .env.example .env
+cd backend
+../.venv/bin/python -m alembic upgrade head
 cd ..
 ```
 
@@ -93,7 +102,9 @@ cd ..
 > **Keep `VLM_API_TOKEN` unset for browser demos.** Browsers cannot send the bearer header to `<video>`, so
 > playback returns 401 when the static token is enabled (known limitation R-18). Signed-in sessions use a
 > media-only cookie after sign-in and play video normally. The static token, when deliberately enabled, is an
-> API-only administrator credential and is not a user session (`/auth/me` still requires sign-in).### 3.1 First administrator
+> API-only administrator credential and is not a user session (`/auth/me` still requires sign-in).
+
+### 3.1 First administrator
 
 A new database has no users. Create the first administrator from the command line (no token needed; it writes
 to the database directly and may be repeated to add more administrators):
@@ -119,7 +130,8 @@ On Windows use `scripts\vlm.ps1` with `-Detach`, `-BindHost`, `-Port`, `-EnvFile
 `-PasswordStdin`. `start` applies migrations, prints the data dir and database in use, writes logs to
 `<data dir>/logs/api.log` and `worker.log`, and keeps pid files in `<data dir>/run/`. If those pid files point
 at live processes, `start` refuses (only one worker may run per GPU machine; a second one can run out of GPU
-memory). If either process exits, the other is stopped and the script exits non-zero.
+memory). `start` also refuses a port that is already in use. If either process exits, the other is stopped and the
+script exits non-zero.
 
 On Windows, `start` also creates `<data dir>\tmp` and points `TEMP` and `TMP` at it for both processes. This
 matters for uploads: Starlette spools every multipart part over 1 MB to a temporary file, so a Windows temp
@@ -131,19 +143,30 @@ To run the two processes by hand instead (from `backend/`; `--once` processes at
 processes the queue then exits):
 
 ```powershell
+# Windows
 cd backend
+..\.venv\Scripts\python.exe -m app.cli create-admin                                 # first administrator
 ..\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000   # terminal 1
 ..\.venv\Scripts\python.exe -m app.worker --loop                                    # terminal 2
-..\.venv\Scripts\python.exe -m app.cli create-admin                                 # first administrator
+```
+
+```bash
+# macOS / Linux
+cd backend
+../.venv/bin/python -m app.cli create-admin                                 # first administrator
+../.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000   # terminal 1
+../.venv/bin/python -m app.worker --loop                                    # terminal 2
 ```
 
 Check it:
 
 ```powershell
-Invoke-RestMethod http://127.0.0.1:8000/api/v1/health
+Invoke-RestMethod http://127.0.0.1:8000/api/v1/health      # macOS/Linux: curl http://127.0.0.1:8000/api/v1/health
 ```
 
 ## 4. Web UI
+
+The commands are the same on Windows, macOS and Linux.
 
 **Development (hot reload, port 5173):**
 
@@ -151,7 +174,7 @@ Invoke-RestMethod http://127.0.0.1:8000/api/v1/health
 cd frontend
 npm ci
 npm run dev
-# open http://127.0.0.1:5173  (Vite proxies /api to :8000)
+# open http://localhost:5173  (Vite proxies /api to :8000; on macOS 127.0.0.1:5173 does not answer)
 ```
 
 **Production build served by the API:**
@@ -436,15 +459,29 @@ timeout and restart the worker.
 ## 6. Verify the installation
 
 ```powershell
-# automated checks (from repository root; backend config lives in backend/)
+# Windows: automated checks (from repository root; backend config lives in backend/)
 cd backend
-..\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider          # expect 511 passed, 9 skipped
+..\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider          # expect 0 failed
 ..\.venv\Scripts\python.exe -m ruff check app tests
 ..\.venv\Scripts\python.exe -m alembic heads; ..\.venv\Scripts\python.exe -m alembic current; ..\.venv\Scripts\python.exe -m alembic check
 cd ..
 .\.venv\Scripts\python.exe scripts\smoke_e2e.py                     # expect 26/26 checks (isolated open profile)
-cd frontend; npm test; npm run build                                  # expect 27 files / 323 tests + build
+cd frontend; npm test; npm run build                                  # expect all tests to pass + build
 ```
+
+```bash
+# macOS / Linux
+cd backend
+../.venv/bin/python -m pytest -q -p no:cacheprovider
+../.venv/bin/python -m ruff check app tests
+../.venv/bin/python -m alembic heads && ../.venv/bin/python -m alembic current && ../.venv/bin/python -m alembic check
+cd ..
+.venv/bin/python scripts/smoke_e2e.py
+cd frontend && npm test && npm run build
+```
+
+Skipped tests are normal: 4 live-Gemini tests need a key and `VLM_RUN_LIVE_GEMINI=1`, and 5 symlink tests are
+skipped on Windows.
 
 WSL2 GPU engine checks are in §5.1. The media diagnostics endpoint requires sign-in in the fail-closed profile:
 
@@ -485,7 +522,7 @@ without `data/storage/` has no videos or clips. Restore by copying it back befor
 | Job `failed` with `FFMPEG_NOT_FOUND` | No ffmpeg binary | `pip install imageio-ffmpeg` or set `VLM_FFMPEG_BINARY` |
 | `401 UNAUTHENTICATED` in UI | `VLM_API_TOKEN` set but no token entered | Paste the token in the UI / send the header |
 | `CORS` error in dev | Frontend port not allowed | Add it to `VLM_CORS_ORIGINS` |
-| Port 8000 busy | Another process | `--port 8001` and update the Vite proxy |
+| `start` says the port is already in use | Another program, or another VLM Annotate, uses it | Stop it, or use `--port 8001` (`-Port 8001` on Windows). For `npm run dev`, also update the proxy in `frontend/vite.config.ts` |
 | Clips missing, candidates present | ffmpeg failure on that file | Check job `error_code=CLIP_EXTRACTION_PARTIAL`; source video still reviewable |
 | `ModuleNotFoundError: app` | Wrong working directory | Run commands from `backend/` |
 | API or worker stops at startup with `VLM_EMAIL_BACKEND=... also needs: ...` | Incomplete email settings | Set the variables the message names (§5.3) |
