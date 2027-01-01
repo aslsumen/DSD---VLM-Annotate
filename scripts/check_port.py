@@ -34,8 +34,11 @@ def port_in_use(host: str, port: int) -> bool:
 
 def main(host: str, port: str) -> int:
     try:
-        busy = port_in_use(host, int(port))
-    except (OSError, OverflowError, ValueError) as exc:
+        number = int(port)
+        if not 0 <= number <= 65535:  # Linux would silently wrap it to another port
+            raise ValueError("the port must be between 0 and 65535")
+        busy = port_in_use(host, number)
+    except (OSError, ValueError) as exc:
         print(f"error: cannot listen on {host}:{port}: {exc}", file=sys.stderr)
         return 1
     if busy:
