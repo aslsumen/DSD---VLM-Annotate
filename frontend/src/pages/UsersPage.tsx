@@ -124,7 +124,7 @@ export function UsersPage() {
                   isAdmin ? "" : " · Dataset Administrators and Annotators"
                 }`
               : "Loading accounts…"
-            : "Invite Annotators to work on your datasets."
+            : "Invite Annotators and Dataset Administrators to work on your datasets."
         }
         actions={
           <button type="button" className="btn btn-primary" disabled={actionPending} onClick={() => setInviting(true)}>

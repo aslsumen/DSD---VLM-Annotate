@@ -13,6 +13,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
 from .. import db as db_module
+from ..access import DATASET_ADMIN_ASSIGNABLE_ROLES
 from ..config import Settings
 from ..db import bounded_lock_wait, is_lock_timeout, reserve_sqlite_writer
 from ..deps import (
@@ -541,13 +542,17 @@ def create_invitation(
     ),
     session: Session = Depends(get_db),
 ) -> InvitationCreated:
-    """Dataset Administrators may invite Annotators only; admins may invite anyone."""
+    """Dataset Administrators may invite Annotators and Dataset Administrators (USR-4,
+    CE-2); only Administrators may invite another Administrator."""
     settings = request.app.state.settings
-    if principal.role == UserRole.dataset_admin and payload.role != UserRole.annotator:
+    if (
+        principal.role == UserRole.dataset_admin
+        and payload.role not in DATASET_ADMIN_ASSIGNABLE_ROLES
+    ):
         raise ApiError(
             403,
             "FORBIDDEN",
-            "dataset administrators can only invite annotators",
+            "dataset administrators cannot invite administrators",
         )
     email = normalise_email(payload.email, for_delivery=settings.email_enabled)
     if session.scalar(select(User).where(User.email == email)) is not None:

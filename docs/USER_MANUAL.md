@@ -25,8 +25,8 @@ unavailable, start a new search. Elapsed time includes idle time between runs.
 
 Administrators and Dataset Administrators open the dataset and use the **Members** section.
 
-- **Existing account:** type the email and choose **Add member**. Administrators get suggestions. Dataset Administrators can add Annotators only.
-- **New person:** choose **Invite new user** (Dataset Administrators can invite Annotators only). The dialog shows the single-use link and its expiration date. Copy it before closing the dialog. If email delivery is enabled, the server queues an invitation. Otherwise, share the link with the person yourself.
+- **Existing account:** type the email and choose **Add member**. Administrators get suggestions. Dataset Administrators can add Annotators and Dataset Administrators, not Administrators.
+- **New person:** choose **Invite new user** (Dataset Administrators can invite Annotators and Dataset Administrators; only an Administrator invites another Administrator). The dialog shows the single-use link and its expiration date. Copy it before closing the dialog. If email delivery is enabled, the server queues an invitation. Otherwise, share the link with the person yourself.
 - After an invited Dataset Administrator or Annotator creates their account, **add their email** in **Members** to grant access to this dataset.
 - An invited Administrator can open every dataset as soon as they create their account.
 

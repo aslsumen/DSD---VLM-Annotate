@@ -123,6 +123,13 @@ MVP**: no managed cloud deployment, bundled mail server or full Verifier workflo
 - Older searches only accept later uploads. If the previous jobs do not identify a single model and configuration,
   extension returns `409 SEARCH_CONFIGURATION_UNAVAILABLE`. The user can start a new search instead.
 
+### Dataset Administrators invite peers (2026-12-21)
+
+- A Dataset Administrator can now invite and add **Dataset Administrators** as well as Annotators (USR-4, CE-2), so a
+  dataset can be shared without waiting for the global Administrator. Inviting or adding an **Administrator** stays
+  Administrator-only (`403 FORBIDDEN`). Removal is unchanged: a Dataset Administrator removes Annotators only, never
+  themselves or a peer, because dataset access is by membership alone and a peer must not lock the creator out.
+
 ### Security and configuration (breaking for explicitly open development scripts)
 
 - **Sign-in is fail-closed by default.** `Settings.auth_required` defaults `true`; `.env.example` sets
