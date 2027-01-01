@@ -10,10 +10,22 @@ import zipfile
 from tests.test_dataset_export import PROMPT, _search_with_candidates
 
 
-def _export(client, worker, dataset_id: int, *, format: str, include_unreviewed: bool = False):
+def _export(
+    client,
+    worker,
+    dataset_id: int,
+    *,
+    format: str,
+    include_unreviewed: bool = False,
+    include_rejected: bool = False,
+):
     created = client.post(
         f"/api/v1/datasets/{dataset_id}/exports",
-        json={"include_unreviewed": include_unreviewed, "format": format},
+        json={
+            "include_unreviewed": include_unreviewed,
+            "include_rejected": include_rejected,
+            "format": format,
+        },
     )
     assert created.status_code == 202, created.text
     assert created.json()["export"]["format"] == format
@@ -56,7 +68,7 @@ def _reviewed_dataset(client, worker):
 def test_activitynet_json_is_canonical_negative_aware_and_pii_free(client, worker) -> None:
     dataset, _search, accepted, rejected, corrected = _reviewed_dataset(client, worker)
     export_id, archive, _content = _export(
-        client, worker, dataset["id"], format="activitynet"
+        client, worker, dataset["id"], format="activitynet", include_rejected=True
     )
     names = set(archive.namelist())
     assert {"manifest.json", "labels.csv", "openlabel.json", "activitynet.json", "README.txt"} <= names
@@ -118,7 +130,9 @@ def test_activitynet_json_is_canonical_negative_aware_and_pii_free(client, worke
 
 def test_thumos_csv_is_canonical_negative_aware_and_pii_free(client, worker) -> None:
     dataset, _search, accepted, rejected, corrected = _reviewed_dataset(client, worker)
-    export_id, archive, _content = _export(client, worker, dataset["id"], format="thumos")
+    export_id, archive, _content = _export(
+        client, worker, dataset["id"], format="thumos", include_rejected=True
+    )
     names = set(archive.namelist())
     assert {"manifest.json", "labels.csv", "openlabel.json", "thumos.csv", "README.txt"} <= names
     assert "activitynet.json" not in names
@@ -161,7 +175,7 @@ def test_thumos_csv_is_canonical_negative_aware_and_pii_free(client, worker) -> 
 
     # Unreviewed rows are explicit unlabelled snapshots, never negative examples.
     _id, all_archive, _content = _export(
-        client, worker, dataset["id"], format="thumos", include_unreviewed=True
+        client, worker, dataset["id"], format="thumos", include_unreviewed=True, include_rejected=True
     )
     all_rows = list(csv.DictReader(io.StringIO(all_archive.read("thumos.csv").decode())))
     assert len(all_rows) > 2

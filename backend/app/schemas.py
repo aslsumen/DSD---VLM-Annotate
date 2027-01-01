@@ -237,6 +237,8 @@ class AnnotationUpsert(BaseModel):
 
 class ExportCreate(BaseModel):
     include_unreviewed: bool = False
+    #: EXP-2: rejected candidates are exported as negatives only when asked for.
+    include_rejected: bool = False
     format: ExportFormat = ExportFormat.zip
 
     @field_validator("format", mode="before")
@@ -266,6 +268,7 @@ class ExportOut(BaseModel):
     format: ExportFormat
     status: ExportStatus
     include_unreviewed: bool
+    include_rejected: bool
     item_count: int
     size_bytes: int | None
     error_message: str | None

@@ -567,6 +567,8 @@ async function main() {
       await overflowCheck(t.page, 'export');
       // Exercise the real create-export + worker path, then show the ready row.
       await t.page.getByRole('radio', { name: /THUMOS-style CSV/ }).click();
+      // Bruno's rejection is the latest decision, so the export needs the negatives (EXP-2).
+      await t.page.getByRole('checkbox', { name: 'Include rejected candidates as negatives' }).check();
       const reqP = t.page.waitForRequest((r) => r.method() === 'POST' && /\/datasets\/\d+\/exports$/.test(new URL(r.url()).pathname));
       await t.page.getByRole('button', { name: 'Create export', exact: true }).click();
       const req = await reqP;

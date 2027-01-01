@@ -573,6 +573,8 @@ async function main() {
         await page.locator('input[type=checkbox]').first().scrollIntoViewIfNeeded().catch(() => {});
         await sleep(700);
         await page.getByRole('radio', { name: /THUMOS-style CSV/ }).click();
+        // Bruno's rejection is the latest decision, so the export needs the negatives (EXP-2).
+        await page.getByRole('checkbox', { name: 'Include rejected candidates as negatives' }).check();
         await sleep(1500);
         mark('format_thumos');
         await page.getByRole('button', { name: 'Create export', exact: true }).click();
