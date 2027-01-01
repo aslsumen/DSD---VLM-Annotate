@@ -123,7 +123,7 @@ export function NewSearchPage({ datasetId }: { datasetId: number }) {
       <PageHeader
         back={{ href: `#/workspace/datasets/${datasetId}`, label: dataset.name }}
         title="New search"
-        subtitle={`Runs on all ${ready.length} ready ${ready.length === 1 ? "video" : "videos"} of ${dataset.name}.`}
+        subtitle={ready.length > 0 ? `Runs on ${ready.length} ready ${ready.length === 1 ? "video" : "videos"} of ${dataset.name}.` : undefined}
       />
       {ready.length === 0 ? (
         <Notice tone="warning" title="No video to search">

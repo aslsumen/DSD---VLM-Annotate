@@ -105,7 +105,7 @@ def main() -> None:
         "candidates": [
             candidate("gemini-3.5-flash-lite", "Primary", "Selected as primary",
                       "Won live detection quality (3/3 clips, R@IoU0.3 1.0, mean IoU 0.671, 0 false positives) and 5/5 refinement success."),
-            candidate("gemini-3.1-flash-lite", "Fallback", "Selected as audited fallback",
+            candidate("gemini-3.1-flash-lite", "Fallback", "Selected as fallback",
                       "Faster (median refine 0.94 s vs 5.29 s) and reliable 3/3; lower mean IoU 0.515 and one false positive. Used automatically on transient primary errors."),
             candidate("gemini-helium", "Experimental", "Rejected: slow/flaky",
                       "Text probe OK, but 1/3 detection (demo 123.4 s; cooking connection reset; driving DNS error)."),
@@ -115,9 +115,9 @@ def main() -> None:
         "eliminated": [
             {"model": "gemini-2.5-flash-lite", "reason": "404: no longer available to new users"},
             {"model": "gemini-2.5-flash", "reason": "404: no longer available to new users"},
-            {"model": "gemini-3.6-flash", "reason": "504 deadline exceeded during audit window"},
-            {"model": "gemini-3.7-flash", "reason": "503 high demand / 504 deadline exceeded during audit window"},
-            {"model": "gemini-3.8-flash", "reason": "504 deadline exceeded during audit window"},
+            {"model": "gemini-3.6-flash", "reason": "504 deadline exceeded during the test"},
+            {"model": "gemini-3.7-flash", "reason": "503 high demand / 504 deadline exceeded during the test"},
+            {"model": "gemini-3.8-flash", "reason": "504 deadline exceeded during the test"},
             {"model": "gemini-4-argon", "reason": "404 no longer available"},
             {"model": "gemini-4-neon", "reason": "429 quota exceeded"},
         ],
@@ -178,14 +178,14 @@ def main() -> None:
             "search": "cooking clip 20 s", "cancel_http": 200, "after_cancel": {"status": "failed", "canceled_videos": 1, "error_message": "Job canceled"},
             "retry_http": 202, "retry_status": "done", "retry_elapsed_s": 10.8,
         },
-        "limitations": "20-minute and 30-minute long runs were not executed. Progressive candidates for a single long job appear at completion; multi-video progressive review is verified in the Reviewer/QA path.",
+        "limitations": "20-minute and 30-minute videos were not tested. The candidates of a single long video appear when it is finished.",
     }
 
     doc = {
         "schema": "vlm-admin-benchmarks-v1",
         "generated_at": "2026-12-18T19:05:00Z",
         "title": "Verified model benchmarks and plug-and-play evaluation contract",
-        "scope": "Session-2 real evidence on a matched sample of demo_short (40 s), a real 20 s cooking clip and a real 30 s driving clip, plus a real 10-minute API/worker stress run. The full 53-video held-out GPU rerun was not repeated; its 2026-12-04 result is retained as a clearly labelled historical reference.",
+        "scope": "Measured on a matched sample: demo_short (40 s), a 20 s cooking clip and a 30 s driving clip, plus one 10-minute video for processing time. The full 53-video evaluation was not repeated; its 2026-12-04 results are kept for reference.",
         "environment": {
             "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU, 8,188 MiB",
             "engine_runtime": "WSL2 Ubuntu; Python 3.12.3; torch 2.8.0+cu128",
@@ -196,8 +196,8 @@ def main() -> None:
         "kpi_runs": runs,
         "model_selection": selection,
         "tuning_note": {
-            "status": "open for review",
-            "summary": "On the three real Session-2 clips, VideoJev baseline matched or beat improved on every quality metric: demo mIoU 0.857 vs 0.838 (strict CCR 1 vs 0); cooking mIoU 0.833 + R@IoU0.5 1.0 + CCR 1.0 vs 0.433 / 0 / 0; driving identical [0,30] and mIoU 0.492 in both. No OOM, 0 failed windows. The prior Phase-5A Charades-STA paired ablations favour improved for recall on larger query sets (59.8% -> 67.2%; 822-query threshold rerun 69.0% -> 77.1%). Default was not flipped from three clips; confirm with a full-video benchmark.",
+            "status": "No final choice yet",
+            "summary": "On the three matched clips, VideoJev baseline matched or beat improved on every quality metric: demo mIoU 0.857 vs 0.838 (strict CCR 1 vs 0); cooking mIoU 0.833 + R@IoU0.5 1.0 + CCR 1.0 vs 0.433 / 0 / 0; driving identical [0,30] and mIoU 0.492 in both. No OOM, 0 failed windows. Earlier paired tests on Charades-STA favor the improved configuration for recall on larger query sets (59.8% -> 67.2%; 822-query threshold rerun 69.0% -> 77.1%). The default was not changed on the basis of three clips; a full-video benchmark should confirm it.",
         },
         "raw_vs_refined_examples": [
             {
@@ -213,22 +213,22 @@ def main() -> None:
         ],
         "long_video_stress": long_summary,
         "historical_reference": {
-            "label": "HISTORICAL REFERENCE ONLY — 2026-12-04 full 53-video held-out run; NOT regenerated in Session 2/3",
+            "label": "For reference only: full 53-video held-out evaluation of 2026-12-04, not repeated since.",
             "videos": 53,
             "cooking": {"videos": 33, "coverage": 0.903, "ci_low": 0.858, "chance": 0.208, "review_load": 0.21, "iou_recall_03": 0.863, "ccr": 0.79},
             "driving": {"videos": 20, "coverage": 0.895, "ci_low": 0.858, "chance": 0.673, "review_load": 0.591, "iou_recall_03": 0.475, "ccr": 0.87},
-            "caveat": "Kept as prior held-out context; not comparable to the traceable real matched sample above. Driving coverage meets the 0.85 target on the number but is weak over chance.",
+            "caveat": "Driving coverage meets the 0.85 target, but chance alone would reach 0.673.",
         },
         "adapter_contract": adapter_contract,
         "verifier_architecture": {
             "status": "deferred_to_future_work",
-            "mvp_consolidation": "Each reviewer's verdict is stored independently per (candidate_id, reviewer_user_id). MVP export consolidates one decision per candidate by latest reviewed_at, tie-broken by highest annotation id; annotation_count and reviewer identities are handled per the PII contract.",
-            "extension_hook": "backend/app/services/pipeline.py export consolidation step and backend/app/services/review.py latest_annotations_by_candidate; a future verifier adjudication strategy plugs in there and can add an adjudicated decision without changing storage.",
+            "mvp_consolidation": "Each reviewer's decision is stored separately. An export keeps one decision per candidate: the most recent one.",
+            "extension_hook": "A later version could let a verifier choose the final decision when reviewers disagree, without changing how decisions are stored.",
         },
         "evidence_notes": [
-            "All numbers are from real GPU or live Gemini calls; mock output is never used in this snapshot.",
-            "Provider billing is not exposed; token counts are the cost proxy. Gemini has no local VRAM or cold-load readout.",
-            "Fresh-clone portability: this committed snapshot is served by the Admin Benchmarks API; local benchmark_kpis files may overlay extra runs without changing the committed evidence.",
+            "All numbers come from real GPU runs or live Gemini calls, never from the mock model.",
+            "Gemini does not report its price, so token counts are used as a cost estimate. It has no GPU memory or model loading figures.",
+            "These published results are the same on every installation. Runs made on this server are listed separately.",
         ],
     }
     OUT.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

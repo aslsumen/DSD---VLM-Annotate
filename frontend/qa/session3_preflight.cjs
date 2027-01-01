@@ -306,7 +306,7 @@ async function main() {
       const body = await t.page.locator('body').innerText();
       for (const required of [
         'Results by run', 'Recall and mIoU at a glance', 'Baseline and improved configurations',
-        'Gemini model comparison', 'Historical reference only', '53-video',
+        'Gemini model comparison', 'Earlier evaluation', '53-video',
         'Raw vs auto-refined prompt', 'Long-video processing test',
         'Adapter evaluation requirements', 'Adapter interface', 'KPI JSON schema', 'scripts/benchmark_kpis.py',
         'cooking clip', 'driving clip',
@@ -316,7 +316,7 @@ async function main() {
       assert.match(body, /gemini-3\.1-flash-lite/);
       assert.match(body, /334\.9 s/);
       assert.match(body, /7,?556\.\d+ MiB|7556\.\d+ MiB/);
-      assert.match(body, /open for review/i);
+      assert.match(body, /No final choice yet/i);
       assert.equal(await t.page.getByRole('link', { name: 'Benchmarks', exact: true }).count(), 1);
       await overflowCheck(t.page, 'benchmarks');
       await imageCheck(t.page, 'benchmarks');
@@ -333,7 +333,7 @@ async function main() {
       const m = await newPage({ width: 390, height: 844, token: admin.access_token, label: 'benchmarks mobile' });
       await go(m.page, 'benchmarks');
       await m.page.getByRole('heading', { name: 'Model benchmarks', exact: true }).waitFor();
-      const labels = m.page.getByRole('table', { name: 'Historical full-set reference' }).locator('tbody td:first-child');
+      const labels = m.page.getByRole('table', { name: 'Earlier evaluation results' }).locator('tbody td:first-child');
       await labels.first().waitFor();
       await m.page.evaluate(() => document.fonts.ready);
       assert.deepEqual(await labels.evaluateAll(cells => cells.map(cell => {
@@ -360,7 +360,7 @@ async function main() {
       await overflowCheck(t.page, 'dataset');
       const text = await t.page.locator('body').innerText();
       assert.match(text, /How review decisions are exported/);
-      assert.match(text, /latest saved verdict/);
+      assert.match(text, /latest saved decision/);
       await shot(t.page, '04_dataset.png', { fullPage: true });
       expectClean(t.state, 'dataset');
       ok('Dataset view shows videos, searches, admin review-consolidation note, no broken images');
@@ -561,7 +561,7 @@ async function main() {
       for (const required of [
         'OpenLABEL 1.0.0', 'ActivityNet', 'THUMOS', 'label_polarity: "negative"',
         'Mock items in exports', 'How review decisions are exported',
-        'latest saved verdict', 'Multi-reviewer adjudication is not part of this release',
+        'latest saved decision', 'only the most recent decision is exported',
       ]) assert.ok(text.includes(required), `export missing: ${required}`);
       assert.equal(await t.page.getByRole('radio', { name: /^OpenLABEL 1\.0\.0 bundle/ }).getAttribute('aria-checked'), 'true');
       await overflowCheck(t.page, 'export');

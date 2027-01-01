@@ -126,7 +126,7 @@ async def ingest_video(
         raise ApiError(
             415,
             "UNRECOGNISED_CONTAINER",
-            "the uploaded bytes do not look like a supported video container",
+            "this file does not look like a supported video",
         )
     expected = "mp4" if extension in _MP4_EXTENSIONS else "matroska"
     if container != expected:

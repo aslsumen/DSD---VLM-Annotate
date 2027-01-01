@@ -6,7 +6,7 @@
  * deliberately deferred: no adjudication workflow or role exists in this release.
  */
 export const VERIFIER_NOTE_SHORT =
-  "Each candidate is exported once using its latest saved verdict. Multi-reviewer adjudication is not part of this release.";
+  "Each candidate is exported once, with its latest saved decision. If several people reviewed it, only the most recent decision is exported.";
 
 export const VERIFIER_NOTE_TITLE = "How review decisions are exported";
 

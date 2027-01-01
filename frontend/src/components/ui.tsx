@@ -310,6 +310,11 @@ export function Loading({ label = "Loading…" }: { label?: string }) {
   );
 }
 
+/** Server messages start in lower case; on screen they read as sentences. */
+function capitalized(message: string): string {
+  return message.charAt(0).toUpperCase() + message.slice(1);
+}
+
 export function ErrorNotice({
   error,
   onRetry,
@@ -324,7 +329,7 @@ export function ErrorNotice({
       <Icon name="alert" size={18} />
       <div className="notice__body">
         <div className="notice__title">{title}</div>
-        <div>{error.message}</div>
+        <div>{capitalized(error.message)}</div>
         {error.code && error.code !== "CLIENT_ERROR" ? (
           <div className="notice__code">{error.code}</div>
         ) : null}
