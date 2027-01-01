@@ -336,7 +336,10 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
                             {video.original_filename}
                           </span>
                           {video.status !== "ready" ? (
-                            <span className="chip chip--failed" title={video.error_message ?? undefined}>
+                            <span
+                              className={video.status === "failed" ? "chip chip--failed" : "chip chip--running"}
+                              title={video.error_message ?? undefined}
+                            >
                               {video.status === "failed" ? "Failed" : "Processing"}
                             </span>
                           ) : null}

@@ -113,13 +113,13 @@ def main() -> None:
                       "0/5 refinements completed and 2/3 detection attempts completed; demo timeout 198.7 s."),
         ],
         "eliminated": [
-            {"model": "gemini-2.5-flash-lite", "reason": "404: no longer available to new users"},
-            {"model": "gemini-2.5-flash", "reason": "404: no longer available to new users"},
-            {"model": "gemini-3.6-flash", "reason": "504 deadline exceeded during the test"},
-            {"model": "gemini-3.7-flash", "reason": "503 high demand / 504 deadline exceeded during the test"},
-            {"model": "gemini-3.8-flash", "reason": "504 deadline exceeded during the test"},
-            {"model": "gemini-4-argon", "reason": "404 no longer available"},
-            {"model": "gemini-4-neon", "reason": "429 quota exceeded"},
+            {"model": "gemini-2.5-flash-lite", "reason": "This model is no longer available to new users."},
+            {"model": "gemini-2.5-flash", "reason": "This model is no longer available to new users."},
+            {"model": "gemini-3.6-flash", "reason": "The model did not respond within the time limit."},
+            {"model": "gemini-3.7-flash", "reason": "The model was too busy or took too long to respond."},
+            {"model": "gemini-3.8-flash", "reason": "The model did not respond within the time limit."},
+            {"model": "gemini-4-argon", "reason": "This model is no longer available."},
+            {"model": "gemini-4-neon", "reason": "The usage limit was reached."},
         ],
     }
 
@@ -196,7 +196,7 @@ def main() -> None:
         "kpi_runs": runs,
         "model_selection": selection,
         "tuning_note": {
-            "status": "No final choice yet",
+            "status": "open for review",
             "summary": "On the three matched clips, VideoJev baseline matched or beat improved on every quality metric: demo mIoU 0.857 vs 0.838 (strict CCR 1 vs 0); cooking mIoU 0.833 + R@IoU0.5 1.0 + CCR 1.0 vs 0.433 / 0 / 0; driving identical [0,30] and mIoU 0.492 in both. No OOM, 0 failed windows. Earlier paired tests on Charades-STA favor the improved configuration for recall on larger query sets (59.8% -> 67.2%; 822-query threshold rerun 69.0% -> 77.1%). The default was not changed on the basis of three clips; a full-video benchmark should confirm it.",
         },
         "raw_vs_refined_examples": [

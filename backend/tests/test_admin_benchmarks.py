@@ -34,6 +34,7 @@ def test_committed_snapshot_is_portable_real_and_pii_free() -> None:
     assert data["long_video_stress"]["job_elapsed_s"] == 334.9
     assert data["long_video_stress"]["engine"]["oom_downgrades"] == 0
     assert data["historical_reference"]["label"].startswith("For reference only")
+    assert data["tuning_note"]["status"] == "open for review"
     assert data["verifier_architecture"]["status"] == "deferred_to_future_work"
     # Fresh-clone privacy: no keys, tokens, personal paths or credentials in the snapshot.
     for forbidden in ("AIza", "GEMINI_API_KEY=", "C:\\\\Users", "/mnt/c/", "tonig", "/home/", "gho_"):

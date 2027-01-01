@@ -219,7 +219,7 @@ def refine_prompt(
         raise PromptRefineError(
             503,
             "GEMINI_NOT_CONFIGURED",
-            "Prompt improvement is not set up on this server: it needs a Gemini API key (GEMINI_API_KEY).",
+            "Prompt improvement is unavailable. Ask your administrator to configure Gemini.",
         )
     primary = str(getattr(settings, "gemini_model", "") or "").strip()
     raw_fallbacks = getattr(settings, "gemini_fallback_models", "") or ""

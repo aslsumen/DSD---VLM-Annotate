@@ -133,8 +133,10 @@ async function main() {
       assert.equal(res.status(), 201, await res.text());
       return res.json();
     };
-    const v1 = await upload('demo_short.mp4', demo);
-    const v2 = await upload('cooking_clip_second.mp4', demo);
+    // Either video can supply the top candidate. Exercise unbroken names in both Review layouts.
+    const longId = '0123456789abcdef'.repeat(8);
+    const v1 = await upload(`demo_short_${longId}.mp4`, demo);
+    const v2 = await upload(`cooking_clip_${longId}.mp4`, demo);
     assert.equal(v1.status, 'ready');
     assert.equal(v2.status, 'ready');
 
@@ -454,6 +456,7 @@ async function main() {
       assert.equal(await t.page.getByRole('group', { name: 'Frame tools' }).count(), 1);
       await primeVideoFrame(t.page, 'review desktop');
       await imageCheck(t.page, 'review desktop');
+      assert.ok((await t.page.locator('.player__bar').innerText()).includes(longId));
       await overflowCheck(t.page, 'review desktop');
       await shot(t.page, '06_review_desktop.png', { fullPage: false });
       await shot(t.page, '06b_review_desktop_full.png', { fullPage: true });
@@ -535,6 +538,7 @@ async function main() {
       await m.page.locator('ol.cand-list button').first().click();
       await m.page.waitForFunction(() => { const el = document.querySelector('#review-note'); return !!el && typeof el.value === 'string' && el.value.length > 0; });
       await primeVideoFrame(m.page, 'review mobile');
+      assert.ok((await m.page.locator('.player__bar').innerText()).includes(longId));
       await overflowCheck(m.page, 'review mobile');
       await imageCheck(m.page, 'review mobile');
       const heights = {};

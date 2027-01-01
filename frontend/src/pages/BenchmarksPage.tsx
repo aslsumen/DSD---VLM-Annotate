@@ -125,6 +125,22 @@ function BenchmarkTable({ data }: { data: AdminBenchmarks }) {
   );
 }
 
+function cancelRetrySummary(run: NonNullable<AdminBenchmarks["long_video_stress"]["cooperative_cancel_restart"]>) {
+  // Older runs record a canceled job as "failed". Use the measured video count.
+  const count = run.after_cancel.canceled_videos;
+  const cancellation = run.cancel_http >= 200 && run.cancel_http < 300 && count > 0
+    ? `Processing was canceled for ${count} ${count === 1 ? "video" : "videos"}.`
+    : "Cancellation could not be confirmed.";
+
+  if (run.retry_http < 200 || run.retry_http >= 300) return `${cancellation} The retry request failed.`;
+  const elapsed = fmtSeconds(run.retry_elapsed_s);
+  switch (run.retry_status) {
+    case "done": return `${cancellation} The retry completed in ${elapsed}.`;
+    case "failed": return `${cancellation} The retry failed after ${elapsed}.`;
+    default: return `${cancellation} Retry status: ${run.retry_status}.`;
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value != null && typeof value === "object" && !Array.isArray(value);
 }
@@ -307,7 +323,7 @@ export function BenchmarksPage() {
         <div className="section-title">
           <h3 id="bench-tuning-heading">Baseline and improved configurations</h3>
         </div>
-        <Notice tone="warning" title={tune.status}>
+        <Notice tone="warning" title={tune.status === "open for review" ? "No final choice yet" : tune.status}>
           {tune.summary}
         </Notice>
       </section>
@@ -504,8 +520,7 @@ export function BenchmarksPage() {
               </li>
               {long.cooperative_cancel_restart?.after_cancel ? (
                 <li>
-                  Cancel and retry test ({long.cooperative_cancel_restart.search}): the search was canceled, then retried. The retry
-                  ended as {long.cooperative_cancel_restart.retry_status} in {fmtSeconds(long.cooperative_cancel_restart.retry_elapsed_s)}.
+                  Cancel and retry test ({long.cooperative_cancel_restart.search}): {cancelRetrySummary(long.cooperative_cancel_restart)}
                 </li>
               ) : null}
               <li className="muted">{long.limitations}</li>

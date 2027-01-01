@@ -1685,6 +1685,12 @@ a.dataset-card:hover {
   gap: 16px;
   max-width: 1040px;
 }
+/* A filename may be a single long identifier in both player and timeline. */
+.player__bar > .small,
+.timeline > .row-between:first-child > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .player {
   background: var(--video);
   color: #e3e5e8;
