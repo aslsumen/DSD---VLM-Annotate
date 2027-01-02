@@ -38,6 +38,7 @@ export function UsersPage() {
   const [resetBusyId, setResetBusyId] = useState<number | null>(null);
   const [resetError, setResetError] = useState<ApiError | null>(null);
   const [resetCopied, setResetCopied] = useState(false);
+  const [resetCopyError, setResetCopyError] = useState(false);
   const [change, setChange] = useState<AccountChange | null>(null);
   const [changeBusy, setChangeBusy] = useState(false);
   const [changeError, setChangeError] = useState<string | null>(null);
@@ -95,6 +96,7 @@ export function UsersPage() {
       setResetFor(user);
       setResetLink(link);
       setResetCopied(false);
+      setResetCopyError(false);
     } catch (failure) {
       setResetError(toApiError(failure));
     } finally {
@@ -107,8 +109,10 @@ export function UsersPage() {
     try {
       await navigator.clipboard.writeText(passwordResetLink(window.location, resetLink.token));
       setResetCopied(true);
+      setResetCopyError(false);
     } catch {
       setResetCopied(false);
+      setResetCopyError(true);
     }
   }
 
@@ -179,7 +183,7 @@ export function UsersPage() {
                                   type="button"
                                   className="btn btn-secondary btn-sm"
                                   disabled={blocked !== null || actionPending || users.loading}
-                                  title={blocked ?? "Change the global role of this account"}
+                                  title={blocked ?? "Change this user's role"}
                                   aria-label={`Change role of ${name}`}
                                   onClick={() => openChange({ user, kind: "role", role: user.role })}
                                 >
@@ -222,8 +226,7 @@ export function UsersPage() {
               </div>
             ) : (
               <Notice>
-                No accounts yet. Create the first administrator with the bootstrap command (see the installation
-                manual), then invite people here.
+                No accounts to show.
               </Notice>
             )
           ) : null}
@@ -330,8 +333,8 @@ export function UsersPage() {
         >
           <div className="stack">
             <p>
-              Send this single-use link to <strong>{resetFor.email}</strong>. It expires on{" "}
-              {formatDateTime(resetLink.expires_at)} (30 minutes) and can be used once.
+              Share this link with <strong>{resetFor.email}</strong>. It can be used once and expires on{" "}
+              {formatDateTime(resetLink.expires_at)}.
             </p>
             <div className="copy-box">
               <code className="copy-box__text">
@@ -342,9 +345,10 @@ export function UsersPage() {
                 {resetCopied ? "Copied" : "Copy"}
               </button>
             </div>
+            {resetCopyError ? <p className="field-error" role="alert">Could not copy the link. Select it above and copy it manually.</p> : null}
             <Notice tone="warning">
-              No email is sent (delivery uses the invitation-link pattern). The link is shown only
-              once. Setting a new password signs out every active session of the account.
+              This link is shown only once and is not emailed automatically. Setting a new password
+              signs out all active sessions for this account.
             </Notice>
           </div>
         </Dialog>

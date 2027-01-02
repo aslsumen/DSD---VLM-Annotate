@@ -30,11 +30,11 @@ export async function resolveAnonymousSession(signal: AbortSignal): Promise<Sess
 }
 
 export async function resolveSession(
-  signal: AbortSignal, token = getStoredToken(),
+  signal: AbortSignal, token = getStoredToken(), passive = false,
 ): Promise<SessionSnapshot> {
   if (!token) return resolveAnonymousSession(signal);
   try {
-    const user = await api.me(token, signal);
+    const user = await api.me(token, signal, passive);
     return { mode: "signed-in", user, token };
   } catch (failure) {
     signal.throwIfAborted();
@@ -75,7 +75,7 @@ export function monitorSession(
     if (checking || signal.aborted) return;
     checking = true;
     clearTimeout(timer);
-    const result = await resolveSession(signal, token).catch(() => null);
+    const result = await resolveSession(signal, token, true).catch(() => null);
     checking = false;
     if (signal.aborted || !result) return;
     onResult(result);

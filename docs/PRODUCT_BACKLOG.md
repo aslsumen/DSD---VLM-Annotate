@@ -38,6 +38,7 @@
 | PB-A10 | M | Decide baseline vs improved default with evidence; decide 53-video/20–30-min rerun window | **OPEN — Jan 8 Gordan check-in** | ML lead + Gordan; keep 2026-12-04 historical label until a real rerun occurs |
 | PB-A11 | S | Product-footage validation, physical mobile/multi-browser certification, ≥20-video UI scale | **DEFERRED / PARTIAL** | Evidence boundaries in `ACCEPTANCE_TEST_REPORT_2026-12.md` |
 | PB-A12 | C | Full Verifier role/conflict UI; 50-video assignment scheduler; AWS hosting; summaries/tags/semantic search | **DEFERRED** | Explicitly out of MVP in `FINAL_MVP_SCOPE_AND_FUTURE_WORK.md` |
+| PB-A13 | S | Strict user-interaction inactivity expiry (`NFR-13`) | **OPEN** | Distinguish user interaction from background polling so unattended sessions expire; verify polling screens and preserve unsaved review drafts |
 
 ## 3. Backlog hygiene
 

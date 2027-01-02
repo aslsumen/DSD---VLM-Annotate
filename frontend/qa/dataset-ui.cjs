@@ -62,7 +62,7 @@ exports.runDatasetUi = async function runDatasetUi({
     // Closing while the invitation is created would hide its link, which is shown only once.
     const invited = await holdDialogRequest(p, 'POST', '/auth/invitations', 'Create invitation');
     await invited();
-    await dialog(p).getByText('This server does not send emails', {exact: false}).waitFor();
+    await dialog(p).getByText(/Share this link yourself/i).waitFor();
     await dialog(p).getByText('An invitation does not add the person to this dataset.', {exact: false}).waitFor();
     const link = (await dialog(p).locator('.copy-box__text').innerText()).trim();
     assert.match(link, new RegExp('^' + s.base + '/#/invite/[\\w-]+$'));
@@ -728,8 +728,8 @@ c.commit()
   // Without email delivery, Forgot password points to an Administrator instead of offering a form.
   await context(async (_, p) => {
     await p.goto(s.base + '/#/forgot-password');
-    await p.getByText('This server does not send password-reset emails', {exact: false}).waitFor();
-    await p.getByText('use Reset password on your account', {exact: false}).waitFor();
+    await p.getByText(/Ask an Administrator for a password reset link/i).waitFor();
+    await p.getByText(/expires after 30 minutes/i).waitFor();
     assert.equal(await p.locator('#forgot-email').count(), 0);
   });
   console.log('PASS Forgot password without email delivery explains the Administrator link');

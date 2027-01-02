@@ -119,7 +119,7 @@ def ensure_session_not_inactive(
 
 
 def principal_for_token(
-    session: Session, token: str, settings: Settings | None = None
+    session: Session, token: str, settings: Settings | None = None, *, touch_activity: bool = True
 ) -> Principal:
     """Resolve a raw session token to its principal or raise ``401 INVALID_SESSION``.
 
@@ -142,7 +142,7 @@ def principal_for_token(
             # short test timeouts scale the interval down so sliding still works.
             touch = min(60.0, max(0.05, timeout / 10.0)) if timeout > 0 else 60.0
             last_activity = record.last_activity_at or record.last_seen_at or record.created_at
-            if (now - last_activity).total_seconds() >= touch:
+            if touch_activity and (now - last_activity).total_seconds() >= touch:
                 record.last_activity_at = now
                 # Keep the legacy column monotonic for older diagnostic readers.
                 if record.last_seen_at < now - timedelta(seconds=60):
@@ -172,7 +172,13 @@ def get_current_principal(
             token.encode("utf-8"), settings.api_token.encode("utf-8")
         ):
             return Principal(user=None, role=UserRole.administrator, is_authenticated=False)
-        return principal_for_token(session, token, settings)
+        passive_check = False
+        if request.method == "GET" and request.headers.get("X-Session-Check") == "passive":
+            # Imported at request time because the auth router depends on this module.
+            from .api.auth import me
+
+            passive_check = request.scope.get("endpoint") is me
+        return principal_for_token(session, token, settings, touch_activity=not passive_check)
 
     if settings.auth_required:
         raise ApiError(

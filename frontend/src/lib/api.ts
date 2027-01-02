@@ -529,8 +529,11 @@ export const api = {
     return request<void>("/auth/logout", { method: "POST", token, signal, expectedStatus: 204 });
   },
 
-  me: async (token: string, signal?: AbortSignal): Promise<User> => {
-    const user = await request<unknown>("/auth/me", { signal, token, expectedStatus: 200 });
+  me: async (token: string, signal?: AbortSignal, passive = false): Promise<User> => {
+    const user = await request<unknown>("/auth/me", {
+      signal, token, expectedStatus: 200,
+      headers: passive ? { "X-Session-Check": "passive" } : undefined,
+    });
     if (!isUser(user)) throw invalidSessionResponse();
     return user;
   },
