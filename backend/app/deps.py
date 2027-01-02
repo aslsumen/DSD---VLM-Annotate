@@ -172,11 +172,12 @@ def get_current_principal(
             token.encode("utf-8"), settings.api_token.encode("utf-8")
         ):
             return Principal(user=None, role=UserRole.administrator, is_authenticated=False)
-        passive_check = (
-            request.method == "GET"
-            and request.url.path == "/api/v1/auth/me"
-            and request.headers.get("X-Session-Check") == "passive"
-        )
+        passive_check = False
+        if request.method == "GET" and request.headers.get("X-Session-Check") == "passive":
+            # Imported at request time because the auth router depends on this module.
+            from .api.auth import me
+
+            passive_check = request.scope.get("endpoint") is me
         return principal_for_token(session, token, settings, touch_activity=not passive_check)
 
     if settings.auth_required:

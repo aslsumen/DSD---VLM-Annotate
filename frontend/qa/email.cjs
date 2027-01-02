@@ -19,7 +19,7 @@ exports.runEmail = async function runEmail({server: s, context, open, login, hea
   // The console backend writes each email to the worker log, as a mail server would deliver it.
   const delivered = async to => {
     const {stderr} = await s.worker('--drain');
-    const emails = /\nTo: (\S+)\nSubject: [^\n]*\n[\s\S]*?http:\/\/qa\.invalid\/#\/(invite|reset-password)\/([\w%-]+)/g;
+    const emails = /\r?\nTo: (\S+)\r?\nSubject: [^\r\n]*\r?\n[\s\S]*?http:\/\/qa\.invalid\/#\/(invite|reset-password)\/([\w%-]+)/g;
     return [...stderr.matchAll(emails)]
       .filter(m => m[1] === to)
       .map(m => ({route: m[2], token: decodeURIComponent(m[3])}));
@@ -34,17 +34,18 @@ exports.runEmail = async function runEmail({server: s, context, open, login, hea
     await dialog(p).getByRole('button', {name: 'Create invitation'}).click();
     const {expires_at} = await (await creation).json();
     await dialog(p).locator('.dialog-title').getByText('Invitation created', {exact: true}).waitFor();
-    await dialog(p).getByText('An invitation email has been queued for', {exact: false}).waitFor();
+    await dialog(p).getByText(/An invitation email is scheduled to be sent to/i).waitFor();
     const expiry = await p.evaluate(value => new Date(value).toLocaleString(undefined, {
       dateStyle: 'medium', timeStyle: 'short',
     }), expires_at);
     await dialog(p).getByText('expires on ' + expiry, {exact: false}).waitFor();
     assert.doesNotMatch(await dialog(p).innerText(), /48 hours/);
-    assert.equal(await dialog(p).getByText('does not send emails', {exact: false}).count(), 0);
+    assert.equal(await dialog(p).getByText(/Share this link yourself/i).count(), 0);
     await shot(p, 'email-invitation-queued');
     const fallback = (await dialog(p).locator('.copy-box__text').innerText()).trim();
     await dialog(p).getByRole('button', {name: 'Done'}).click();
     [invitation] = await delivered(newcomer);
+    assert.ok(invitation, 'the invitation email was logged');
     assert.equal(invitation.route, 'invite');
     assert.ok(fallback.endsWith('#/invite/' + encodeURIComponent(invitation.token)), 'the shown link is the emailed one');
   });
@@ -67,6 +68,7 @@ exports.runEmail = async function runEmail({server: s, context, open, login, hea
     await head(p, 'Check your email').waitFor();
     await shot(p, 'email-forgot-sent');
     const [reset] = await delivered(newcomer);
+    assert.ok(reset, 'the password reset email was logged');
     assert.equal(reset.route, 'reset-password');
     await p.goto(s.base + '/#/reset-password/' + encodeURIComponent(reset.token));
     await p.locator('#reset-password').fill(newPassword);

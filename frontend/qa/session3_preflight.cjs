@@ -281,7 +281,7 @@ async function main() {
       await row.getByRole('button', { name: /Reset password/ }).click();
       await t.page.getByRole('dialog', { name: 'Password reset link' }).waitFor();
       const dialogText = await t.page.getByRole('dialog').innerText();
-      assert.match(dialogText, /single-use link/i);
+      assert.match(dialogText, /can be used once/i);
       assert.match(dialogText, /expires on/i);
       assert.match(dialogText, /shown only once/i);
       assert.match(dialogText, /reset-password\//);

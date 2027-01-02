@@ -20,7 +20,7 @@ dataset (all its searches; Administrators and Dataset Administrators only), and 
 ### Users and access: demo highlights
 
 - Three roles: Administrator, Dataset Administrator and Annotator. Dataset access for non-Administrators also requires membership.
-- Invitations are single-use, expire after 48 hours and can be shared manually when email is unavailable.
+- Invitations are single-use, expire after 48 hours by default and can be shared manually when email is unavailable.
 - Administrators can create single-use password reset links, valid for 30 minutes. Setting a new password revokes the account's existing sessions.
 - Administrators can deactivate accounts, signing them out while preserving memberships and review decisions.
 - Sessions have a two-hour inactivity timeout by default. Session checks do not extend it; other background data polling can still count as activity, so do not claim a strict user-interaction timeout on polling screens.
