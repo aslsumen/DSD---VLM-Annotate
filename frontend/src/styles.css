@@ -2470,9 +2470,6 @@ a.dataset-card:hover {
   margin: 0;
   overflow-wrap: anywhere;
 }
-.verifier-note--inline {
-  margin-bottom: var(--space-4);
-}
 
 @media (max-width: 1080px) {
   .bench-kpis {

@@ -9,12 +9,12 @@ import { ErrorNotice, Frame, Loading, Notice, PageHeader, ProgressBar, SearchChi
 import { api, toApiError, type ApiError } from "../lib/api";
 import { formatDateTime, formatDuration, percent } from "../lib/format";
 import { useApiData, useStatusPolling } from "../lib/hooks";
-import { MOCK_ADAPTER_LABEL } from "../lib/mockLabel";
+import { adapterDisplayName, MOCK_ADAPTER_DISCLOSURE, MOCK_ADAPTER_LABEL } from "../lib/mockLabel";
 import { loadSearch } from "../lib/operations";
 import { stageHeadline } from "../lib/stages";
 import {
-  countReview, hiddenCandidates, candidateCount, extendActionLabel, isActive, newVideosMessage, partialLoadMessage,
-  retryActionLabel, summarizeSearch,
+  countReview, hiddenCandidates, candidateCount, extendActionLabel, isActive, jobRowDetail,
+  newVideosMessage, partialLoadMessage, retryActionLabel, summarizeSearch,
 } from "../lib/search";
 import { useSession } from "../lib/session";
 import type { Job } from "../types";
@@ -37,11 +37,14 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
   }, [datasetId, searchId]);
   const [actionError, setActionError] = useState<ApiError | null>(null);
   const [changing, setChanging] = useState(false);
+  const [lastAction, setLastAction] = useState<"cancel" | "retry" | "extend" | null>(null);
   // After an action, its buttons stay disabled until a load started after the response
   // arrives (or fails): the page still shows the counts read before it, such as new videos.
   const [awaitedLoad, setAwaitedLoad] = useState<number | null>(null);
   const refreshPending = awaitedLoad !== null && !data.error && (data.data?.generation ?? 0) < awaitedLoad;
   const busy = changing || refreshPending;
+  // Names the action in progress on its button until the refreshed data arrives.
+  const pendingAction = busy ? lastAction : null;
   // Which video rows show their stage list; kept by search-video id so polling does not collapse them.
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
   const toggleStages = (id: number) =>
@@ -70,6 +73,7 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
   async function changeSearch(kind: "retry" | "cancel" | "extend") {
     if (busy) return;
     setChanging(true);
+    setLastAction(kind);
     setActionError(null);
     try {
       await api.changeSearch(datasetId, searchId, kind);
@@ -162,9 +166,21 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
         actions={
           session.canManage && (active || retryable || extendable) ? (
             <div className="row">
-              {active && <button className="btn btn-secondary" disabled={busy} onClick={() => void changeSearch("cancel")}>Cancel search</button>}
-              {retryable && <button className="btn btn-secondary" disabled={busy} onClick={() => void changeSearch("retry")}>{retryLabel}</button>}
-              {extendable && <button className="btn btn-primary" disabled={busy} onClick={() => void changeSearch("extend")}>{extendActionLabel(newVideos)}</button>}
+              {active && (
+                <button className="btn btn-secondary" disabled={busy} onClick={() => void changeSearch("cancel")}>
+                  {pendingAction === "cancel" ? "Canceling…" : "Cancel search"}
+                </button>
+              )}
+              {retryable && (
+                <button className="btn btn-secondary" disabled={busy} onClick={() => void changeSearch("retry")}>
+                  {pendingAction === "retry" ? "Retrying…" : retryLabel}
+                </button>
+              )}
+              {extendable && (
+                <button className="btn btn-primary" disabled={busy} onClick={() => void changeSearch("extend")}>
+                  {extendActionLabel(newVideos)}
+                </button>
+              )}
             </div>
           ) : null
         }
@@ -203,13 +219,28 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
       <Frame className="status-frame">
         <div className="status-frame__chip">
           <SearchChip status={status} progress={summary.progress} />
-          {summary.adapters.length ? <span className="muted small">Model: {summary.adapters.join(", ")}</span> : null}
+          {summary.adapters.length ? (
+            <span className="muted small">
+              Model: {summary.adapters.map(adapterDisplayName).join(", ")}
+            </span>
+          ) : null}
+          {terminal && (search.elapsed_seconds ?? 0) > 0 ? (
+            <span className="muted small tabular">
+              · {formatDuration(search.elapsed_seconds)} elapsed across current jobs (includes idle time)
+            </span>
+          ) : null}
         </div>
+        {summary.adapters.includes("mock") ? (
+          <p className="muted small" role="note">
+            <strong>{MOCK_ADAPTER_LABEL}:</strong> {MOCK_ADAPTER_DISCLOSURE}
+          </p>
+        ) : null}
         {status === "queued" ? (
           <>
             <h3>Waiting in the queue</h3>
             <p className="muted">
-              The search will start automatically when a worker is free. You can leave this page.
+              The search will start automatically as soon as processing capacity is available. You can leave
+              this page and return anytime.
             </p>
           </>
         ) : null}
@@ -221,7 +252,7 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
             </div>
             <ProgressBar value={summary.progress} label="Search progress" thick />
             <div className="muted small tabular">
-              {search.done_videos} of {search.total_videos} videos processed · {formatDuration(search.elapsed_seconds ?? 0)} since the first job started (including idle time)
+              {search.done_videos} of {search.total_videos} videos processed · {formatDuration(search.elapsed_seconds ?? 0)} elapsed across current jobs (includes idle time)
             </div>
             <p className="muted small">
               You can leave this page. Processing continues in the background.
@@ -284,13 +315,6 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
         )}
       </Frame>
 
-      {summary.adapters.includes("mock") ? (
-        <Notice tone="warning" title={MOCK_ADAPTER_LABEL}>
-          No video pixels were analysed. These candidates and their timestamps are placeholders for UI and
-          workflow testing only, not real AI detections.
-        </Notice>
-      ) : null}
-
       <section className="stack">
         <h3>Videos in this search</h3>
         <div className="table-wrap">
@@ -310,13 +334,33 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
                 const open = expanded.has(row.id);
                 const detailId = `stages-${row.id}`;
                 const headline = job ? stageHeadline(job) : null;
+                const detail = jobRowDetail(outcome, job, row);
                 return (
                   <Fragment key={row.id}>
                     <tr>
                       <td className="truncate">{videoName.get(row.video_id) ?? `Video ${row.video_id}`}</td>
                       <td>
-                        <span className={`chip chip--job-${outcome}`} title={job ? job.error_message ?? undefined : row.error_message ?? undefined}>{label}</span>
-                        {job?.error_code && <div className="muted small">{job.error_code}</div>}
+                        <span
+                          className={`chip chip--job-${outcome}`}
+                          title={
+                            job
+                              ? job.error_code && job.error_message
+                                ? `[${job.error_code}] ${job.error_message}`
+                                : job.error_message ?? undefined
+                              : row.error_message ?? undefined
+                          }
+                        >
+                          {label}
+                        </span>
+                        {detail ? (
+                          <div
+                            className="muted small"
+                            role={detail.tone === "warning" ? "note" : undefined}
+                            title={detail.title}
+                          >
+                            {detail.text}
+                          </div>
+                        ) : null}
                       </td>
                       <td className="tabular">
                         {job ? percent(job.status === "succeeded" ? 1 : job.progress) : "—"}
@@ -334,7 +378,7 @@ export function SearchPage({ datasetId, searchId }: { datasetId: number; searchI
                           </button>
                         ) : null}
                       </td>
-                      <td className="small">{job?.adapter_name ?? "—"}</td>
+                      <td className="small">{job?.adapter_name ? adapterDisplayName(job.adapter_name) : "—"}</td>
                       <td className="muted small">{job ? formatDateTime(job.finished_at ?? job.started_at ?? job.created_at) : "—"}</td>
                     </tr>
                     {job && open ? (

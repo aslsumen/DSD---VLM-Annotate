@@ -362,7 +362,12 @@ def reap_stale_jobs(
         if exhausted:
             values.update(status=JobStatus.failed, finished_at=moment)
         else:
-            values.update(status=JobStatus.queued, available_at=moment, progress=0.0)
+            values.update(
+                status=JobStatus.queued,
+                available_at=moment,
+                progress=0.0,
+                diagnostics_json="{}",
+            )
         # Re-checking status/updated_at/attempts keeps two reapers (or a late heartbeat) from
         # double-acting on the same job.
         result = session.execute(
@@ -382,6 +387,8 @@ def reap_stale_jobs(
             job.status = JobStatus.failed if exhausted else JobStatus.queued
             job.error_message = message
             job.stages_json = values["stages_json"]
+            if not exhausted:
+                job.diagnostics_json = "{}"
             sv = _search_video_for_job(session, job)
             search_id = None
             if sv is not None:
@@ -427,6 +434,11 @@ def execute_job(
     # would resurrect that row and hang its search in ``running`` for good.
     try:
         _fence(session, job)
+        if job.kind == JobKind.candidate_proposal:
+            # Each attempt owns job.diagnostics_json; clear any previous attempt's
+            # counters atomically as execution starts so pre-adapter failures
+            # cannot inherit stale telemetry.
+            job.diagnostics_json = "{}"
         search_video = _search_video_for_job(session, job)
         search_id = None
         if search_video is not None:
@@ -446,6 +458,7 @@ def execute_job(
         )
         return job
     attempts, started_at = job.attempts, job.started_at
+    inspect(job).info.pop(_ATTEMPT_DIAGNOSTICS, None)
     try:
         try:
             if job.kind == JobKind.candidate_proposal:
@@ -493,6 +506,7 @@ def execute_job(
                 exc,
                 settings=settings,
                 retryable=getattr(exc, "retryable", True),
+                diagnostics=inspect(job).info.get(_ATTEMPT_DIAGNOSTICS),
                 commit=False,
             )
             _commit_with_search_video(session, job)
@@ -525,7 +539,14 @@ def execute_job(
             _commit_with_search_video(session, job)
         except ApiError as exc:
             _record_failure(
-                session, job, exc.code, exc, settings=settings, retryable=False, commit=False
+                session,
+                job,
+                exc.code,
+                exc,
+                settings=settings,
+                retryable=False,
+                diagnostics=inspect(job).info.get(_ATTEMPT_DIAGNOSTICS),
+                commit=False,
             )
             _commit_with_search_video(session, job)
         except SQLAlchemyError as exc:
@@ -533,6 +554,7 @@ def execute_job(
             # session unusable: every later statement raises PendingRollbackError,
             # so the job kept its "running" status and the search never settled.
             # Roll back first, then re-read the row to see whether we still own it.
+            attempt_diagnostics = inspect(job).info.get(_ATTEMPT_DIAGNOSTICS)
             logger.warning(
                 "job %s hit a database error; rolling back and failing it",
                 job_id,
@@ -555,6 +577,7 @@ def execute_job(
                 exc,
                 settings=settings,
                 retryable=True,
+                diagnostics=attempt_diagnostics,
                 commit=False,
             )
             _commit_with_search_video(session, current)
@@ -562,7 +585,14 @@ def execute_job(
         except Exception as exc:
             logger.exception("unexpected job failure", extra={"job_id": job_id})
             _record_failure(
-                session, job, "JOB_FAILED", exc, settings=settings, retryable=True, commit=False
+                session,
+                job,
+                "JOB_FAILED",
+                exc,
+                settings=settings,
+                retryable=True,
+                diagnostics=inspect(job).info.get(_ATTEMPT_DIAGNOSTICS),
+                commit=False,
             )
             _commit_with_search_video(session, job)
     except JobInterrupted:
@@ -576,6 +606,7 @@ def execute_job(
 
 
 _STAGE_RECORDER = "stage_recorder"
+_ATTEMPT_DIAGNOSTICS = "attempt_diagnostics"
 
 
 def _recorder(job: ProcessingJob) -> StageRecorder | None:
@@ -671,13 +702,69 @@ def _on_engine_stage(
         _flush_stages(session, job)
 
 
+def _strict_int(mapping: dict[str, Any], key: str) -> int | None:
+    value = mapping.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _build_candidate_diagnostics(
+    adapter: VLMAdapter,
+    *,
+    provider_raw_count: int,
+    adapter_validated_count: int,
+    worker_ranked_count: int,
+) -> dict[str, Any]:
+    adapter_diagnostics = getattr(adapter, "last_diagnostics", {})
+    if not isinstance(adapter_diagnostics, dict):
+        adapter_diagnostics = {}
+    token_usage = adapter_diagnostics.get("token_usage")
+    diagnostics: dict[str, Any] = {
+        "provider_raw_count": provider_raw_count,
+        "adapter_validated_count": adapter_validated_count,
+        "worker_ranked_count": worker_ranked_count,
+        "exhaustive": bool(getattr(adapter, "exhaustive", False)),
+        "adapter_name": getattr(adapter, "name", None),
+        "adapter_batches": adapter_diagnostics.get("adapter_batches"),
+        "provider_requests": adapter_diagnostics.get("provider_requests"),
+        "token_usage": token_usage if isinstance(token_usage, dict) else {},
+    }
+    succeeded_batches = _strict_int(adapter_diagnostics, "succeeded_batches")
+    if succeeded_batches is not None:
+        diagnostics["succeeded_batches"] = succeeded_batches
+    rate_limit_retries = _strict_int(adapter_diagnostics, "rate_limit_retries")
+    if rate_limit_retries is not None:
+        diagnostics["rate_limit_retries"] = rate_limit_retries
+    return diagnostics
+
+
+def _snapshot_failure_diagnostics(adapter: VLMAdapter) -> dict[str, Any] | None:
+    """Capture best-effort telemetry when adapter execution fails before ranking."""
+    adapter_diagnostics = getattr(adapter, "last_diagnostics", None)
+    if not isinstance(adapter_diagnostics, dict) or not adapter_diagnostics:
+        return None
+    try:
+        provider_raw_count = int(adapter_diagnostics.get("provider_raw_count", 0) or 0)
+    except (TypeError, ValueError):
+        provider_raw_count = 0
+    try:
+        adapter_validated_count = int(adapter_diagnostics.get("adapter_validated_count", 0) or 0)
+    except (TypeError, ValueError):
+        adapter_validated_count = 0
+    return _build_candidate_diagnostics(
+        adapter,
+        provider_raw_count=provider_raw_count,
+        adapter_validated_count=adapter_validated_count,
+        worker_ranked_count=0,
+    )
+
+
 def _record_candidate_diagnostics(
     job: ProcessingJob,
     adapter: VLMAdapter,
     proposals: list[Any],
     created: list[Candidate],
 ) -> dict[str, Any]:
-    """Persist boundary counters so a lost event can be attributed to one layer.
+    """Persist boundary counters owned by the job's latest attempt.
 
     provider_raw_count: events returned by the model/provider before any adapter filter.
     adapter_validated_count: events retained after normalization/duration checks.
@@ -691,29 +778,27 @@ def _record_candidate_diagnostics(
         adapter_diagnostics.get("adapter_validated_count", len(proposals)) or 0
     )
     worker_ranked_count = len(created)
-    token_usage = adapter_diagnostics.get("token_usage")
-    diagnostics: dict[str, Any] = {
-        "provider_raw_count": provider_raw_count,
-        "adapter_validated_count": adapter_validated_count,
-        "worker_ranked_count": worker_ranked_count,
-        "exhaustive": bool(getattr(adapter, "exhaustive", False)),
-        "adapter_name": getattr(adapter, "name", None),
-        "adapter_batches": adapter_diagnostics.get("adapter_batches"),
-        "provider_requests": adapter_diagnostics.get("provider_requests"),
-        "token_usage": token_usage if isinstance(token_usage, dict) else {},
-    }
+    diagnostics = _build_candidate_diagnostics(
+        adapter,
+        provider_raw_count=provider_raw_count,
+        adapter_validated_count=adapter_validated_count,
+        worker_ranked_count=worker_ranked_count,
+    )
     # Keep the adapter's last diagnostics consistent for callers/tests that inspect it.
     adapter_diagnostics["worker_ranked_count"] = worker_ranked_count
     job.diagnostics_json = json.dumps(diagnostics, sort_keys=True, separators=(",", ":"))
     logger.info(
         "candidate_proposal_diagnostics job_id=%s adapter=%s provider_raw_count=%d "
-        "adapter_validated_count=%d worker_ranked_count=%d provider_requests=%s token_usage=%s",
+        "adapter_validated_count=%d worker_ranked_count=%d succeeded_batches=%s "
+        "provider_requests=%s rate_limit_retries=%s token_usage=%s",
         job.id,
         diagnostics["adapter_name"],
         provider_raw_count,
         adapter_validated_count,
         worker_ranked_count,
+        diagnostics.get("succeeded_batches"),
         diagnostics["provider_requests"],
+        diagnostics.get("rate_limit_retries"),
         diagnostics["token_usage"],
         extra={"candidate_diagnostics": diagnostics},
     )
@@ -927,8 +1012,10 @@ def _run_candidate_job(
     )
     try:
         proposals = adapter.propose(request)
-    except Exception:
+    except Exception as exc:
         if request.video_path.is_file():
+            if not isinstance(exc, JobInterrupted):
+                inspect(job).info[_ATTEMPT_DIAGNOSTICS] = _snapshot_failure_diagnostics(adapter)
             raise
         proposals = []
     if not request.video_path.is_file():
@@ -942,6 +1029,7 @@ def _run_candidate_job(
     # Exhaustive adapters report every occurrence they find; none means "does not occur".
     exhaustive = getattr(adapter, "exhaustive", False)
     if not proposals and not exhaustive:
+        inspect(job).info[_ATTEMPT_DIAGNOSTICS] = _snapshot_failure_diagnostics(adapter)
         raise AdapterError("adapter returned zero candidate intervals")
 
     # The engine export is done; writing the candidate rows is the rest of finalizing.
@@ -2321,6 +2409,7 @@ def _record_failure(
     settings: Settings,
     retryable: bool,
     message: str | None = None,
+    diagnostics: dict[str, Any] | None = None,
     commit: bool = True,
 ) -> None:
     _fence(session, job)
@@ -2329,6 +2418,25 @@ def _record_failure(
     job.error_message = detail
     job.updated_at = _now()
     job.stages_json = _interrupted_stages(job)
+    if diagnostics is not None:
+        job.diagnostics_json = json.dumps(diagnostics, sort_keys=True, separators=(",", ":"))
+        logger.info(
+            "candidate_proposal_diagnostics job_id=%s adapter=%s status=failed "
+            "provider_raw_count=%d adapter_validated_count=%d worker_ranked_count=%d "
+            "adapter_batches=%s succeeded_batches=%s provider_requests=%s "
+            "rate_limit_retries=%s token_usage=%s",
+            job.id,
+            diagnostics.get("adapter_name"),
+            diagnostics.get("provider_raw_count", 0),
+            diagnostics.get("adapter_validated_count", 0),
+            diagnostics.get("worker_ranked_count", 0),
+            diagnostics.get("adapter_batches"),
+            diagnostics.get("succeeded_batches"),
+            diagnostics.get("provider_requests"),
+            diagnostics.get("rate_limit_retries"),
+            diagnostics.get("token_usage"),
+            extra={"candidate_diagnostics": diagnostics},
+        )
     if retryable and job.attempts < job.max_attempts:
         delay = settings.worker_retry_backoff_seconds * max(1, job.attempts)
         job.status = JobStatus.queued
@@ -2364,6 +2472,8 @@ def fail_job_now(session: Session, job: ProcessingJob, code: str, message: str) 
     job.status = JobStatus.failed
     job.error_code = code
     job.error_message = message[:4000]
+    if job.kind == JobKind.candidate_proposal:
+        job.diagnostics_json = "{}"
     job.finished_at = _now()
     job.updated_at = _now()
     if job.kind == JobKind.dataset_export:
@@ -2405,6 +2515,7 @@ def retry_job(session: Session, job: ProcessingJob) -> ProcessingJob:
     job.stages_json = job_stages.fold_live(job.stages_json)
     job.error_code = None
     job.error_message = None
+    job.diagnostics_json = "{}"
     job.finished_at = None
     job.available_at = _now()
     job.updated_at = _now()

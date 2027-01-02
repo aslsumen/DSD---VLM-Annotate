@@ -137,6 +137,20 @@ MVP**: no managed cloud deployment, bundled mail server or full Verifier workflo
 - Older searches only accept later uploads. If the previous jobs do not identify a single model and configuration,
   extension returns `409 SEARCH_CONFIGURATION_UNAVAILABLE`. The user can start a new search instead.
 
+### Search acceptance polish (#120, 2026-12-22)
+
+- Videos can be uploaded as `.mp4`, `.mov`, `.m4v`, `.webm` or `.mkv`; `.mkv` files that Chrome reports as
+  `video/matroska` are now accepted.
+- Gemini requests that hit a rate limit (authoritative HTTP `429`, or text-only rate-limit fallback when no status
+  code is present) wait for the time the provider asks for (structured `retryDelay` preferred over free-text hints, at
+  most 90 s) and try again, up to three times per batch. Canceling still works during the wait. Permanent 4xx errors
+  (such as `400`/`401`/`403`/`404`) fail at once without retries.
+- Search pages show short model names, `Canceling…` / `Retrying…` while an action runs, elapsed time across the
+  current jobs (including idle time; earlier attempts replaced by manual retry are excluded), and visible warnings on
+  succeeded jobs with partial preview clip extraction (`CLIP_EXTRACTION_PARTIAL`). The oversized Mock banner was
+  replaced by a concise one-line disclosure on New Search and Search Progress.
+- The Export page no longer slides sideways on phones.
+
 ### Dataset Administrators invite peers (2026-12-21)
 
 - A Dataset Administrator can now invite and add **Dataset Administrators** as well as Annotators (USR-4, CE-2), so a

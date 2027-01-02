@@ -378,8 +378,9 @@ async function main() {
       assert.equal(optionsText.some((v) => /qwen/i.test(v)), false);
       assert.ok(optionsText.some((v) => /mock/i.test(v)));
       const nText = await n.page.locator('body').innerText();
-      assert.match(nText, /does not look at the video|does not analyse pixels|not real AI detection/i);
-      assert.match(nText, /random synthetic placeholders/i);
+      assert.ok(optionsText.some((v) => /mock \(test\)/i.test(v)), 'the mock adapter is labelled as a test option');
+      assert.doesNotMatch(nText, /random synthetic placeholders/i);
+      assert.match(nText, /without analysing video/i);
       assert.ok(await n.page.getByRole('button', { name: 'Improve prompt', exact: true }).isVisible());
       assert.ok(await n.page.locator('#search-instructions').isVisible());
       await overflowCheck(n.page, 'new search');
@@ -397,7 +398,7 @@ async function main() {
       await overflowCheck(n.page, 'new search improved preview');
       await shot(n.page, '04c_new_search_improved.png', { fullPage: true });
       expectClean(n.state, 'new search');
-      ok('New Search shows mock disclaimer, no Qwen option, default Improve Prompt + custom instruction, Apply/Discard preview');
+      ok('New Search labels the mock option as a test, no Qwen option, default Improve Prompt + custom instruction, Apply/Discard preview');
       await n.context.close();
     }
 
@@ -564,7 +565,9 @@ async function main() {
       const text = await t.page.locator('body').innerText();
       for (const required of [
         'OpenLABEL 1.0.0', 'ActivityNet', 'THUMOS', 'label_polarity: "negative"',
-        'Mock items in exports', 'How review decisions are exported',
+        'Mock items in exports',
+        'MOCK items: random synthetic intervals for UI/workflow testing — not real AI detection.',
+        'How review decisions are exported',
         'latest saved decision', 'only the most recent decision is exported',
       ]) assert.ok(text.includes(required), `export missing: ${required}`);
       assert.equal(await t.page.getByRole('radio', { name: /^OpenLABEL 1\.0\.0 bundle/ }).getAttribute('aria-checked'), 'true');

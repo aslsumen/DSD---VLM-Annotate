@@ -317,7 +317,9 @@ class ProcessingJob(Base):
     adapter_name: Mapped[str | None] = mapped_column(String(100), nullable=True)
     adapter_version: Mapped[str | None] = mapped_column(String(50), nullable=True)
     params_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
-    # Internal execution trace: provider/adapter/worker boundary counts and token usage.
+    # Attempt-scoped execution trace owned by the job's latest attempt: cleared
+    # on retry/requeue and when a new attempt starts, and written under the
+    # ownership fence on completion or adapter failure.
     diagnostics_json: Mapped[str] = mapped_column(
         Text, nullable=False, default="{}", server_default="{}"
     )
