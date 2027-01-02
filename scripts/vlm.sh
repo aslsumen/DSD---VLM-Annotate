@@ -23,7 +23,7 @@ Usage:
       Foreground: logs stream here, Ctrl+C stops both. --detach: leave them running.
       --open-local: explicit development-only opt-out (VLM_AUTH_REQUIRED=false).
   scripts/vlm.sh stop  [--env-file F]
-      Stop the API and worker of that data source.
+      Wait for any pending start, then stop the API and worker of that data source.
   scripts/vlm.sh admin [--env-file F] [--email E] [--name N] [--password-stdin]
       Migrate the database, then create an administrator (prompts for missing values).
 
@@ -128,29 +128,76 @@ migrate() {
   out="$("$PY" -m alembic upgrade head 2>&1)" || { echo "$out" >&2; die "database migration failed"; }
 }
 
-# alive PIDFILE PATTERN: the pid is live and still looks like our process.
+# Keep the original child PIDs while supervising. A later start can replace
+# the PID files after an external stop, before the foreground loop wakes up.
+read_pid() { cat "$1" 2>/dev/null || true; }
+
 alive() {
-  local pid
-  pid="$(cat "$1" 2>/dev/null)" || return 1
-  [ -n "$pid" ] && ps -p "$pid" -o command= 2>/dev/null | grep -q -- "$2"
+  [[ "$1" =~ ^[1-9][0-9]*$ ]] && ps -p "$1" -o command= 2>/dev/null | grep -Fq -- "$2"
 }
 
-# stop_one PIDFILE PATTERN: TERM, wait up to 10 s, then KILL; remove the pid file.
+# stop_one PIDFILE PATTERN PID: TERM, wait up to 10 s, then KILL.
 stop_one() {
-  local pid i=0
-  if alive "$1" "$2"; then
-    pid="$(cat "$1")"
+  local pid="$3" i=0
+  if alive "$pid" "$2"; then
     kill "$pid" 2>/dev/null || true
-    while alive "$1" "$2" && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
-    if alive "$1" "$2"; then kill -9 "$pid" 2>/dev/null || true; fi
+    while alive "$pid" "$2" && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+    if alive "$pid" "$2"; then kill -9 "$pid" 2>/dev/null || true; fi
   fi
-  rm -f "$1"
+  if [ "$(read_pid "$1")" = "$pid" ]; then rm -f "$1"; fi
 }
 
 stop_all() {
-  stop_one "$API_PID" uvicorn
-  stop_one "$WORKER_PID" app.worker
+  stop_one "$API_PID" uvicorn "$1"
+  stop_one "$WORKER_PID" app.worker "$2"
 }
+
+# A different server can claim the port during migration. Only accept this
+# launch's response, connecting directly without proxy settings or redirects.
+api_ready() {
+  "$PY" - "$HOST" "$PORT" "$INSTANCE" <<'PY'
+import http.client
+import sys
+
+host, port, instance = sys.argv[1:]
+host = {"0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
+conn = http.client.HTTPConnection(host, int(port), timeout=1)
+try:
+    conn.request("GET", "/api/v1/health")
+    response = conn.getresponse()
+    ready = response.status == 200 and response.getheader("X-VLM-Instance") == instance
+except (OSError, http.client.HTTPException):
+    ready = False
+finally:
+    conn.close()
+sys.exit(0 if ready else 1)
+PY
+}
+
+cleanup() {
+  trap - INT TERM EXIT
+  if [ -n "$TAIL_PID" ]; then kill "$TAIL_PID" 2>/dev/null || true; fi
+  stop_all "$API_CHILD" "$WORKER_CHILD"
+}
+
+# Hold the same lock through startup and shutdown. A stop during migration
+# must wait for the launcher to publish its PIDs or finish cleaning up.
+if [ "$CMD" = start ] || [ "$CMD" = stop ]; then
+  mkdir -p "$RUN_DIR"
+  exec 9>"$RUN_DIR/start.lock"
+  "$PY" - "$CMD" <<'PYLOCK'
+import fcntl
+import sys
+
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    if sys.argv[1] == "start":
+        sys.exit("error: another start or stop is in progress for this data dir")
+    print("Waiting for the current start or stop to finish...", file=sys.stderr)
+    fcntl.flock(9, fcntl.LOCK_EX)
+PYLOCK
+fi
 
 case "$CMD" in
   admin)
@@ -160,53 +207,61 @@ case "$CMD" in
     ;;
 
   stop)
-    stop_all
+    stop_all "$(read_pid "$API_PID")" "$(read_pid "$WORKER_PID")"
     echo "Stopped (data dir: $DATA_DIR)"
     ;;
 
   start)
     show_source
-    if alive "$API_PID" uvicorn || alive "$WORKER_PID" app.worker; then
+    mkdir -p "$LOG_DIR"
+    if alive "$(read_pid "$API_PID")" uvicorn || alive "$(read_pid "$WORKER_PID")" app.worker; then
       die "already running for this data dir (pid files in $RUN_DIR); only one worker may run per GPU machine. Stop it first: scripts/vlm.sh stop${ENV_FILE:+ --env-file $ENV_FILE}"
     fi
     "$PY" "$ROOT/scripts/check_port.py" "$HOST" "$PORT" || exit 1
     migrate
-    mkdir -p "$RUN_DIR" "$LOG_DIR"
+    INSTANCE="$("$PY" -c 'import secrets; print(secrets.token_hex(16))')"
+    API_CHILD="" WORKER_CHILD="" TAIL_PID=""
+    trap cleanup EXIT
+    trap 'exit 1' INT TERM
     nohup "$PY" -m uvicorn app.main:app --host "$HOST" --port "$PORT" \
-      >>"$LOG_DIR/api.log" 2>&1 </dev/null &
-    echo $! >"$API_PID"
-    nohup "$PY" -m app.worker --loop >>"$LOG_DIR/worker.log" 2>&1 </dev/null &
-    echo $! >"$WORKER_PID"
-    URL="http://$HOST:$PORT"
+      --header "X-VLM-Instance:$INSTANCE" 9>&- >>"$LOG_DIR/api.log" 2>&1 </dev/null &
+    API_CHILD=$!
+    echo "$API_CHILD" >"$API_PID"
+    nohup "$PY" -m app.worker --loop 9>&- >>"$LOG_DIR/worker.log" 2>&1 </dev/null &
+    WORKER_CHILD=$!
+    echo "$WORKER_CHILD" >"$WORKER_PID"
+    case "$HOST" in
+      *:*) URL="http://[$HOST]:$PORT" ;;
+      *) URL="http://$HOST:$PORT" ;;
+    esac
     STOP_CMD="scripts/vlm.sh stop${ENV_FILE:+ --env-file $ENV_FILE}"
 
+    deadline=$((SECONDS + 30))
+    while true; do
+      ready=0
+      if api_ready; then ready=1; fi
+      if ! alive "$API_CHILD" uvicorn || ! alive "$WORKER_CHILD" app.worker || [ "$SECONDS" -ge "$deadline" ]; then
+        echo "error: failed to start; last API and worker log lines:" >&2
+        tail -n 15 "$LOG_DIR/api.log" "$LOG_DIR/worker.log" >&2
+        exit 1
+      fi
+      if [ "$ready" = 1 ]; then break; fi
+      sleep 0.5
+    done
+    exec 9>&-
     if [ "$DETACH" = 1 ]; then
-      # Wait (up to 30 s) until the API answers; fail if either process dies first.
-      HEALTH="http://$([ "$HOST" = 0.0.0.0 ] && echo 127.0.0.1 || echo "$HOST"):$PORT/api/v1/health"
-      i=0
-      until "$PY" -c 'import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=2)' "$HEALTH" 2>/dev/null; do
-        i=$((i + 1))
-        if [ "$i" -gt 30 ] || ! alive "$API_PID" uvicorn || ! alive "$WORKER_PID" app.worker; then
-          stop_all
-          echo "error: failed to start; last API log lines:" >&2
-          tail -n 15 "$LOG_DIR/api.log" >&2
-          exit 1
-        fi
-        sleep 1
-      done
+      trap - INT TERM EXIT
       echo "Running: $URL"
       echo "Logs:    $LOG_DIR/api.log, $LOG_DIR/worker.log"
       echo "Stop:    $STOP_CMD"
       exit 0
     fi
 
-    echo "Running: $URL  (Ctrl+C to stop; logs in $LOG_DIR)"
+    trap 'exit 0' INT TERM
     tail -n 0 -F "$LOG_DIR/api.log" "$LOG_DIR/worker.log" 2>/dev/null &
     TAIL_PID=$!
-    cleanup() { trap - INT TERM EXIT; kill "$TAIL_PID" 2>/dev/null || true; stop_all; }
-    trap 'cleanup; exit 0' INT TERM
-    trap cleanup EXIT
-    while alive "$API_PID" uvicorn && alive "$WORKER_PID" app.worker; do sleep 1; done
+    echo "Running: $URL  (Ctrl+C to stop; logs in $LOG_DIR)"
+    while alive "$API_CHILD" uvicorn && alive "$WORKER_CHILD" app.worker; do sleep 1; done
     echo "error: the API or the worker exited; stopping the other (see logs in $LOG_DIR)" >&2
     exit 1
     ;;

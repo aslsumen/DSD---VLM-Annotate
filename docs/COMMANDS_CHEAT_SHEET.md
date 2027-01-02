@@ -14,7 +14,7 @@
 - **`integration.cjs` has no `--help` handler.** Unknown arguments are ignored; some modes require another flag (`--scale` needs `--beta`; `--regressions` needs `--webdriver --management`). See §5.
 - **API docs are hidden by default.** `/api/docs`, `/api/redoc`, `/api/openapi.json` return 404 under auth-required unless `VLM_EXPOSE_API_DOCS=true` (open-local mode shows them).
 - **No `scripts/audit_gemini_models.py` exists** at this commit (docs mention it). The 34-model Gemini audit is stored evidence (`eval_results/gemini_model_audit.json`); do not claim a repository command that is absent.
-- **Platforms:** Windows PowerShell 5.1+ and bash on macOS/Linux are first-class. Python root `.venv` is Python 3.12–3.14 and contains **no torch**. The GPU engine uses a separate Linux/WSL2 venv `video_grounding/.venv` (Python 3.12.3 + torch 2.8.0+cu128 verified). Node requirement for Vite 7.3.8: `^20.19.0 || >=22.12.0` (22 LTS recommended).
+- **Platforms:** Windows PowerShell 5.1+ and bash on macOS/Linux are first-class. Python root `.venv` is Python 3.12–3.14 and contains **no torch**. The GPU engine uses a separate Linux/WSL2 venv `video_grounding/.venv` (Python 3.12.3 + torch 2.8.0+cu128 verified). Vite 7 and Vitest 4 together require Node `^20.19.0 || ^22.12.0 || >=24.0.0` (24 LTS recommended).
 
 ### Verified baseline numbers (2026-12-19 final tree; do not confuse with older logs)
 
@@ -91,11 +91,11 @@ npm ci
 npm test                  # vitest run
 npx tsc --noEmit          # same type-check that `npm run build` runs first
 npm run build             # tsc --noEmit && vite build -> frontend/dist
-npm run dev               # Vite dev server on http://localhost:5173 (not 127.0.0.1 on macOS), proxies /api -> 127.0.0.1:8000
+npm run dev               # open the URL printed by Vite (usually http://localhost:5173)
 npm run preview           # built UI preview on http://localhost:4173, proxies /api -> 127.0.0.1:8000
 ```
 
-- The dev/preview servers default to localhost (no `--host` configured) and proxy `/api` to `127.0.0.1:8000`. **Do not expose the Vite dev server** (`--host`) or the app's `-OpenLocal` profile to a network. For demos, `npm run build` and let FastAPI serve `frontend/dist` on port 8000; restart the API after rebuilding because it mounts `dist/` at startup.
+- The dev/preview servers default to `localhost` (which can resolve to IPv6 only) and proxy `/api` to `127.0.0.1:8000`. **Do not expose the Vite dev server** (`--host`) or the app's `-OpenLocal` profile to a network. For demos, `npm run build` and let FastAPI serve `frontend/dist` on port 8000; restart the API after rebuilding because it mounts `dist/` at startup.
 - Vite is pinned by the lockfile at **7.3.8** (`^7.3.8` in `package.json`); `npm audit` at upgrade reported 0 vulnerabilities.
 - `npm run dev` does not need a rebuild for UI edits; production always needs `npm run build`.
 
@@ -281,7 +281,7 @@ scripts/vlm.sh stop
 scripts/vlm.sh stop --env-file ./other.env
 ```
 
-- Foreground streams logs and exits non-zero if either process dies (the other is stopped). `-Detach`/`--detach` waits up to ~30 s for `/api/v1/health`, prints `Running: ...`, log paths and the exact stop command, then returns. **`stop` is forced** on Windows (`taskkill /T /F`); bash sends TERM then KILL after 10 s, so a long GPU job may be cut at 10 s — prefer stopping when no job is running.
+- Foreground streams logs and exits non-zero if either process dies (the other is stopped). On macOS/Linux both modes wait up to 30 s for the launched API to answer `/api/v1/health` and check that the worker is alive. Detached mode prints the URL, log paths and stop command, then returns without further supervision. **`stop` is forced** on Windows (`taskkill /T /F`); bash sends TERM then KILL after 10 s, so a long GPU job may be cut at 10 s — prefer stopping when no job is running.
 - Bind to `0.0.0.0` only on a trusted network and never with open mode. Never expose `-OpenLocal` / `--open-local` to a network: it removes sign-in (synthetic administrator), along with the API docs policy. Stop afterwards and restart without it for any demo with an audience.
 
 **Explicit local open-dev opt-out:**
@@ -443,7 +443,7 @@ cd backend
   Requires a key visible as `GEMINI_API_KEY`/`VLM_GEMINI_API_KEY` (never echoed). Fresh 2026-12-19 run: **15 passed in 6.76 s** (includes the 4 opt-in live tests). Transient provider errors can skip or fail; report the actual result; live tests are not part of offline CI. Offline full suite remains deterministic.
 - **Engine suite:** from repo root inside WSL2; recorded **97 passed in 46.10 s**. Never install torch into the root venv; never run `uv sync --extra videojev` unconstrained (§1.5).
 - **Backend CI parity**: `.github/workflows/backend-ci.yml` runs on PRs and pushes to `main`/`ci/infrastructure` on Ubuntu: Python 3.12, `pip install -r requirements.lock.txt`, clean-DB `alembic upgrade head` + `alembic current --check-heads` + `alembic check`, `ruff check app tests`, `pytest -q` with temp env. CI does **not** run smoke, live Gemini, GPU engine or browser suites.
-- **Frontend CI parity**: Node 22.x; `npm ci`, `npm test`, `npm run build`. Browser QA is local evidence, not CI. A separate GitHub-managed CodeQL / “Push on main” check runs on `main` (no CodeQL workflow file in `.github/workflows/`); it also passed on the verified tree.
+- **Frontend CI parity**: Node 22.x (22.12+). From `frontend/`, run `node --test ../scripts/check_node_version.test.cjs`, `npm ci`, `npm test` and `npm run build`. Browser QA is local evidence, not CI. A separate GitHub-managed CodeQL / “Push on main” check runs on `main` (no CodeQL workflow file in `.github/workflows/`); it also passed on the verified tree.
 
 ### 4.1 End-to-end smoke — `scripts/smoke_e2e.py`
 
@@ -454,7 +454,7 @@ cd backend
 .venv/bin/python scripts/smoke_e2e.py
 ```
 - Synthesises a real 120 s H.264/AAC video, probes it with real ffmpeg, runs the in-process API + real worker + mock proposals, cuts clips, saves a review, builds an export ZIP and inspects it. **26/26 checks** on the final tree (~7 s). Exit 0 only if all pass.
-- It hardcodes an **isolated open smoke profile** (`VLM_AUTH_REQUIRED=false`, `VLM_RATE_LIMIT_ENABLED=false`, `VLM_AUTO_CREATE_SCHEMA=true`, temp DB/data); it never touches `data/vlm_annotate.db`. It does **not** force `VLM_API_TOKEN` empty or `VLM_VLM_ADAPTER=mock`: run it with a clean environment (no static token / non-mock adapter) or its unauthenticated legacy calls/assumptions can fail. Do not put `VLM_VLM_ADAPTER=videojev` in `.env` for this test.
+- The script uses a temporary database, data directory and empty env file. It sets `VLM_VLM_ADAPTER=mock`, clears `VLM_API_TOKEN`, disables sign-in and rate limiting, and enables automatic schema creation for this run. The repository `.env` and database stay untouched. Each report identifies the host OS.
 - It writes its evidence JSON `smoke-e2e-<YYYYmmdd-HHMMSS>.json` (including its workspace path) to the temp workspace, or to the tracked `docs/evidence/` with `--save-evidence`, and does **not** delete its `vlm-annotate-smoke-*` temp workspace. Redirect `TEMP`/`TMP`/`TMPDIR` to a scratch folder, copy/rename evidence if desired, and remove scratch before committing. Do not commit new smoke evidence blindly.
 
 ### 4.2 Real GPU HTTP smoke — `scripts/smoke_videojev.py`

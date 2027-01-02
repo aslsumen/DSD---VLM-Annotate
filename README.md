@@ -26,7 +26,7 @@ adapters available. See [Status](#status).
 | Requirement | Version | Notes |
 |---|---|---|
 | Python | **3.12 – 3.14** | `python --version` (Windows) / `python3 --version` (macOS/Linux) |
-| Node.js | **≥ 20.19** (22 LTS recommended) | `node --version` — Vite 7 fails on older Node |
+| Node.js | **20.x ≥ 20.19, 22.x ≥ 22.12, or ≥ 24** (24 LTS recommended) | `node --version` — required by Vite 7 and Vitest 4 |
 | npm | bundled with Node | `npm --version` |
 | git | any recent version | to clone the repository |
 | NVIDIA GPU (optional) | CUDA-capable | **only** for the real `video_grounding` engine; the web app runs without it |
@@ -150,7 +150,7 @@ apply to a real `videojev` search.
 ```powershell
 # Windows (from the repository root; the backend pytest config lives in backend/)
 cd backend
-..\.venv\Scripts\python.exe -m pytest -q                       # 0 failed; 4 live-Gemini tests skipped (+5 symlink tests on Windows)
+..\.venv\Scripts\python.exe -m pytest -q                       # expect 0 failed (see installation manual §6 for skips)
 ..\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider   # leaves no test scratch behind
 ..\.venv\Scripts\python.exe -m ruff check app tests
 ..\.venv\Scripts\python.exe -m alembic heads; ..\.venv\Scripts\python.exe -m alembic check
@@ -179,7 +179,7 @@ are in [docs/ACCEPTANCE_TEST_REPORT_2026-12.md](docs/ACCEPTANCE_TEST_REPORT_2026
 | `no such table: projects` | Run `alembic upgrade head` before starting the API |
 | `table projects already exists` during migration | The API created the schema first. Stop it, delete `data/vlm_annotate.db` (dev only), rerun `alembic upgrade head` |
 | `401 UNAUTHENTICATED` / video will not play | `VLM_API_TOKEN` is set. Unset it for the demo, or use the API only (R-18) |
-| `npm ci` / Vite error about Node | Node is older than 20.19; install Node 22 LTS |
+| `npm ci` / Vite error about Node | Use Node 24 LTS and rerun `npm ci` in `frontend/` |
 | `pip install` stalls silently | Stale pip cache (often after a killed install): kill leftover `python.exe` processes. The setup scripts pass `--no-cache-dir --disable-pip-version-check --no-input --timeout 20 --retries 2` so a stale lock or a dead index fails in about a minute instead of hanging. To skip the install step entirely (`.venv` already matches `backend/requirements.lock.txt`), run `scripts\setup.ps1 -SkipInstall` or `SKIP_INSTALL=1 bash scripts/setup.sh` |
 | `ffmpeg not found` | `pip install imageio-ffmpeg` (already in the lockfile) or set `VLM_FFMPEG_BINARY` |
 | Job stays `queued` | The worker is not running: start `python -m app.worker --loop` from `backend/` |

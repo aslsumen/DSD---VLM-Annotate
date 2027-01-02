@@ -6,7 +6,9 @@ real worker probe the video and cut preview clips, reviews candidates, exports a
 dataset ZIP and inspects the archive.  It writes a JSON evidence file to its
 temporary workspace, or to docs/evidence/ with --save-evidence.
 
-Usage (from the repository root, Windows):
+Usage (from the repository root):
+
+    .venv/bin/python scripts/smoke_e2e.py
 
     .\.venv\Scripts\python.exe scripts\smoke_e2e.py
 
@@ -18,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import subprocess
 import sys
 import tempfile
@@ -26,26 +29,6 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "backend"))
-
-WORKSPACE = Path(tempfile.mkdtemp(prefix="vlm-annotate-smoke-"))
-os.environ["VLM_DATA_DIR"] = str(WORKSPACE / "data")
-os.environ["VLM_DATABASE_URL"] = f"sqlite:///{(WORKSPACE / 'smoke.db').as_posix()}"
-os.environ["VLM_ENVIRONMENT"] = "smoke"
-# This harness drives the legacy project API on an isolated throwaway DB; it is
-# an explicit open local profile, never a deployment default.
-os.environ["VLM_AUTH_REQUIRED"] = "false"
-os.environ["VLM_RATE_LIMIT_ENABLED"] = "false"
-os.environ["VLM_AUTO_CREATE_SCHEMA"] = "true"
-
-from app import db  # noqa: E402
-from app.config import get_settings  # noqa: E402
-from app.main import create_app  # noqa: E402
-from app.models import Base  # noqa: E402
-from app.services.media import FFmpegMediaProbe, resolve_ffmpeg_binary  # noqa: E402
-from app.worker import JobWorker  # noqa: E402
-from fastapi.testclient import TestClient  # noqa: E402
-
 CHECKS: list[dict[str, object]] = []
 
 
@@ -55,8 +38,7 @@ def check(name: str, condition: bool, detail: object = None) -> None:
         raise AssertionError(f"{name} failed: {detail}")
 
 
-def make_video(path: Path, seconds: int = 120) -> None:
-    ffmpeg = resolve_ffmpeg_binary(get_settings().ffmpeg_binary)
+def make_video(path: Path, ffmpeg: str, seconds: int = 120) -> None:
     command = [
         ffmpeg,
         "-hide_banner",
@@ -86,20 +68,50 @@ def make_video(path: Path, seconds: int = 120) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="End-to-end smoke test with real ffmpeg.")
+    parser = argparse.ArgumentParser(
+        description="End-to-end smoke test with real ffmpeg.", allow_abbrev=False
+    )
     parser.add_argument(
         "--save-evidence",
         action="store_true",
         help="write the JSON evidence to docs/evidence/ (to commit it) instead of the temporary workspace",
     )
     args = parser.parse_args()
+
+    # Configure the isolated database before importing app.db.
+    sys.path.insert(0, str(ROOT / "backend"))
+
+    workspace = Path(tempfile.mkdtemp(prefix="vlm-annotate-smoke-"))
+    os.environ["VLM_DATA_DIR"] = str(workspace / "data")
+    os.environ["VLM_DATABASE_URL"] = f"sqlite:///{(workspace / 'smoke.db').as_posix()}"
+    env_file = workspace / ".env"
+    env_file.touch()
+    os.environ["VLM_ENV_FILE"] = str(env_file)
+    os.environ["VLM_VLM_ADAPTER"] = "mock"
+    os.environ["VLM_API_TOKEN"] = ""
+    os.environ["VLM_ENVIRONMENT"] = "smoke"
+    # This harness drives the legacy project API on an isolated throwaway DB; it is
+    # an explicit open local profile, never a deployment default.
+    os.environ["VLM_AUTH_REQUIRED"] = "false"
+    os.environ["VLM_RATE_LIMIT_ENABLED"] = "false"
+    os.environ["VLM_AUTO_CREATE_SCHEMA"] = "true"
+
+    from app import db
+    from app.config import get_settings
+    from app.frames import snap_to_frames
+    from app.main import create_app
+    from app.models import Base
+    from app.services.media import FFmpegMediaProbe, resolve_ffmpeg_binary
+    from app.worker import JobWorker
+    from fastapi.testclient import TestClient
+
     started = time.time()
-    video_path = WORKSPACE / "synthetic_2min.mp4"
-    make_video(video_path, seconds=120)
+    settings = get_settings()
+    video_path = workspace / "synthetic_2min.mp4"
+    make_video(video_path, resolve_ffmpeg_binary(settings.ffmpeg_binary))
     check("ffmpeg produced a source video", video_path.stat().st_size > 10_000,
           {"bytes": video_path.stat().st_size})
 
-    settings = get_settings()
     Base.metadata.create_all(bind=db.engine)
     app = create_app(settings)
     worker = JobWorker(settings)
@@ -158,7 +170,7 @@ def main() -> int:
               {"status": clip.status_code, "bytes": len(clip.content)})
 
         # Verify the extracted clip is itself a decodable video of the expected length.
-        clip_path = WORKSPACE / "first_clip.mp4"
+        clip_path = workspace / "first_clip.mp4"
         clip_path.write_bytes(clip.content)
         metadata = probe.probe(clip_path)
         expected = candidates[0]["preview_end_seconds"] - candidates[0]["preview_start_seconds"]
@@ -194,7 +206,7 @@ def main() -> int:
 
         download = client.get(f"/api/v1/exports/{export_id}/download")
         check("export downloadable", download.status_code == 200)
-        archive_path = WORKSPACE / "dataset.zip"
+        archive_path = workspace / "dataset.zip"
         archive_path.write_bytes(download.content)
 
     with zipfile.ZipFile(archive_path) as archive:
@@ -204,8 +216,6 @@ def main() -> int:
         check("archive has manifest, labels and clip", {"manifest.json", "labels.csv"} <= set(names),
               names)
         # The synthetic video is frame-accurate, so the API snaps corrections to frame edges.
-        from app.frames import snap_to_frames  # noqa: E402
-
         expected = snap_to_frames(corrected_start, corrected_end, 25.0, 25 * 120)
         check("archive carries the corrected boundaries",
               expected is not None
@@ -221,10 +231,11 @@ def main() -> int:
         check("archived clip is non-trivial", len(clip_bytes) > 1000, len(clip_bytes))
 
     passed = sum(1 for c in CHECKS if c["status"] == "PASS")
+    system = platform.system().lower()
     evidence = {
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-        "environment": "windows-local",
-        "workspace": str(WORKSPACE),
+        "environment": f"{'macos' if system == 'darwin' else system}-local",
+        "workspace": str(workspace),
         "duration_seconds": round(time.time() - started, 2),
         "checks_passed": passed,
         "checks_total": len(CHECKS),
@@ -235,7 +246,7 @@ def main() -> int:
             "are real."
         ),
     }
-    evidence_dir = ROOT / "docs" / "evidence" if args.save_evidence else WORKSPACE
+    evidence_dir = ROOT / "docs" / "evidence" if args.save_evidence else workspace
     evidence_dir.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     evidence_path = evidence_dir / f"smoke-e2e-{stamp}.json"

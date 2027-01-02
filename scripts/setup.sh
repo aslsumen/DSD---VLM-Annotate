@@ -27,6 +27,14 @@ if ! "$PYTHON_BIN" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3,
 fi
 echo "Python $("$PYTHON_BIN" --version) OK"
 
+if [ "${SKIP_FRONTEND:-0}" != "1" ]; then
+  if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+    echo "Node.js and npm are required. Install Node.js 24 LTS or set SKIP_FRONTEND=1." >&2
+    exit 1
+  fi
+  node scripts/check_node_version.cjs
+fi
+
 if [ ! -x ".venv/bin/python" ]; then
   echo "Creating .venv ..."
   "$PYTHON_BIN" -m venv .venv
@@ -63,14 +71,6 @@ if ! (cd backend && "$VENV_PY" -m alembic upgrade head); then
 fi
 
 if [ "${SKIP_FRONTEND:-0}" != "1" ]; then
-  if ! command -v npm >/dev/null 2>&1; then
-    echo "npm not found. Install Node.js 20.19+ (22 LTS recommended)." >&2
-    exit 1
-  fi
-  if ! node -e "const [a, b] = process.versions.node.split('.').map(Number); process.exit(a > 20 || (a === 20 && b >= 19) ? 0 : 1)"; then
-    echo "Node 20.19+ required (found $(node --version))." >&2
-    exit 1
-  fi
   echo "Installing and building the frontend ..."
   (cd frontend && npm ci && npm run build)
 fi

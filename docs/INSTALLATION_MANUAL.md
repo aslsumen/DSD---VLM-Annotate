@@ -17,7 +17,7 @@ course demo all three run on one machine.
 | Requirement | Version | Notes |
 |---|---|---|
 | Python | 3.12 – 3.14 (verified 3.14.4) | `python --version` (Windows) / `python3 --version` (macOS/Linux) |
-| Node.js | **≥ 20.19** (22 LTS recommended; verified 24.22) | `node --version` — Vite 7 fails on older Node |
+| Node.js | **20.x ≥ 20.19, 22.x ≥ 22.12, or ≥ 24** (24 LTS recommended) | `node --version` — required by Vite 7 and Vitest 4 |
 | npm | bundled with Node | `npm --version` |
 | Disk | ≥ 5 GB free | videos, clips and exports |
 | OS | Windows 10/11 verified end-to-end; macOS verified from a fresh clone; Linux expected | Linux not yet verified with these steps (CI runs the backend and frontend tests on Ubuntu) |
@@ -130,8 +130,11 @@ On Windows use `scripts\vlm.ps1` with `-Detach`, `-BindHost`, `-Port`, `-EnvFile
 `-PasswordStdin`. `start` applies migrations, prints the data dir and database in use, writes logs to
 `<data dir>/logs/api.log` and `worker.log`, and keeps pid files in `<data dir>/run/`. If those pid files point
 at live processes, `start` refuses (only one worker may run per GPU machine; a second one can run out of GPU
-memory). `start` also refuses a port that is already in use. If either process exits, the other is stopped and the
-script exits non-zero.
+memory). Choose an available port from 1 to 65535. On macOS and Linux, `start` waits up to 30 seconds after
+migration for the new API instance to answer `/api/v1/health` and checks that the worker is still running.
+In the foreground, if either process exits, the launcher stops the other and exits with an error.
+After a detached start returns, the processes run independently. Use `stop` to shut them down.
+On macOS and Linux, `stop` waits for an ongoing startup to finish before checking the process IDs.
 
 On Windows, `start` also creates `<data dir>\tmp` and points `TEMP` and `TMP` at it for both processes. This
 matters for uploads: Starlette spools every multipart part over 1 MB to a temporary file, so a Windows temp
@@ -174,7 +177,7 @@ The commands are the same on Windows, macOS and Linux.
 cd frontend
 npm ci
 npm run dev
-# open http://localhost:5173  (Vite proxies /api to :8000; on macOS 127.0.0.1:5173 does not answer)
+# open the URL printed by Vite (usually http://localhost:5173). Vite proxies /api to :8000.
 ```
 
 **Production build served by the API:**
@@ -480,8 +483,8 @@ cd ..
 cd frontend && npm test && npm run build
 ```
 
-Skipped tests are normal: 4 live-Gemini tests need a key and `VLM_RUN_LIVE_GEMINI=1`, and 5 symlink tests are
-skipped on Windows.
+Live Gemini tests require a key and `VLM_RUN_LIVE_GEMINI=1`. Pytest skips the Bash launcher tests on
+Windows and the IPv6 check on hosts without IPv6 loopback. Symlink tests may also be skipped on Windows.
 
 WSL2 GPU engine checks are in §5.1. The media diagnostics endpoint requires sign-in in the fail-closed profile:
 
@@ -530,7 +533,7 @@ without `data/storage/` has no videos or clips. Restore by copying it back befor
 | `send-test-email` fails with `SMTPAuthenticationError` | Wrong credentials, or the account may not use SMTP AUTH | Use the provider's app password or SMTP credentials |
 | `send-test-email` fails with a certificate or `SSL` error | Wrong security for the port | `starttls` on 587, `ssl` on 465 |
 | `table projects already exists` during migration | API started before migrations | Stop API/worker, delete `<data dir>/vlm_annotate.db` (dev), rerun `alembic upgrade head` |
-| `npm ci` or Vite fails with an engine/version error | Node older than 20.19 | Install Node 22 LTS and delete `frontend/node_modules` |
+| `npm ci` or Vite fails with an engine/version error | Incompatible Node version | Install Node 24 LTS and rerun `npm ci` in `frontend/` |
 | Engine install fails on Windows | GPU engine is Linux/WSL2 only | Use WSL2; the app works without the engine |
 | `python` not found (macOS/Linux) | Only `python3` is installed | Use `python3` or set `PYTHON=python3` for the setup script |
 | `.venv/bin/python` not found (Windows) | Unix path used on Windows | Use `.venv\Scripts\python.exe` |
