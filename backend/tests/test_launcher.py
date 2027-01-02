@@ -32,7 +32,7 @@ def launch(tmp_path):
     python.parent.mkdir(parents=True)
     python.write_text(
         "#!/bin/sh\n"
-        'if [ "$2" = app.worker ] && [ "$FAIL_WORKER" = 1 ]; then exit 1; fi\n'
+        'if [ "$4" = app.worker ] && [ "$FAIL_WORKER" = 1 ]; then exit 1; fi\n'
         'if [ "$2" = alembic ] && [ -f "$VLM_DATA_DIR/pause" ]; then\n'
         '  touch "$VLM_DATA_DIR/migrating"\n'
         '  while [ -f "$VLM_DATA_DIR/pause" ]; do sleep 0.05; done\n'
@@ -48,6 +48,7 @@ def launch(tmp_path):
         os.environ,
         TEST_PYTHON=sys.executable,
         BLOCK_PID="",
+        PATH=str(tmp_path) + os.pathsep + os.environ["PATH"],
         VLM_ENV_FILE=str(tmp_path / ".env"),
         VLM_DATA_DIR=str(tmp_path),
         VLM_DATABASE_URL=f"sqlite:///{tmp_path}/test.db",
@@ -253,3 +254,103 @@ def test_stop_reports_unusable_pid(tmp_path, launch, contents):
     assert "invalid or unreadable PID file" in result.stderr
     assert pid.exists()
     assert not other.exists()
+
+
+@pytest.mark.parametrize("failure", ["ps", "creation", "launch", "missing"])
+def test_stop_preserves_unverified_process(tmp_path, launch, failure):
+    # A second deployment can run the exact same module. Use a disposable
+    # stand-in that stays alive until this test tears it down.
+    marker = "a" * 32
+    with subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import time; time.sleep(60)",
+            "-X",
+            f"vlm_launch={marker}",
+            "-m",
+            "uvicorn",
+        ]
+    ) as other:
+        try:
+            run = tmp_path / "run"
+            run.mkdir()
+            pid = run / "api.pid"
+            pid.write_text(str(other.pid))
+            created = subprocess.check_output(
+                ["ps", "-p", str(other.pid), "-o", "lstart="],
+                env={**os.environ, "LC_ALL": "C", "TZ": "UTC0"},
+                text=True,
+            )
+            stamp = " ".join(created.split()) if failure != "creation" else "different"
+            token = "b" * 32 if failure == "launch" else marker
+            if failure != "missing":
+                (run / "api.pid.owner").write_text(f"{other.pid} {token} {stamp}\n")
+            if failure == "ps":
+                shim = tmp_path / "ps"
+                shim.write_text("#!/bin/sh\nexit 1\n")
+                shim.chmod(0o755)
+            result = launch("stop")
+            assert result.returncode != 0
+            assert "cannot verify" in result.stderr
+            assert "Stopped (" not in result.stdout
+            assert pid.read_text() == str(other.pid)
+            assert other.poll() is None
+            assert launch("start", "--detach", "--port", free_port()).returncode != 0
+        finally:
+            other.terminate()
+
+
+@pytest.mark.parametrize("compatible", [False, True])
+def test_setup_checks_existing_python(tmp_path, compatible):
+    setup = tmp_path / "scripts/setup.sh"
+    setup.parent.mkdir()
+    shutil.copy(ROOT / "scripts/setup.sh", setup)
+    (tmp_path / "backend").mkdir()
+    python = tmp_path / ".venv/bin/python"
+    python.parent.mkdir(parents=True)
+    python.write_text(
+        "#!/bin/sh\n"
+        f'if [ "$1" = -c ]; then exit {0 if compatible else 1}; fi\n'
+        'if [ "$1" = -m ]; then touch ../migration; fi\n'
+    )
+    python.chmod(0o755)
+    result = subprocess.run(
+        ["bash", str(setup)],
+        env=dict(
+            os.environ,
+            PYTHON="missing-python" if compatible else sys.executable,
+            SKIP_FRONTEND="1",
+            SKIP_INSTALL="1",
+        ),
+        capture_output=True,
+        text=True,
+    )
+    assert (result.returncode == 0) == compatible
+    assert (tmp_path / "migration").exists() == compatible
+    if not compatible:
+        assert "Existing .venv is incompatible" in result.stderr
+
+
+def test_inspection_failure_can_be_retried_after_recovery(tmp_path, launch):
+    port = free_port()
+    started = launch("start", "--detach", "--port", port)
+    assert started.returncode == 0, started.stderr
+    records = {p: p.read_bytes() for p in (tmp_path / "run").glob("*.pid*")}
+    assert len(records) == 4
+    shim = tmp_path / "ps"
+    shim.write_text("#!/bin/sh\nexit 1\n")
+    shim.chmod(0o755)
+    try:
+        result = launch("stop")
+        assert result.returncode != 0
+        assert "Stopped (" not in result.stdout
+        assert all(p.read_bytes() == contents for p, contents in records.items())
+        for path in records:
+            if path.suffix == ".pid":
+                os.kill(int(path.read_text()), 0)
+        socket.create_connection(("127.0.0.1", int(port)), timeout=2).close()
+    finally:
+        shim.unlink()
+    assert launch("stop").returncode == 0
+    assert not list((tmp_path / "run").glob("*.pid*"))

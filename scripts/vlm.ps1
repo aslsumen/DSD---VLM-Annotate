@@ -92,19 +92,30 @@ function Read-Pid($file) {
     if (-not (Test-Path -LiteralPath $file)) { return 0 }
     $text = "$(Get-Content -LiteralPath $file -Raw)".Trim()
     if ($text -match "^[1-9]\d{0,8}$") { return [int]$text }
-    return 0
+    throw "Invalid PID file: $file"
 }
 
 # Windows reuses pids and stop is forced: check that the pid still is our process. Its
 # command line is hidden ($null) when it was started as another user or as administrator.
-function Test-Alive([int]$id, [string]$module) {
+function Test-Alive([int]$id, [string]$module, $file) {
     if ($id -eq 0) { return $false }
     $p = Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction Stop
     if (-not $p -or $p.Name -ne "cmd.exe") { return $false }
     if ([string]::IsNullOrWhiteSpace($p.CommandLine)) {
         throw "Cannot verify PID $id. Retry as the user who started VLM Annotate."
     }
-    return $p.CommandLine.Contains($module)
+    if (-not $p.CommandLine.Contains($module)) { return $false }
+    $ownerFile = "$file.owner"
+    if (-not (Test-Path -LiteralPath $ownerFile -PathType Leaf)) {
+        throw "Cannot verify PID $id. Missing launch record $ownerFile."
+    }
+    $owner = Get-Content -LiteralPath $ownerFile -Raw | ConvertFrom-Json
+    if ($owner.pid -ne $id -or $owner.launch -notmatch '^[0-9a-f]{32}$' -or
+        -not $p.CommandLine.Contains(" -X vlm_launch=$($owner.launch) -m ") -or
+        -not $p.CreationDate -or $p.CreationDate.ToUniversalTime().Ticks.ToString() -ne $owner.created) {
+        throw "Cannot verify PID $id. Launch identity or creation time changed."
+    }
+    return $true
 }
 
 function Stop-Tree([int]$id) {
@@ -118,8 +129,9 @@ function Stop-Tree([int]$id) {
 
 function Stop-One($file, [string]$module, [int]$id) {
     if ($id -eq 0 -or (Read-Pid $file) -ne $id) { return }
-    if (Test-Alive $id $module) { Stop-Tree $id }
+    if (Test-Alive $id $module $file) { Stop-Tree $id }
     Remove-Item -LiteralPath $file -Force
+    if (Test-Path -LiteralPath "$file.owner") { Remove-Item -LiteralPath "$file.owner" -Force }
 }
 
 function Stop-All([int]$apiId, [int]$workerId) {
@@ -131,12 +143,19 @@ function Stop-All([int]$apiId, [int]$workerId) {
     if ($failures) { throw ($failures -join [Environment]::NewLine) }
 }
 
-function Start-Logged($pidFile, $log, $pyArgs) {
-    $line = "/c `"`"$py`" $pyArgs >> `"$log`" 2>&1`""
+function Start-Logged($pidFile, $log, $pyArgs, $launch) {
+    $line = "/c `"`"$py`" -X vlm_launch=$launch $pyArgs >> `"$log`" 2>&1`""
     $p = Start-Process -FilePath cmd.exe -ArgumentList $line -WindowStyle Hidden -PassThru
-    try { Set-Content -LiteralPath $pidFile -Value $p.Id }
+    try {
+        $child = Get-CimInstance Win32_Process -Filter "ProcessId=$($p.Id)" -ErrorAction Stop
+        if (-not $child.CreationDate -or $p.HasExited) { throw "failed to start $pyArgs" }
+        $owner = @{ pid = $p.Id; launch = $launch; created = $child.CreationDate.ToUniversalTime().Ticks.ToString() }
+        Set-Content -LiteralPath $pidFile -Value $p.Id
+        Set-Content -LiteralPath "$pidFile.owner" -Value ($owner | ConvertTo-Json -Compress)
+    }
     catch {
         if (-not $p.HasExited) { Stop-Tree $p.Id }
+        Remove-Item -LiteralPath $pidFile, "$pidFile.owner" -Force -ErrorAction SilentlyContinue
         throw
     }
     return $p
@@ -271,7 +290,7 @@ try {
             }
             if ($info.token) { Write-Host "Warning: VLM_API_TOKEN is set; browsers cannot stream media under the static token (R-18)." }
             Write-Host "Adapter: $($info.adapter)"
-            if ((Test-Alive (Read-Pid $apiPid) "app.main:app") -or (Test-Alive (Read-Pid $workerPid) "app.worker")) {
+            if ((Test-Alive (Read-Pid $apiPid) "app.main:app" $apiPid) -or (Test-Alive (Read-Pid $workerPid) "app.worker" $workerPid)) {
                 Stop-Script "already running for this data dir (pid files in $runDir); only one worker may run per GPU machine. Stop it first: $stopCmd"
             }
             & $py (Join-Path $root "scripts\check_port.py") $BindHost $Port
@@ -287,8 +306,8 @@ try {
             $api = $worker = $null
             $keepRunning = $false
             try {
-                $api = Start-Logged $apiPid $apiLog "-m uvicorn app.main:app --host $BindHost --port $Port --header X-VLM-Instance:$instance"
-                $worker = Start-Logged $workerPid $workerLog "-m app.worker --loop"
+                $api = Start-Logged $apiPid $apiLog "-m uvicorn app.main:app --host $BindHost --port $Port --header X-VLM-Instance:$instance" $instance
+                $worker = Start-Logged $workerPid $workerLog "-m app.worker --loop" $instance
 
                 $deadline = (Get-Date).AddSeconds(30)
                 while ($true) {

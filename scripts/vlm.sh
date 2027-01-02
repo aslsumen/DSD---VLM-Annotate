@@ -141,45 +141,92 @@ read_pid() {
   fi
 }
 
-alive() {
-  [[ "$1" =~ ^[1-9][0-9]*$ ]] && ps -p "$1" -o command= 2>/dev/null | grep -Fq -- "$2"
+# Exit status: 0 = verified, 1 = gone, 2 = cannot safely identify.
+# Use a fixed locale and timezone so another shell can compare start times.
+inspect_process() {
+  local row state day month date clock year command
+  if ! row="$(LC_ALL=C TZ=UTC0 ps -ww -p "$1" -o stat= -o lstart= -o command= 2>/dev/null)"; then
+    # ps also fails when the process has exited. Only ESRCH confirms that.
+    if "$PY" - "$1" <<'PY'
+import os, sys
+try:
+    os.kill(int(sys.argv[1]), 0)
+except ProcessLookupError:
+    sys.exit(0)
+except (OSError, OverflowError):
+    pass
+sys.exit(1)
+PY
+    then return 1; fi
+    return 2
+  fi
+  read -r state day month date clock year command <<<"$row"
+  [[ "$state" = Z* ]] && return 1
+  [[ "$year" =~ ^[0-9]{4}$ && -n "$command" ]] || return 2
+  STARTED="$day $month $date $clock $year"
+  COMMAND_LINE="$command"
 }
 
-# Before releasing the startup lock, we own the children even if writing a
-# PID failed or nohup has not exec'd Python yet. Later, verify process identity.
+alive() {
+  local pid="$1" module="$2" file="$3" marker="" saved="" stamp="" STARTED COMMAND_LINE
+  [ -n "$pid" ] || return 1
+  inspect_process "$pid" || return $?
+  if [ "${4:-}" = publish ]; then
+    marker="$INSTANCE"
+  else
+    [ -f "$file.owner" ] && [ ! -L "$file.owner" ] || return 2
+    read -r saved marker stamp 2>/dev/null <"$file.owner" || return 2
+    [[ "$saved" = "$pid" && "$stamp" = "$STARTED" && "$marker" =~ ^[0-9a-f]{32}$ ]] || return 2
+  fi
+  [[ " $COMMAND_LINE " = *" -X vlm_launch=$marker -m $module "* ]] || return 2
+  if [ "${4:-}" = publish ]; then
+    [ ! -L "$file.owner" ] || return 2
+    printf '%s %s %s\n' "$pid" "$marker" "$STARTED" >"$file.owner" || return 2
+  fi
+  return 0
+}
+
+# A failed launch still holds the startup lock. The shell's own job table
+# identifies its children even before exec, PID publication or a working ps.
 still_running() {
   if [ "$3" = startup ]; then
-    # A child can already be a zombie while the EXIT trap runs. Also
-    # exclude a PID that has since been reused by an unrelated process.
-    ps -p "$1" -o ppid=,stat= 2>/dev/null | grep -Eq "^[[:space:]]*$$[[:space:]]+[^Z[:space:]]"
+    local child
+    if child="$(ps -p "$1" -o ppid= -o stat= 2>/dev/null)"; then
+      [[ "$child" =~ ^[[:space:]]*$$[[:space:]]+[^Z[:space:]] ]]
+    else
+      kill -0 "$1" 2>/dev/null && jobs -pr | grep -Fxq "$1"
+    fi
   else
-    alive "$1" "$2"
+    alive "$1" "$2" "$4"
   fi
 }
 
 stop_one() {
-  local file="$1" pattern="$2" pid="$3" mode="$4" i=0 recorded
+  local file="$1" pattern="$2" pid="$3" mode="$4" i=0 recorded status
   if [ "$mode" != startup ]; then
     recorded="$(read_pid "$file")" || return 1
     if [ "$mode" = external ]; then pid="$recorded"; fi
     [ "$pid" = "$recorded" ] || return 0
   fi
   [ -n "$pid" ] || return 0
-  if still_running "$pid" "$pattern" "$mode"; then
-    kill "$pid" 2>/dev/null || true
-    while still_running "$pid" "$pattern" "$mode" && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
-    if still_running "$pid" "$pattern" "$mode"; then
-      kill -9 "$pid" 2>/dev/null || true
-      i=0
-      while still_running "$pid" "$pattern" "$mode" && [ "$i" -lt 20 ]; do sleep 0.1; i=$((i + 1)); done
-      if still_running "$pid" "$pattern" "$mode"; then
-        echo "error: $pattern (PID $pid) is still running; keeping $file" >&2
-        return 1
-      fi
-    fi
-  fi
+  while true; do
+    status=0
+    still_running "$pid" "$pattern" "$mode" "$file" || status=$?
+    case "$status" in
+      1) break ;;
+      0) ;;
+      *) echo "error: cannot verify $pattern (PID $pid); keeping $file" >&2; return 1 ;;
+    esac
+    case "$i" in
+      0) kill "$pid" 2>/dev/null || true ;;
+      100) kill -9 "$pid" 2>/dev/null || true ;;
+      120) echo "error: $pattern (PID $pid) is still running; keeping $file" >&2; return 1 ;;
+    esac
+    sleep 0.1
+    i=$((i + 1))
+  done
   recorded="$(read_pid "$file")" || return 1
-  if [ "$recorded" = "$pid" ]; then rm -f "$file"; fi
+  if [ "$recorded" = "$pid" ]; then rm -f "$file" "$file.owner"; fi
 }
 
 stop_all() {
@@ -265,7 +312,13 @@ case "$CMD" in
     mkdir -p "$LOG_DIR"
     previous_api="$(read_pid "$API_PID")"
     previous_worker="$(read_pid "$WORKER_PID")"
-    if alive "$previous_api" uvicorn || alive "$previous_worker" app.worker; then
+    api_status=0 worker_status=0
+    alive "$previous_api" uvicorn "$API_PID" || api_status=$?
+    alive "$previous_worker" app.worker "$WORKER_PID" || worker_status=$?
+    if [ "$api_status" = 2 ] || [ "$worker_status" = 2 ]; then
+      die "cannot verify existing processes in $RUN_DIR; check their identity before restarting"
+    fi
+    if [ "$api_status" = 0 ] || [ "$worker_status" = 0 ]; then
       die "already running for this data dir (pid files in $RUN_DIR); only one worker may run per GPU machine. Stop it first: scripts/vlm.sh stop${ENV_FILE:+ --env-file $ENV_FILE}"
     fi
     "$PY" "$ROOT/scripts/check_port.py" "$HOST" "$PORT" || exit 1
@@ -274,11 +327,11 @@ case "$CMD" in
     API_CHILD="" WORKER_CHILD="" TAIL_PID=""
     trap cleanup EXIT
     trap 'exit 1' INT TERM
-    nohup "$PY" -m uvicorn app.main:app --host "$HOST" --port "$PORT" \
+    nohup "$PY" -X "vlm_launch=$INSTANCE" -m uvicorn app.main:app --host "$HOST" --port "$PORT" \
       --header "X-VLM-Instance:$INSTANCE" 9>&- >>"$LOG_DIR/api.log" 2>&1 </dev/null &
     API_CHILD=$!
     echo "$API_CHILD" >"$API_PID"
-    nohup "$PY" -m app.worker --loop 9>&- >>"$LOG_DIR/worker.log" 2>&1 </dev/null &
+    nohup "$PY" -X "vlm_launch=$INSTANCE" -m app.worker --loop 9>&- >>"$LOG_DIR/worker.log" 2>&1 </dev/null &
     WORKER_CHILD=$!
     echo "$WORKER_CHILD" >"$WORKER_PID"
     case "$HOST" in
@@ -291,7 +344,7 @@ case "$CMD" in
     while true; do
       ready=0
       if api_ready; then ready=1; fi
-      if ! alive "$API_CHILD" uvicorn || ! alive "$WORKER_CHILD" app.worker || [ "$SECONDS" -ge "$deadline" ]; then
+      if ! kill -0 "$API_CHILD" 2>/dev/null || ! kill -0 "$WORKER_CHILD" 2>/dev/null || [ "$SECONDS" -ge "$deadline" ]; then
         echo "error: failed to start; last API and worker log lines:" >&2
         tail -n 15 "$LOG_DIR/api.log" "$LOG_DIR/worker.log" >&2
         exit 1
@@ -299,6 +352,8 @@ case "$CMD" in
       if [ "$ready" = 1 ]; then break; fi
       sleep 0.5
     done
+    alive "$API_CHILD" uvicorn "$API_PID" publish || die "cannot verify API identity"
+    alive "$WORKER_CHILD" app.worker "$WORKER_PID" publish || die "cannot verify worker identity"
     LOCK_HELD=0
     exec 9>&-
     if [ "$DETACH" = 1 ]; then
@@ -313,7 +368,7 @@ case "$CMD" in
     tail -n 0 -F "$LOG_DIR/api.log" "$LOG_DIR/worker.log" 2>/dev/null &
     TAIL_PID=$!
     echo "Running: $URL  (Ctrl+C to stop; logs in $LOG_DIR)"
-    while alive "$API_CHILD" uvicorn && alive "$WORKER_CHILD" app.worker; do sleep 1; done
+    while alive "$API_CHILD" uvicorn "$API_PID" && alive "$WORKER_CHILD" app.worker "$WORKER_PID"; do sleep 1; done
     echo "error: the API or the worker exited; stopping the other (see logs in $LOG_DIR)" >&2
     exit 1
     ;;

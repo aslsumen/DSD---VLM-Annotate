@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import sqlite3
@@ -27,6 +28,9 @@ pytestmark = [
 HOOK = """
 import os, sys, time
 args = " ".join(sys.orig_argv)
+if "sys.version_info[:2]" in args and os.environ.get("TEST_VENV_VERSION"):
+    print(os.environ["TEST_VENV_VERSION"], flush=True)
+    os._exit(0)
 if "app.worker" in args and os.environ.get("FAIL_WORKER"):
     os._exit(1)
 if "check_port.py" in args and os.environ.get("SKIP_PORT_CHECK"):
@@ -153,6 +157,7 @@ def test_detached_start_and_stop(tmp_path, data_dir, launch, bind_host):
     url_host = "[::1]" if bind_host == "::1" else bind_host
     assert f"Running: http://{url_host}:{port}" in result.stdout
     assert pid_files(data_dir) == ["api.pid", "worker.pid"]
+    assert len(list((data_dir / "run").glob("*.pid.owner"))) == 2
     # Logs and pid files belong next to the database, even when the path has an accent.
     assert {"logs", "run", "tmp", "vlm_annotate.db"} <= {p.name for p in data_dir.iterdir()}
     assert [p.name for p in tmp_path.iterdir() if p.name.startswith("donn")] == [data_dir.name]
@@ -163,6 +168,7 @@ def test_detached_start_and_stop(tmp_path, data_dir, launch, bind_host):
 
     assert launch("stop").returncode == 0
     assert not pid_files(data_dir)
+    assert not list((data_dir / "run").glob("*.pid.owner"))
     with pytest.raises(OSError):
         socket.create_connection((bind_host, int(port)), timeout=1).close()
 
@@ -240,17 +246,28 @@ def test_admin_password_from_the_pipeline(data_dir, launch, code_page):
     assert verify_password("password-2027", hashes["b@example.com"])
 
 
-@pytest.mark.parametrize("hidden", [True, False])
-def test_stop_preserves_unconfirmed_pid_and_handles_other_process(data_dir, launch, hidden):
+@pytest.mark.parametrize("case", ["hidden", "launch", "creation", "taskkill"])
+def test_stop_preserves_unconfirmed_pid_and_handles_other_process(data_dir, launch, case):
     run = data_dir / "run"
     run.mkdir(parents=True)
     (run / "api.pid").write_text("12345")
     (run / "worker.pid").write_text("12346")
-    line = "$null" if hidden else "'app.main:app'"
+    marker = "a" * 32
+    created = 638500000000000000
+    owner = dict(pid=12345, launch=marker, created=str(created))
+    (run / "api.pid.owner").write_text(json.dumps(owner))
+    if case == "launch":
+        marker = "b" * 32
+    if case == "creation":
+        created += 10000000
+    line = f"'python -X vlm_launch={marker} -m uvicorn app.main:app'"
+    if case == "hidden":
+        line = "$null"
     result = launch(
         command=(
             "function Get-CimInstance($Filter) { if ($Filter -eq 'ProcessId=12345') { "
-            f"[pscustomobject]@{{Name='cmd.exe'; CommandLine={line}}} }} }}; "
+            f"[pscustomobject]@{{Name='cmd.exe'; CommandLine={line}; "
+            f"CreationDate=[datetime]::new({created}, [DateTimeKind]::Utc)}} }} }}; "
             "function Get-Process { [pscustomobject]@{} | Add-Member ScriptMethod WaitForExit "
             "{ $false } -PassThru }; "
             "function cmd { [Console]::Error.WriteLine('attempted taskkill'); $global:LASTEXITCODE=1 }; "
@@ -259,8 +276,8 @@ def test_stop_preserves_unconfirmed_pid_and_handles_other_process(data_dir, laun
     )
     assert result.returncode != 0
     assert "Stopped (" not in result.stdout
-    assert ("attempted taskkill" in result.stderr) == (not hidden)
-    assert ("Cannot verify PID" if hidden else "Could not confirm termination") in result.stderr
+    assert ("attempted taskkill" in result.stderr) == (case == "taskkill")
+    assert ("Could not confirm termination" if case == "taskkill" else "Cannot verify PID") in result.stderr
     assert pid_files(data_dir) == ["api.pid"]
     (run / "api.pid").unlink()
 
@@ -314,3 +331,15 @@ def test_setup_checks_existing_venv(launch):
     )
     assert result.returncode == 0, result.stderr
     assert "Setup complete" in result.stdout
+
+
+@pytest.mark.parametrize("version", ["3.11", "3.15"])
+def test_setup_rejects_unsupported_existing_venv(launch, version):
+    result = launch(
+        command=r"scripts\setup.ps1 -SkipInstall -SkipFrontend",
+        TEST_VENV_VERSION=version,
+        PYTHON="missing-python.exe",
+    )
+    assert result.returncode != 0
+    assert "Existing .venv is incompatible" in result.stderr
+    assert "Applying database migrations" not in result.stdout

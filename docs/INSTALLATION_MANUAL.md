@@ -70,7 +70,7 @@ builds the UI. The pip calls are bounded (`--no-cache-dir --disable-pip-version-
 with no output; a failed `pip --upgrade pip` is a warning, not an error, and the lockfile install must succeed.
 The script uses the first `python` (Windows) or `python3` (macOS/Linux) on PATH. To use another one, set `PYTHON`
 to its path, for example `$env:PYTHON = "C:\Python314\python.exe"`.
-On Windows, setup checks and reuses the interpreter in an existing `.venv`. To switch versions, stop the application,
+Both setup scripts validate and reuse the interpreter in an existing `.venv` before installing packages or running migrations. To switch versions, stop the application,
 move `.venv` aside, then rerun setup with the desired `PYTHON`.
 Pass `-SkipInstall` (Windows) or `SKIP_INSTALL=1` (macOS/Linux) to skip the install step when `.venv` already
 matches `backend/requirements.lock.txt`. Then create the first administrator and start the app with
@@ -171,6 +171,14 @@ migration for the new API instance to answer `/api/v1/health` and checks that th
 In the foreground, if either process exits, the launcher stops the other and exits with an error.
 After a detached start returns, the processes run independently. Use `stop` to shut them down.
 `stop` waits for an ongoing startup to finish before checking the process IDs.
+Each numeric PID file has a companion `.pid.owner` file with the launch identifier and process creation time.
+The launcher checks both before stopping a running service. If verification fails, it reports an error and keeps
+the record. Check the process and permissions before retrying. Do not copy the files between deployments.
+
+**Upgrading an existing installation** — Stop running services with the previous launcher before updating.
+A live process started by an older version has no matching ownership record. If you already updated, use
+the original launcher for that deployment to shut it down after verifying its identity.
+
 If a process survives, the launcher reports an error and keeps its PID file. On Windows, if the launcher cannot
 verify a process, retry `stop` with the same account and elevation level used for `start`. Check the worker has
 exited before restarting.

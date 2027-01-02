@@ -16,16 +16,26 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 echo "VLM Annotate setup - $ROOT"
 
+VENV_PY="$ROOT/.venv/bin/python"
 PYTHON_BIN="${PYTHON:-python3}"
-if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
-  echo "Python not found. Install Python 3.12+ and retry." >&2
+if [ -e "$VENV_PY" ] || [ -L "$VENV_PY" ]; then
+  PYTHON_BIN="$VENV_PY"
+  if [ ! -x "$PYTHON_BIN" ]; then
+    echo "Existing .venv cannot run Python. Move it aside and rerun setup." >&2
+    exit 1
+  fi
+elif ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
+  echo "Python not found. Install Python 3.12-3.14 and retry." >&2
   exit 1
 fi
-if ! "$PYTHON_BIN" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 12) else 1)'; then
-  echo "Python 3.12+ required (found $("$PYTHON_BIN" --version))." >&2
+if ! "$PYTHON_BIN" -c 'import sys; sys.exit(0 if (3, 12) <= sys.version_info[:2] < (3, 15) else 1)'; then
+  echo "Python 3.12-3.14 required. Check $PYTHON_BIN." >&2
+  if [ "$PYTHON_BIN" = "$VENV_PY" ]; then
+    echo "Existing .venv is incompatible. Move it aside and rerun setup." >&2
+  fi
   exit 1
 fi
-echo "Python $("$PYTHON_BIN" --version) OK"
+echo "$("$PYTHON_BIN" --version) OK"
 
 if [ "${SKIP_FRONTEND:-0}" != "1" ]; then
   if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
@@ -35,11 +45,10 @@ if [ "${SKIP_FRONTEND:-0}" != "1" ]; then
   node scripts/check_node_version.cjs
 fi
 
-if [ ! -x ".venv/bin/python" ]; then
+if [ ! -x "$VENV_PY" ]; then
   echo "Creating .venv ..."
   "$PYTHON_BIN" -m venv .venv
 fi
-VENV_PY="$ROOT/.venv/bin/python"
 
 if [ "${SKIP_INSTALL:-0}" != "1" ]; then
   echo "Installing backend dependencies ..."
