@@ -19,7 +19,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
-Set-Location $root
+Set-Location -LiteralPath $root
 
 Write-Host "VLM Annotate setup - $root"
 
@@ -38,7 +38,7 @@ $pythonHelp = "Install Python 3.14 (winget install -e --id Python.Python.3.14) a
 if ($reuseVenv) {
     $pythonHelp = "Existing .venv is incompatible. Move it aside and rerun setup with Python 3.12-3.14."
 }
-if (-not (Get-Command $python -ErrorAction SilentlyContinue)) {
+if (-not (Test-Path -LiteralPath $python -PathType Leaf) -and -not (Get-Command $python -ErrorAction SilentlyContinue)) {
     Stop-Setup "Python not found ($python). $pythonHelp"
 }
 $pythonVersion = & $python -c "import sys; print('%d.%d' % sys.version_info[:2])"
@@ -87,7 +87,7 @@ if (-not $SkipInstall) {
 }
 
 Write-Host "Applying database migrations ..."
-Push-Location (Join-Path $root "backend")
+Push-Location -LiteralPath (Join-Path $root "backend")
 & $venvPython -m alembic upgrade head
 $alembicExit = $LASTEXITCODE
 Pop-Location
@@ -102,7 +102,7 @@ if ($alembicExit -ne 0) {
 
 if (-not $SkipFrontend) {
     Write-Host "Installing and building the frontend ..."
-    Push-Location (Join-Path $root "frontend")
+    Push-Location -LiteralPath (Join-Path $root "frontend")
     npm ci
     if ($LASTEXITCODE -ne 0) { Pop-Location; Stop-Setup "npm ci failed" }
     npm run build

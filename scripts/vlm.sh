@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # VLM Annotate - start / stop / first admin (macOS / Linux).
 #
-#   scripts/vlm.sh start [--env-file F] [--host H] [--port P] [--detach] [--open-local]
-#   scripts/vlm.sh stop  [--env-file F]
+#   scripts/vlm.sh start [--env-file F] [--host H] [--port P] [--detach] [--open-local] [--lock-timeout S]
+#   scripts/vlm.sh stop  [--env-file F] [--lock-timeout S]
 #   scripts/vlm.sh admin [--env-file F] [--email E] [--name N] [--password-stdin]
 #
 # The data source (database + uploads + logs) is chosen by VLM_DATA_DIR, from the
@@ -18,12 +18,13 @@ PY="$ROOT/.venv/bin/python"
 usage() {
   cat <<'USAGE'
 Usage:
-  scripts/vlm.sh start [--env-file F] [--host H] [--port P] [--detach] [--open-local]
+  scripts/vlm.sh start [--env-file F] [--host H] [--port P] [--detach] [--open-local] [--lock-timeout S]
       Migrate the database, then run the API (default 127.0.0.1:8000) and the worker.
       Foreground: logs stream here, Ctrl+C stops both. --detach: leave them running.
       --open-local: explicit development-only opt-out (VLM_AUTH_REQUIRED=false).
-  scripts/vlm.sh stop  [--env-file F]
+  scripts/vlm.sh stop  [--env-file F] [--lock-timeout S]
       Wait for any pending start, then stop the API and worker of that data source.
+      --lock-timeout sets the wait for stop or foreground cleanup (default 120 seconds).
   scripts/vlm.sh admin [--env-file F] [--email E] [--name N] [--password-stdin]
       Migrate the database, then create an administrator (prompts for missing values).
 
@@ -42,12 +43,17 @@ case "$CMD" in
   *) usage >&2; exit 1 ;;
 esac
 
+LOCK_TIMEOUT=120
 ENV_FILE="" HOST="127.0.0.1" PORT="8000" DETACH=0 OPEN_LOCAL=0
 PASS=()
 while [ $# -gt 0 ]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --env-file) [ $# -ge 2 ] || die "--env-file needs a value"; ENV_FILE="$2"; shift 2 ;;
+    --lock-timeout)
+      [ "$CMD" != admin ] && [ $# -ge 2 ] && [[ "$2" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$2" -le 86400 ] ||
+        die "--lock-timeout requires 1-86400 seconds for start or stop"
+      LOCK_TIMEOUT="$2"; shift 2 ;;
     --host|--port|--detach|--open-local)
       [ "$CMD" = start ] || die "$1 is only valid for 'start'"
       case "$1" in
@@ -180,20 +186,12 @@ alive() {
   local pid="$1" module="$2" file="$3" marker="" saved="" stamp="" STARTED COMMAND_LINE
   [ -n "$pid" ] || return 1
   inspect_process "$pid" || return $?
-  if [ "${4:-}" = publish ]; then
-    marker="$INSTANCE"
-  else
-    [ -f "$file.owner" ] && [ ! -L "$file.owner" ] || return 2
-    read -r saved marker stamp 2>/dev/null <"$file.owner" || return 2
-    [[ "$saved" = "$pid" && "$stamp" = "$STARTED" && "$marker" =~ ^[0-9a-f]{32}$ ]] || return 2
-    # The foreground loop must not start supervising a replacement launch.
-    [ -z "${4:-}" ] || [ "$marker" = "$4" ] || return 2
-  fi
+  [ -f "$file.owner" ] && [ ! -L "$file.owner" ] || return 2
+  read -r saved marker stamp 2>/dev/null <"$file.owner" || return 2
+  [[ "$saved" = "$pid" && "$stamp" = "$STARTED" && "$marker" =~ ^[0-9a-f]{32}$ ]] || return 2
+  # The foreground loop must not start supervising a replacement launch.
+  [ -z "${4:-}" ] || [ "$marker" = "$4" ] || return 2
   [[ " $COMMAND_LINE " = *" -X vlm_launch=$marker -m $module "* ]] || return 2
-  if [ "${4:-}" = publish ]; then
-    [ ! -L "$file.owner" ] || return 2
-    printf '%s %s %s\n' "$pid" "$marker" "$STARTED" >"$file.owner" || return 2
-  fi
   return 0
 }
 
@@ -302,17 +300,26 @@ cleanup() {
 enter_lock() {
   mkdir -p "$RUN_DIR"
   exec 9>"$RUN_DIR/start.lock"
-  "$PY" - "$1" <<'PYLOCK'
+  "$PY" - "$1" "$LOCK_TIMEOUT" <<'PYLOCK'
 import fcntl
 import sys
+import time
 
-try:
-    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
-except BlockingIOError:
-    if sys.argv[1] == "start":
-        sys.exit("error: another start or stop is in progress for this data dir")
-    print("Waiting for the current start or stop to finish...", file=sys.stderr)
-    fcntl.flock(9, fcntl.LOCK_EX)
+deadline = time.monotonic() + int(sys.argv[2])
+waiting = False
+while True:
+    try:
+        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        break
+    except BlockingIOError:
+        if sys.argv[1] == "start":
+            sys.exit("error: another start or stop is in progress for this data dir")
+        if not waiting:
+            print("Waiting for the current start or stop to finish...", file=sys.stderr)
+            waiting = True
+        if time.monotonic() >= deadline:
+            sys.exit(f"error: timed out after {sys.argv[2]} seconds waiting for the launcher lock")
+        time.sleep(0.1)
 PYLOCK
   LOCK_HELD=1
 }
@@ -353,13 +360,14 @@ case "$CMD" in
     API_CHILD="" WORKER_CHILD="" TAIL_PID=""
     trap cleanup EXIT
     trap 'exit 1' INT TERM
-    nohup "$PY" -X "vlm_launch=$INSTANCE" -m uvicorn app.main:app --host "$HOST" --port "$PORT" \
-      --header "X-VLM-Instance:$INSTANCE" 9>&- >>"$LOG_DIR/api.log" 2>&1 </dev/null &
+    # Each child retains the lock until both records are published and exec closes fd 9.
+    nohup "$PY" "$ROOT/scripts/launch_posix.py" "$API_PID" "$PY" "$INSTANCE" \
+      uvicorn app.main:app --host "$HOST" --port "$PORT" \
+      --header "X-VLM-Instance:$INSTANCE" >>"$LOG_DIR/api.log" 2>&1 </dev/null &
     API_CHILD=$!
-    echo "$API_CHILD" >"$API_PID"
-    nohup "$PY" -X "vlm_launch=$INSTANCE" -m app.worker --loop 9>&- >>"$LOG_DIR/worker.log" 2>&1 </dev/null &
+    nohup "$PY" "$ROOT/scripts/launch_posix.py" "$WORKER_PID" "$PY" "$INSTANCE" \
+      app.worker --loop >>"$LOG_DIR/worker.log" 2>&1 </dev/null &
     WORKER_CHILD=$!
-    echo "$WORKER_CHILD" >"$WORKER_PID"
     case "$HOST" in
       *:*) URL="http://[$HOST]:$PORT" ;;
       *) URL="http://$HOST:$PORT" ;;
@@ -375,11 +383,14 @@ case "$CMD" in
         tail -n 15 "$LOG_DIR/api.log" "$LOG_DIR/worker.log" >&2
         exit 1
       fi
-      if [ "$ready" = 1 ]; then break; fi
+      if [ "$ready" = 1 ] && [ "$(read_launch "$WORKER_PID")" = "$INSTANCE" ] &&
+         [ "$(read_pid "$WORKER_PID")" = "$WORKER_CHILD" ]; then
+        break
+      fi
       sleep 0.5
     done
-    alive "$API_CHILD" uvicorn "$API_PID" publish || die "cannot verify API identity"
-    alive "$WORKER_CHILD" app.worker "$WORKER_PID" publish || die "cannot verify worker identity"
+    alive "$API_CHILD" uvicorn "$API_PID" "$INSTANCE" || die "cannot verify API identity"
+    alive "$WORKER_CHILD" app.worker "$WORKER_PID" "$INSTANCE" || die "cannot verify worker identity"
     LOCK_HELD=0
     exec 9>&-
     if [ "$DETACH" = 1 ]; then

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import socket
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -542,3 +544,35 @@ def test_initial_owner_write_failure_prevents_process_creation(data_dir, launch)
     assert "owner write failed" in result.stderr
     assert "unexpected start" not in result.stderr
     assert not list((data_dir / "run").glob("*.pid*"))
+
+
+@pytest.mark.parametrize("pid", [0, 12345])
+def test_incomplete_launch_preserved_for_original_account(data_dir, launch, pid):
+    run = data_dir / "run"
+    run.mkdir(parents=True)
+    owner = run / "worker.pid.owner"
+    record = dict(pid=pid, pending=not pid, launch="a" * 32, created="638500000000000000")
+    record["context"] = "S-1-0-0:False"
+    owner.write_text(json.dumps(record))
+    try:
+        for args in [("stop",), ("start", "-Detach", "-Port", "0")]:
+            result = launch(*args)
+            assert result.returncode != 0
+            assert "Cannot verify incomplete launch" in result.stderr
+            assert json.loads(owner.read_text()) == record
+    finally:
+        owner.unlink(missing_ok=True)
+
+
+def test_setup_in_repository_with_brackets(tmp_path, launch):
+    root = tmp_path / "Projet [test] (1)"
+    (root / "scripts").mkdir(parents=True)
+    (root / "backend").mkdir()
+    setup = root / "scripts/setup.ps1"
+    shutil.copy(ROOT / "scripts/setup.ps1", setup)
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", root / ".venv"], check=True)
+    (root / "backend/alembic.py").write_text("print('migration invoked')")
+    result = launch(command="& $env:SETUP_SCRIPT -SkipInstall -SkipFrontend", SETUP_SCRIPT=str(setup))
+    assert result.returncode == 0, result.stderr
+    assert "migration invoked" in result.stdout
+    assert "Setup complete" in result.stdout

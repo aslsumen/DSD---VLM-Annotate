@@ -26,7 +26,7 @@ def launch(tmp_path):
     (tmp_path / "backend").symlink_to(ROOT / "backend", target_is_directory=True)
     scripts = tmp_path / "scripts"
     scripts.mkdir()
-    for name in ("vlm.sh", "check_port.py"):
+    for name in ("vlm.sh", "check_port.py", "launch_posix.py"):
         shutil.copy(ROOT / "scripts" / name, scripts)
     python = tmp_path / ".venv/bin/python"
     python.parent.mkdir(parents=True)
@@ -56,7 +56,15 @@ def launch(tmp_path):
         VLM_AUTO_CREATE_SCHEMA="false",
     )
 
-    def run(*args, fail_worker=False, stderr=subprocess.PIPE, block_pid=""):
+    def run(*args, fail_worker=False, stderr=subprocess.PIPE, block_pid="", background=False):
+        if background:
+            return subprocess.Popen(
+                ["bash", str(scripts / "vlm.sh"), *args],
+                env=env,
+                start_new_session=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
         if block_pid:
             # Isolate the launcher's process group so the test can detect and
             # clean up even children whose PID was never written.
@@ -446,3 +454,43 @@ def test_inspection_failure_can_be_retried_after_recovery(tmp_path, launch):
         shim.unlink()
     assert launch("stop").returncode == 0
     assert not list((tmp_path / "run").glob("*.pid*"))
+
+
+def test_stop_lock_timeout_preserves_records(tmp_path, launch):
+    import fcntl
+
+    run = tmp_path / "run"
+    run.mkdir()
+    pid = run / "api.pid"
+    pid.write_text("99999999")
+    with (run / "start.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        result = launch("stop", "--lock-timeout", "1")
+    assert result.returncode != 0
+    assert "timed out" in result.stderr
+    assert pid.read_text() == "99999999"
+
+
+def test_recover_after_launcher_killed_before_readiness(tmp_path, launch):
+    # Pause the parent at the first probe while both real services initialize.
+    script = tmp_path / "scripts/vlm.sh"
+    script.write_text(script.read_text().replace("api_ready() {", 'api_ready() { kill -STOP "$$"'))
+    port = free_port()
+    run = tmp_path / "run"
+    with launch("start", "--detach", "--port", port, background=True) as parent:
+        try:
+            deadline = time.monotonic() + 30
+            while len(list(run.glob("*.pid"))) != 2:
+                assert parent.poll() is None and time.monotonic() < deadline
+                time.sleep(0.05)
+            parent.kill()
+            parent.wait(timeout=5)
+            assert len(list(run.glob("*.pid.owner"))) == 2
+            result = launch("stop")
+            assert result.returncode == 0, result.stderr
+            assert not list(run.glob("*.pid*"))
+            with socket.socket() as sock:
+                sock.bind(("127.0.0.1", int(port)))
+        finally:
+            with suppress(ProcessLookupError):
+                os.killpg(parent.pid, signal.SIGKILL)

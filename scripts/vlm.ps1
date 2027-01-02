@@ -113,6 +113,18 @@ function Write-Record($path, $value) {
 $apiEntry = "uvicorn app.main:app"
 $workerEntry = "app.worker --loop"
 
+# Until child identities are recorded, an account with less visibility can
+# mistake an inaccessible process for an absent one.
+function Get-LaunchContext {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+        $admin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        return "$($identity.User.Value):$admin"
+    }
+    finally { $identity.Dispose() }
+}
+
 function Get-LaunchProcesses($file, $entry, [int]$id, $expectedLaunch) {
     $ownerFile = "$file.owner"
     $owner = $null
@@ -122,6 +134,9 @@ function Get-LaunchProcesses($file, $entry, [int]$id, $expectedLaunch) {
             ($owner.pid -notmatch '^[1-9][0-9]{0,8}$' -and !($owner.pending -eq $true -and $owner.pid -eq 0)) -or
             ($id -and $owner.pid -ne $id)) {
             throw "Cannot verify PID $id. Invalid launch record $ownerFile."
+        }
+        if (!$owner.children -and $owner.context -and $owner.context -ne (Get-LaunchContext)) {
+            throw "Cannot verify incomplete launch. Retry with the original Windows account and elevation level."
         }
         $id = [int]$owner.pid
     }
@@ -212,13 +227,14 @@ function Stop-All($launch) {
 function Start-Logged($pidFile, $log, $entry, $options, $launch) {
     # The lock is held and any old records have already been checked.
     [IO.File]::Delete($pidFile)
-    $owner = @{ pid = 0; pending = $true; launch = $launch; created = [datetime]::UtcNow.Ticks.ToString() }
+    $context = Get-LaunchContext
+    $owner = @{ context = $context; pid = 0; pending = $true; launch = $launch; created = [datetime]::UtcNow.Ticks.ToString() }
     Write-Record "$pidFile.owner" ($owner | ConvertTo-Json -Compress)
     $line = "/c `"`"$py`" -X vlm_launch=$launch -m $entry $options >> `"$log`" 2>&1`""
     $p = Start-Process -FilePath cmd.exe -ArgumentList $line -WindowStyle Hidden -PassThru
     $child = Get-CimInstance Win32_Process -Filter "ProcessId=$($p.Id)" -ErrorAction Stop
     if (-not $child.CreationDate -or $p.HasExited) { throw "failed to start $entry" }
-    $owner = @{ pid = $p.Id; launch = $launch; created = $child.CreationDate.ToUniversalTime().Ticks.ToString() }
+    $owner = @{ context = $context; pid = $p.Id; launch = $launch; created = $child.CreationDate.ToUniversalTime().Ticks.ToString() }
     Write-Record "$pidFile.owner" ($owner | ConvertTo-Json -Compress)
     Write-Record $pidFile $p.Id
     return $p
