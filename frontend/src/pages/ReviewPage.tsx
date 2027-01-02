@@ -87,8 +87,8 @@ const SHORTCUTS = [
 
 // Frame-accurate videos only. Matched by physical key (event.code), so they work on any layout.
 const FRAME_SHORTCUTS = [
-  [", / .", "-1f / +1f (Shift: 10 frames)"],
-  ["← / →", "-1f / +1f while the video has focus (Shift: 10 frames)"],
+  [", / .", "Previous / next frame (-1f / +1f; Shift: 10 frames)"],
+  ["← / →", "Previous / next frame (-1f / +1f) while the video has focus (Shift: 10 frames)"],
   ["[", "Set Start to the current frame"],
   ["]", "Set End (last included frame) to the current frame"],
 ] as const;
@@ -301,7 +301,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   const draft = selected ? drafts.get(draftKey(selected.id)) : undefined;
   const missingTag = Boolean(snapshot?.candidate.annotation && !snapshot.etag);
   const conflict = draft?.conflict || (snapshot && !missingTag && draft && draft.base !== snapshot.etag
-    ? "This decision changed since you started editing. Your edits are still here." : "");
+    ? "This decision changed since you started editing." : "");
   const unavailable = !snapshot || missingTag || Boolean(detailError);
 
   const bounds = selected ? finalBounds(selected) : { start: 0, end: 0 };
@@ -327,10 +327,10 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
   })();
   const inputError = "error" in interval ? interval.error : "";
   const note = draft?.note ?? selected?.annotation?.note ?? "";
+  const noteChanged = note !== (selected?.annotation?.note ?? "");
   const boundsChanged = !("error" in interval) && (interval.range && boundsFrames
     ? interval.range.first !== boundsFrames.first || interval.range.last !== boundsFrames.last
     : interval.start !== bounds.start || interval.end !== bounds.end);
-  const dirty = draft && ("error" in interval || boundsChanged || note !== (selected?.annotation?.note ?? ""));
   // The frames the editor currently shows, falling back to the saved ones for unreadable text.
   const curRange: FrameRange | null = fm && boundsFrames
     ? { first: parseFrame(startText, fm) ?? boundsFrames.first, last: parseFrame(endText, fm) ?? boundsFrames.last }
@@ -863,7 +863,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
           title={hidden > 0 ? `Showing ${candidates.length} of ${search.candidates_total} candidates` : "Some candidates may be missing"}
         >
           {partialError
-            ? `${partialLoadMessage(partialError)} The ones shown can be reviewed. `
+            ? `${partialLoadMessage(friendlyReviewError(partialError))} The ones shown can be reviewed. `
             : "The search found more candidates after this list was loaded. "}
           <button type="button" className="btn btn-secondary btn-sm" disabled={data.loading} onClick={data.reload}>
             {data.loading ? "Loading…" : partialError ? "Retry" : "Refresh"}
@@ -1328,7 +1328,7 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
                     </div>
                   ))}
                   <div className="bounds__len muted small tabular">
-                    {!inputError && <>{dirty ? "Unsaved bounds" : decided ? "Saved bounds" : "Bounds"} · {formatTimestamp(startValue)}–{formatTimestamp(endValue)} · {fm && curRange ? frameCountLabel(curRange, fm) : `length ${(endValue - startValue).toFixed(1)} s`}</>}
+                    {!inputError && <>{boundsChanged ? "Unsaved bounds" : decided ? "Saved bounds" : "Bounds"} · {formatTimestamp(startValue)}–{formatTimestamp(endValue)} · {fm && curRange ? frameCountLabel(curRange, fm) : `length ${(endValue - startValue).toFixed(1)} s`}{noteChanged ? " · Unsaved note" : ""}</>}
                   </div>
                 </div>
                 {inputError ? <div id="review-interval-error" role="alert" className="field-error">{inputError}</div> : null}

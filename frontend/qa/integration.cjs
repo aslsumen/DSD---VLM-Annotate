@@ -877,8 +877,15 @@ async function datasetLifecycle(s, p, fixture) {
   await p.getByText(/Saved bounds · /).waitFor();
   const savedNote = await note(p).inputValue();
   await note(p).fill(savedNote + ' draft');
-  await p.getByText(/Unsaved bounds · /).waitFor();
+  await p.getByText(/ · Unsaved note/).waitFor();
+  assert.equal(await p.getByText(/Unsaved bounds/).count(),0);
   await note(p).fill(savedNote);
+  await p.getByText(/Saved bounds · /).waitFor();
+  assert.equal(await p.getByText(/Unsaved note/).count(),0);
+  await field(p,'start').fill(String(start * FPS + 1));
+  await p.getByText(/Unsaved bounds · /).waitFor();
+  assert.equal(await p.getByText(/Unsaved note/).count(),0);
+  await field(p,'start').fill(String(start * FPS));
   await p.getByText(/Saved bounds · /).waitFor();
   assert.equal(await p.getByText(/ · Stored preview /).innerText(),preview);
   await p.getByRole('button',{name:'Source video',exact:true}).click();
