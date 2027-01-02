@@ -1,7 +1,7 @@
 # VLM Annotate - start / stop / first admin (Windows PowerShell 5.1+).
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\vlm.ps1 start [-EnvFile F] [-BindHost H] [-Port P] [-Detach] [-OpenLocal]
-#   powershell -ExecutionPolicy Bypass -File scripts\vlm.ps1 stop  [-EnvFile F]
+#   powershell -ExecutionPolicy Bypass -File scripts\vlm.ps1 stop  [-EnvFile F] [-LockTimeoutSeconds N]
 #   powershell -ExecutionPolicy Bypass -File scripts\vlm.ps1 admin [-EnvFile F] [-Email E] [-Name N] [-PasswordStdin]
 #
 # Same behaviour as scripts/vlm.sh. The data source (database + uploads + logs) is
@@ -16,6 +16,7 @@ param(
     [string]$EnvFile,
     [string]$BindHost = "127.0.0.1",
     [int]$Port = 8000,
+    [ValidateRange(1, 86400)][int]$LockTimeoutSeconds = 120,
     [switch]$Detach,
     [switch]$OpenLocal,
     [string]$Email,
@@ -28,7 +29,7 @@ param(
 $ErrorActionPreference = "Stop"
 if ($Command -notin @("start", "stop", "admin")) {
     Write-Host "Usage: vlm.ps1 start [-EnvFile F] [-BindHost H] [-Port P] [-Detach] [-OpenLocal]"
-    Write-Host "       vlm.ps1 stop  [-EnvFile F]"
+    Write-Host "       vlm.ps1 stop  [-EnvFile F] [-LockTimeoutSeconds N]"
     Write-Host "       vlm.ps1 admin [-EnvFile F] [-Email E] [-Name N] [-PasswordStdin]"
     Write-Host "-EnvFile selects another env file instead of the repository .env;"
     Write-Host "VLM_DATA_DIR inside it moves the database, uploads and logs."
@@ -97,25 +98,48 @@ function Read-Pid($file) {
 
 # Windows reuses pids and stop is forced: check that the pid still is our process. Its
 # command line is hidden ($null) when it was started as another user or as administrator.
-function Test-Alive([int]$id, [string]$module, $file) {
-    if ($id -eq 0) { return $false }
-    $p = Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction Stop
-    if (-not $p -or $p.Name -ne "cmd.exe") { return $false }
-    if ([string]::IsNullOrWhiteSpace($p.CommandLine)) {
-        throw "Cannot verify PID $id. Retry as the user who started VLM Annotate."
-    }
-    if (-not $p.CommandLine.Contains($module)) { return $false }
+function Get-LaunchProcesses($file, [string]$module, [int]$id, $expectedLaunch) {
     $ownerFile = "$file.owner"
-    if (-not (Test-Path -LiteralPath $ownerFile -PathType Leaf)) {
-        throw "Cannot verify PID $id. Missing launch record $ownerFile."
+    $owner = $null
+    if (Test-Path -LiteralPath $ownerFile -PathType Leaf) {
+        $owner = Get-Content -LiteralPath $ownerFile -Raw | ConvertFrom-Json
+        if ($owner.launch -notmatch '^[0-9a-f]{32}$' -or $owner.created -notmatch '^[0-9]{1,19}$' -or
+            $owner.pid -notmatch '^[1-9][0-9]{0,8}$' -or ($id -and $owner.pid -ne $id)) {
+            throw "Cannot verify PID $id. Invalid launch record $ownerFile."
+        }
+        $id = [int]$owner.pid
     }
-    $owner = Get-Content -LiteralPath $ownerFile -Raw | ConvertFrom-Json
-    if ($owner.pid -ne $id -or $owner.launch -notmatch '^[0-9a-f]{32}$' -or
-        -not $p.CommandLine.Contains(" -X vlm_launch=$($owner.launch) -m ") -or
-        -not $p.CreationDate -or $p.CreationDate.ToUniversalTime().Ticks.ToString() -ne $owner.created) {
-        throw "Cannot verify PID $id. Launch identity or creation time changed."
+    if (-not $id) { return }
+    if ($expectedLaunch -and $owner.launch -ne $expectedLaunch) {
+        throw "Cannot verify PID $id. Launch changed during cleanup."
     }
-    return $true
+
+    $entry = if ($module -eq "app.worker") { "app.worker --loop" } else { "uvicorn app.main:app" }
+    $marker = " -X vlm_launch=$($owner.launch) -m $entry"
+    $p = Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction Stop
+    if ($p -and $p.Name -eq "cmd.exe") {
+        if ([string]::IsNullOrWhiteSpace($p.CommandLine)) {
+            throw "Cannot verify PID $id. Retry as the user who started VLM Annotate."
+        }
+        if ($p.CommandLine.Contains($module)) {
+            if (-not $owner) { throw "Cannot verify PID $id. Missing launch record $ownerFile." }
+            if (-not $p.CommandLine.Contains($marker) -or -not $p.CreationDate -or
+                $p.CreationDate.ToUniversalTime().Ticks.ToString() -ne $owner.created) {
+                throw "Cannot verify PID $id. Launch identity or creation time changed."
+            }
+            $p
+        }
+    }
+
+    # The venv redirector and interpreter can both outlive cmd.exe. The API
+    # and worker share a launch ID, so match the exact module as well.
+    if ($owner) {
+        Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction Stop |
+            Where-Object {
+                $_.CommandLine -and ($_.CommandLine + " ").Contains("$marker ") -and
+                $_.CreationDate -and $_.CreationDate.ToUniversalTime().Ticks -ge [long]$owner.created
+            }
+    }
 }
 
 function Stop-Tree([int]$id) {
@@ -127,18 +151,28 @@ function Stop-Tree([int]$id) {
     }
 }
 
-function Stop-One($file, [string]$module, [int]$id) {
-    if ($id -eq 0 -or (Read-Pid $file) -ne $id) { return }
-    if (Test-Alive $id $module $file) { Stop-Tree $id }
-    Remove-Item -LiteralPath $file -Force
-    if (Test-Path -LiteralPath "$file.owner") { Remove-Item -LiteralPath "$file.owner" -Force }
+function Stop-One($file, [string]$module, [int]$id, $launch) {
+    $current = Read-Pid $file
+    if ($launch -and (-not $id -or $current -ne $id)) { return }
+    $members = @(Get-LaunchProcesses $file $module $current $launch)
+    $memberIds = @($members | ForEach-Object { $_.ProcessId })
+    foreach ($member in $members) {
+        # taskkill /T already includes the descendants of each live root.
+        if ($memberIds -notcontains $member.ParentProcessId) { Stop-Tree $member.ProcessId }
+    }
+    if (Get-LaunchProcesses $file $module $current $launch) {
+        throw "Processes still running for $file"
+    }
+    foreach ($path in $file, "$file.owner") {
+        if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+    }
 }
 
-function Stop-All([int]$apiId, [int]$workerId) {
+function Stop-All([int]$apiId, [int]$workerId, $launch) {
     $failures = @()
-    try { Stop-One $apiPid "app.main:app" $apiId }
+    try { Stop-One $apiPid "app.main:app" $apiId $launch }
     catch { $failures += $_.Exception.Message }
-    try { Stop-One $workerPid "app.worker" $workerId }
+    try { Stop-One $workerPid "app.worker" $workerId $launch }
     catch { $failures += $_.Exception.Message }
     if ($failures) { throw ($failures -join [Environment]::NewLine) }
 }
@@ -154,7 +188,9 @@ function Start-Logged($pidFile, $log, $pyArgs, $launch) {
         Set-Content -LiteralPath "$pidFile.owner" -Value ($owner | ConvertTo-Json -Compress)
     }
     catch {
-        if (-not $p.HasExited) { Stop-Tree $p.Id }
+        $writeError = $_.Exception.Message
+        try { if (-not $p.HasExited) { Stop-Tree $p.Id } }
+        catch { throw "$writeError Cleanup of PID $($p.Id) failed: $($_.Exception.Message)" }
         Remove-Item -LiteralPath $pidFile, "$pidFile.owner" -Force -ErrorAction SilentlyContinue
         throw
     }
@@ -165,6 +201,7 @@ function Start-Logged($pidFile, $log, $pyArgs, $launch) {
 # waits until the launcher has written its pid files or cleaned up.
 function Enter-Lock([switch]$Wait) {
     New-Item -ItemType Directory -Force -Path $runDir | Out-Null
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     $waiting = $false
     while ($true) {
         try { return [System.IO.File]::Open((Join-Path $runDir "start.lock"), "OpenOrCreate", "ReadWrite", "None") }
@@ -172,6 +209,10 @@ function Enter-Lock([switch]$Wait) {
             # Only sharing and lock violations are transient.
             if (($_.Exception.HResult -band 0xffff) -notin 32, 33) { throw }
             if (-not $Wait) { Stop-Script "another start or stop is in progress for this data dir" }
+            # A foreground supervisor must still finish its own cleanup.
+            if ($Command -eq "stop" -and $timer.Elapsed.TotalSeconds -ge $LockTimeoutSeconds) {
+                throw "Timed out after $LockTimeoutSeconds seconds waiting for $runDir\start.lock. Check for an ongoing migration."
+            }
             if (-not $waiting) { [Console]::Error.WriteLine("Waiting for the current start or stop to finish...") }
             $waiting = $true
             Start-Sleep -Milliseconds 200
@@ -276,7 +317,7 @@ try {
         }
         "stop" {
             $lock = Enter-Lock -Wait
-            Stop-All (Read-Pid $apiPid) (Read-Pid $workerPid)
+            Stop-All
             Write-Host "Stopped (data dir: $dataDir)"
         }
         "start" {
@@ -290,7 +331,7 @@ try {
             }
             if ($info.token) { Write-Host "Warning: VLM_API_TOKEN is set; browsers cannot stream media under the static token (R-18)." }
             Write-Host "Adapter: $($info.adapter)"
-            if ((Test-Alive (Read-Pid $apiPid) "app.main:app" $apiPid) -or (Test-Alive (Read-Pid $workerPid) "app.worker" $workerPid)) {
+            if ((Get-LaunchProcesses $apiPid "app.main:app" (Read-Pid $apiPid)) -or (Get-LaunchProcesses $workerPid "app.worker" (Read-Pid $workerPid))) {
                 Stop-Script "already running for this data dir (pid files in $runDir); only one worker may run per GPU machine. Stop it first: $stopCmd"
             }
             & $py (Join-Path $root "scripts\check_port.py") $BindHost $Port
@@ -345,7 +386,7 @@ try {
             finally {
                 if (-not $keepRunning) {
                     if (-not $lock) { $lock = Enter-Lock -Wait }
-                    Stop-All $(if ($api) { $api.Id } else { 0 }) $(if ($worker) { $worker.Id } else { 0 })
+                    Stop-All $(if ($api) { $api.Id } else { 0 }) $(if ($worker) { $worker.Id } else { 0 }) $instance
                 }
             }
         }

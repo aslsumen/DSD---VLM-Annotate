@@ -266,7 +266,7 @@ def test_stop_preserves_unconfirmed_pid_and_handles_other_process(data_dir, laun
     result = launch(
         command=(
             "function Get-CimInstance($Filter) { if ($Filter -eq 'ProcessId=12345') { "
-            f"[pscustomobject]@{{Name='cmd.exe'; CommandLine={line}; "
+            f"[pscustomobject]@{{Name='cmd.exe'; ProcessId=12345; ParentProcessId=1; CommandLine={line}; "
             f"CreationDate=[datetime]::new({created}, [DateTimeKind]::Utc)}} }} }}; "
             "function Get-Process { [pscustomobject]@{} | Add-Member ScriptMethod WaitForExit "
             "{ $false } -PassThru }; "
@@ -343,3 +343,89 @@ def test_setup_rejects_unsupported_existing_venv(launch, version):
     assert result.returncode != 0
     assert "Existing .venv is incompatible" in result.stderr
     assert "Applying database migrations" not in result.stdout
+
+
+@pytest.mark.parametrize("role", ["api", "worker"])
+def test_stop_after_wrapper_exits(data_dir, launch, role):
+    port = free_port()
+    result = launch("start", "-Detach", "-Port", port)
+    assert result.returncode == 0, result.stderr
+    pid_file = data_dir / "run" / f"{role}.pid"
+    wrapper = int(pid_file.read_text())
+    tag = json.loads((data_dir / "run" / f"{role}.pid.owner").read_text())["launch"]
+    entry = "app.worker" if role == "worker" else "uvicorn app.main:app"
+    # Hold handles to the real interpreters. Terminate only cmd.exe.
+    result = launch(
+        command=(
+            "$ErrorActionPreference='Stop'; "
+            "$children = @(Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
+            f"Where-Object {{ $_.CommandLine -like '* -X vlm_launch={tag} -m {entry} *' }} | "
+            "ForEach-Object { Get-Process -Id $_.ProcessId }); "
+            "if (!$children.Count) { throw 'no Python child' }; "
+            "foreach ($child in $children) { [void]$child.Handle }; "
+            "try { "
+            f"$wrapper = Get-Process -Id {wrapper}; $wrapper.Kill(); $wrapper.WaitForExit(); "
+            "foreach ($child in $children) { if ($child.HasExited) { throw 'child exited early' } }; "
+            r"scripts\vlm.ps1 stop; "
+            "foreach ($child in $children) { if (!$child.WaitForExit(3000)) { throw 'orphan' } } "
+            "} finally { foreach ($child in $children) { if (!$child.HasExited) { $child.Kill() } } }"
+        )
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Stopped (" in result.stdout
+    assert not pid_files(data_dir)
+    assert not list((data_dir / "run").glob("*.pid.owner"))
+
+
+@pytest.mark.parametrize("line", [
+    r"cmd /c type C:\temp\app.worker.log",
+    r'cmd /c ""C:\other\python.exe" -m app.worker --loop >> "C:\other\worker.log" 2>&1"',
+])
+def test_stop_ignores_unrelated_worker_command(data_dir, launch, line):
+    run = data_dir / "run"
+    run.mkdir(parents=True)
+    (run / "worker.pid").write_text("12345")
+    result = launch(
+        command=(
+            "function Get-CimInstance($Filter) { if ($Filter -eq 'ProcessId=12345') { "
+            f"[pscustomobject]@{{Name='cmd.exe';ProcessId=12345;CommandLine='{line}'}} }} }}; "
+            "function cmd { throw 'unexpected taskkill' }; "
+            r"scripts\vlm.ps1 stop"
+        )
+    )
+    assert result.returncode != 0
+    assert "Missing launch record" in result.stderr
+    assert "unexpected taskkill" not in result.stderr
+    (run / "worker.pid").unlink()
+
+
+def test_stop_times_out_without_removing_lock(data_dir, launch):
+    run = data_dir / "run"
+    run.mkdir(parents=True)
+    result = launch(
+        command=(
+            r"$lock = [IO.File]::Open(($env:VLM_DATA_DIR + '\run\start.lock'), "
+            "'OpenOrCreate', 'ReadWrite', 'None'); "
+            r"try { scripts\vlm.ps1 stop -LockTimeoutSeconds 1 } finally { $lock.Dispose() }"
+        )
+    )
+    assert result.returncode != 0
+    assert "Timed out after 1 seconds" in result.stderr
+    assert (run / "start.lock").exists()
+
+
+def test_start_refuses_orphan_worker_without_wrapper(data_dir, launch):
+    run = data_dir / "run"
+    run.mkdir(parents=True)
+    tag = "b" * 32
+    owner = dict(pid=12345, launch=tag, created="638500000000000000")
+    (run / "worker.pid.owner").write_text(json.dumps(owner))
+    result = launch(
+        command=(
+            "function Get-CimInstance($Filter) { if ($Filter -like 'Name=*') { "
+            f"[pscustomobject]@{{CreationDate=[datetime]::UtcNow; CommandLine='python -X vlm_launch={tag} -m app.worker --loop'}} }} }}; "
+            r"scripts\vlm.ps1 start -Detach -Port 0"
+        )
+    )
+    assert result.returncode == 1
+    assert "already running for this data dir" in result.stderr
