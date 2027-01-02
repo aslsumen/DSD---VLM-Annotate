@@ -77,7 +77,7 @@ def launch(tmp_path, data_dir):
     try:
         yield run
     finally:
-        if list((data_dir / "run").glob("*.pid")):
+        if list((data_dir / "run").glob("*.pid*")):
             run("stop")
 
 
@@ -157,7 +157,11 @@ def test_detached_start_and_stop(tmp_path, data_dir, launch, bind_host):
     url_host = "[::1]" if bind_host == "::1" else bind_host
     assert f"Running: http://{url_host}:{port}" in result.stdout
     assert pid_files(data_dir) == ["api.pid", "worker.pid"]
-    assert len(list((data_dir / "run").glob("*.pid.owner"))) == 2
+    owners = list((data_dir / "run").glob("*.pid.owner"))
+    assert len(owners) == 2
+    for owner in owners:
+        children = json.loads(owner.read_text())["children"]
+        assert children and all(child["pid"] and int(child["created"]) > 0 for child in children)
     # Logs and pid files belong next to the database, even when the path has an accent.
     assert {"logs", "run", "tmp", "vlm_annotate.db"} <= {p.name for p in data_dir.iterdir()}
     assert [p.name for p in tmp_path.iterdir() if p.name.startswith("donn")] == [data_dir.name]
@@ -285,7 +289,8 @@ def test_stop_preserves_unconfirmed_pid_and_handles_other_process(data_dir, laun
 def test_pid_write_failure_stops_new_process(launch):
     result = launch(
         command=(
-            "function Set-Content($LiteralPath, $Value) { "
+            "function Set-Content($LiteralPath, $Value, $Encoding) { "
+            "if ($LiteralPath -like '*.owner.*') { [IO.File]::WriteAllText($LiteralPath, $Value); return }; "
             "$global:child = Get-Process -Id $Value; throw 'PID write failed' }; "
             f"try {{ scripts\\vlm.ps1 start -Detach -Port {free_port()} }} "
             "catch { $_.Exception.Message }; "
@@ -429,3 +434,111 @@ def test_start_refuses_orphan_worker_without_wrapper(data_dir, launch):
     )
     assert result.returncode == 1
     assert "already running for this data dir" in result.stderr
+
+
+@pytest.mark.parametrize("role", ["api", "worker"])
+def test_wrapper_dies_before_registration(data_dir, launch, role):
+    entry = "app.worker" if role == "worker" else "uvicorn app.main:app"
+    result = launch(
+        command=(
+            "$ErrorActionPreference='Stop'; $global:children=@(); "
+            "function Start-Process($FilePath,$ArgumentList,$WindowStyle,[switch]$PassThru) { "
+            r"$proc=Microsoft.PowerShell.Management\Start-Process -FilePath $FilePath "
+            "-ArgumentList $ArgumentList -WindowStyle Hidden -PassThru; "
+            f"if ($ArgumentList -like '* -m {entry} *') {{ "
+            "$tag=([regex]::Match($ArgumentList,'vlm_launch=[a-f0-9]{32}')).Value; "
+            "Start-Sleep -Milliseconds 800; "
+            "$global:children=@(Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
+            f"Where-Object {{ $_.CommandLine -like \"* $tag -m {entry} *\" }} | "
+            "ForEach-Object { Get-Process -Id $_.ProcessId }); "
+            "foreach ($c in $global:children) { [void]$c.Handle }; "
+            "$proc.Kill(); $proc.WaitForExit() }; return $proc }; "
+            f"try {{ scripts\\vlm.ps1 start -Detach -Port {free_port()} }} "
+            "catch { $_.Exception.Message } finally { "
+            "if (!$global:children.Count) { throw 'no child to test' }; "
+            "foreach ($c in $global:children) { if (!$c.WaitForExit(3000)) { "
+            "Write-Output 'orphan'; $c.Kill() } } }"
+        )
+    )
+    assert result.returncode == 0, result.stderr
+    assert "failed to start" in result.stdout
+    assert "orphan" not in result.stdout
+    assert not list((data_dir / "run").glob("*.pid*"))
+    restarted = launch("start", "-Detach", "-Port", free_port())
+    assert restarted.returncode == 0, restarted.stderr
+
+
+@pytest.mark.parametrize("phase", ["pending", "registered", "children"])
+def test_stop_after_launcher_is_interrupted(data_dir, launch, phase):
+    # Exit the PowerShell host without running finally, just before a file is published.
+    interrupt = {
+        "pending": "$name -like 'worker.pid.owner.*' -and $Value -notlike '*pending*'",
+        "registered": "$name -like 'worker.pid.*' -and $Value -is [int]",
+        "children": "$name -like 'worker.pid.owner.*' -and $Value -like '*children*'",
+    }[phase]
+    result = launch(
+        command=(
+            "function Set-Content($LiteralPath,$Value,$Encoding) { "
+            "$name=[IO.Path]::GetFileName($LiteralPath); "
+            f"if ({interrupt}) {{ [IO.File]::WriteAllText($LiteralPath,'partial'); "
+            "[Environment]::Exit(77) }; "
+            "[IO.File]::WriteAllText($LiteralPath, [string]$Value) }; "
+            f"scripts\\vlm.ps1 start -Detach -Port {free_port()}"
+        )
+    )
+    assert result.returncode == 77, result.stderr
+    run = data_dir / "run"
+    owner = json.loads((run / "worker.pid.owner").read_text())
+    assert bool(owner.get("pending")) == (phase == "pending")
+    assert (run / "worker.pid").exists() == (phase == "children")
+    stopped = launch("stop")
+    assert stopped.returncode == 0, stopped.stderr
+    assert not pid_files(data_dir)
+    assert not list(run.glob("*.owner"))
+    check = launch(
+        command=(
+            "Get-CimInstance Win32_Process -Filter \"Name='python.exe' OR Name='cmd.exe'\" | "
+            f"Where-Object {{ $_.CommandLine -like '*vlm_launch={owner['launch']} *' }} | "
+            "Select-Object -ExpandProperty ProcessId"
+        )
+    )
+    assert check.returncode == 0 and not check.stdout.strip(), check.stderr
+
+
+def test_stop_preserves_hidden_python_identity(data_dir, launch):
+    run = data_dir / "run"
+    run.mkdir(parents=True)
+    created = "638500000000000000"
+    record = dict(pid=12345, launch="a" * 32, created=created, children=[dict(pid=12346, created=created)])
+    owner = run / "worker.pid.owner"
+    owner.write_text(json.dumps(record))
+    try:
+        result = launch(
+            command=(
+                "function Get-CimInstance($Filter) { if ($Filter -like 'Name=*') { "
+                "[pscustomobject]@{ProcessId=12346; ParentProcessId=12347; CommandLine=$null; "
+                f"CreationDate=[datetime]::new({created}, [DateTimeKind]::Utc)}} }} }}; "
+                "function cmd { throw 'unexpected taskkill' }; "
+                r"scripts\vlm.ps1 stop"
+            )
+        )
+        assert result.returncode != 0
+        assert "Cannot verify PID 12346" in result.stderr
+        assert "unexpected taskkill" not in result.stderr
+        assert json.loads(owner.read_text()) == record
+    finally:
+        owner.unlink(missing_ok=True)
+
+
+def test_initial_owner_write_failure_prevents_process_creation(data_dir, launch):
+    result = launch(
+        command=(
+            "function Set-Content { throw 'owner write failed' }; "
+            "function Start-Process { throw 'unexpected start' }; "
+            f"scripts\\vlm.ps1 start -Detach -Port {free_port()}"
+        )
+    )
+    assert result.returncode != 0
+    assert "owner write failed" in result.stderr
+    assert "unexpected start" not in result.stderr
+    assert not list((data_dir / "run").glob("*.pid*"))

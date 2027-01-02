@@ -183,12 +183,17 @@ If a process survives, the launcher reports an error and keeps its PID file. On 
 verify a process, retry `stop` with the same account and elevation level used for `start`. Check the worker has
 exited before restarting.
 
-On Windows, the launcher uses the launch ID and module name to find Python processes that survived the
-exit of their parent command prompt. Keep the PID and ownership files together until shutdown completes.
+Windows writes a pending `.pid.owner` file before launching each service. It replaces that file atomically
+with the command process identity, then records the Python PIDs and their creation times before reporting
+`Running`. If startup is interrupted, run `scripts\vlm.ps1 stop` with the same account, elevation level and
+data directory, even if the numeric PID file is missing. Keep the ownership files in place. The launcher
+uses the launch ID and module name to find Python processes that survived their parent command prompt.
+Temporary files ending in `.tmp` are ignored during recovery.
 
-Windows `stop` waits up to 120 seconds for the startup lock. For a long migration, use
-`scripts\vlm.ps1 stop -LockTimeoutSeconds 300` to wait up to five minutes. A timeout leaves the running
-processes and the lock untouched.
+Windows `stop` and foreground cleanup wait up to 120 seconds for the startup lock. For a long migration, use
+`scripts\vlm.ps1 stop -LockTimeoutSeconds 300` to wait up to five minutes. The same option on `start` sets
+the foreground cleanup timeout. A timeout leaves the tracking files in place. Retry `stop` after the other
+operation finishes and check that the worker has exited before restarting.
 
 On Windows, `start` also creates `<data dir>\tmp` and points `TEMP` and `TMP` at it for both processes. This
 matters for uploads: Starlette spools every multipart part over 1 MB to a temporary file, so a Windows temp
