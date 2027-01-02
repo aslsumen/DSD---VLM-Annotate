@@ -141,6 +141,15 @@ read_pid() {
   fi
 }
 
+# Print the launch ID stored next to a PID file.
+read_launch() {
+  local saved marker stamp
+  [ -f "$1.owner" ] && [ ! -L "$1.owner" ] || return 1
+  read -r saved marker stamp 2>/dev/null <"$1.owner" || return 1
+  [[ "$marker" =~ ^[0-9a-f]{32}$ ]] || return 1
+  echo "$marker"
+}
+
 # Exit status: 0 = verified, 1 = gone, 2 = cannot safely identify.
 # Use a fixed locale and timezone so another shell can compare start times.
 inspect_process() {
@@ -177,6 +186,8 @@ alive() {
     [ -f "$file.owner" ] && [ ! -L "$file.owner" ] || return 2
     read -r saved marker stamp 2>/dev/null <"$file.owner" || return 2
     [[ "$saved" = "$pid" && "$stamp" = "$STARTED" && "$marker" =~ ^[0-9a-f]{32}$ ]] || return 2
+    # The foreground loop must not start supervising a replacement launch.
+    [ -z "${4:-}" ] || [ "$marker" = "$4" ] || return 2
   fi
   [[ " $COMMAND_LINE " = *" -X vlm_launch=$marker -m $module "* ]] || return 2
   if [ "${4:-}" = publish ]; then
@@ -202,25 +213,40 @@ still_running() {
 }
 
 stop_one() {
-  local file="$1" pattern="$2" pid="$3" mode="$4" i=0 recorded status
+  local file="$1" pattern="$2" pid="$3" mode="$4" launch="$5" i=0 recorded status owner
   if [ "$mode" != startup ]; then
     recorded="$(read_pid "$file")" || return 1
     if [ "$mode" = external ]; then pid="$recorded"; fi
     [ "$pid" = "$recorded" ] || return 0
   fi
   [ -n "$pid" ] || return 0
+  if [ "$mode" = foreground ]; then
+    # A replacement launch can reuse the same numeric PID. Its records are
+    # valid, so only the original launch ID tells the two apart.
+    if ! owner="$(read_launch "$file")"; then
+      echo "error: cannot verify $pattern (PID $pid); keeping $file" >&2
+      return 1
+    fi
+    [ "$owner" = "$launch" ] || return 0
+  fi
   while true; do
     status=0
     still_running "$pid" "$pattern" "$mode" "$file" || status=$?
     case "$status" in
       1) break ;;
       0) ;;
-      *) echo "error: cannot verify $pattern (PID $pid); keeping $file" >&2; return 1 ;;
+      *)
+        # An exiting process loses its command line in ps before it disappears.
+        # After TERM, allow it time to go, but never signal it while unverified.
+        if [ "$i" = 0 ] || [ "$i" -ge 120 ]; then
+          echo "error: cannot verify $pattern (PID $pid); keeping $file" >&2
+          return 1
+        fi ;;
     esac
-    case "$i" in
-      0) kill "$pid" 2>/dev/null || true ;;
-      100) kill -9 "$pid" 2>/dev/null || true ;;
-      120) echo "error: $pattern (PID $pid) is still running; keeping $file" >&2; return 1 ;;
+    case "$status:$i" in
+      0:0) kill "$pid" 2>/dev/null || true ;;
+      0:100) kill -9 "$pid" 2>/dev/null || true ;;
+      0:120) echo "error: $pattern (PID $pid) is still running; keeping $file" >&2; return 1 ;;
     esac
     sleep 0.1
     i=$((i + 1))
@@ -231,8 +257,8 @@ stop_one() {
 
 stop_all() {
   local failed=0
-  stop_one "$API_PID" uvicorn "${2:-}" "$1" || failed=1
-  stop_one "$WORKER_PID" app.worker "${3:-}" "$1" || failed=1
+  stop_one "$API_PID" uvicorn "${2:-}" "$1" "${4:-}" || failed=1
+  stop_one "$WORKER_PID" app.worker "${3:-}" "$1" "${4:-}" || failed=1
   return "$failed"
 }
 
@@ -265,7 +291,7 @@ cleanup() {
   # with external stop/restart before checking or removing either PID file.
   if [ "$LOCK_HELD" = 0 ]; then
     enter_lock stop
-    stop_all foreground "$API_CHILD" "$WORKER_CHILD"
+    stop_all foreground "$API_CHILD" "$WORKER_CHILD" "$INSTANCE"
   else
     stop_all startup "$API_CHILD" "$WORKER_CHILD"
   fi
@@ -368,7 +394,8 @@ case "$CMD" in
     tail -n 0 -F "$LOG_DIR/api.log" "$LOG_DIR/worker.log" 2>/dev/null &
     TAIL_PID=$!
     echo "Running: $URL  (Ctrl+C to stop; logs in $LOG_DIR)"
-    while alive "$API_CHILD" uvicorn "$API_PID" && alive "$WORKER_CHILD" app.worker "$WORKER_PID"; do sleep 1; done
+    while alive "$API_CHILD" uvicorn "$API_PID" "$INSTANCE" &&
+      alive "$WORKER_CHILD" app.worker "$WORKER_PID" "$INSTANCE"; do sleep 1; done
     echo "error: the API or the worker exited; stopping the other (see logs in $LOG_DIR)" >&2
     exit 1
     ;;

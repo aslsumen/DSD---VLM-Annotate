@@ -205,23 +205,115 @@ def test_cleanup_keeps_surviving_pid_and_respects_restart(tmp_path):
 set -eu
 API_PID=api.pid WORKER_PID=worker.pid
 API_CHILD=123 WORKER_CHILD=456 TAIL_PID="" LOCK_HELD=0
-echo 123 >api.pid
-echo 456 >worker.pid
+INSTANCE=$(printf 'a%.0s' {1..32})
+REPLACEMENT=$(printf 'b%.0s' {1..32})
+record() {
+  echo "$2" >"$1"
+  echo "$2 $3 Sat Jan 2 12:00:00 2027" >"$1.owner"
+}
 enter_lock() { [ "$1" = stop ] && LOCK_HELD=1; }
-alive() { [ "$1" = 123 ]; }
-kill() { return 1; }
+inspect_process() {
+  case " $RUNNING " in *" $1 "*) ;; *) return 1 ;; esac
+  STARTED="Sat Jan 2 12:00:00 2027"
+  local module=uvicorn
+  if [ "$1" = 456 ]; then module=app.worker; fi
+  COMMAND_LINE="python -X vlm_launch=$RUNNING_LAUNCH -m $module"
+}
+kill() { echo "$*" >>signals; return 1; }
 sleep() { :; }
+
+# The API survives both signals, the worker is gone.
+RUNNING=123 RUNNING_LAUNCH=$INSTANCE
+record api.pid 123 "$INSTANCE"
+record worker.pid 456 "$INSTANCE"
 if cleanup; then exit 1; fi
 [ "$LOCK_HELD" = 1 ]
+[ "$(cat signals)" = "$(printf '123\n-9 123')" ]
 [ "$(read_pid api.pid)" = 123 ]
+[ -f api.pid.owner ]
 [ ! -e worker.pid ]
-echo 789 >api.pid
+[ ! -e worker.pid.owner ]
+
+# A replacement launch has another PID.
+rm signals
+record api.pid 789 "$REPLACEMENT"
 LOCK_HELD=0
 cleanup
+[ ! -e signals ]
 [ "$(read_pid api.pid)" = 789 ]
+
+# A replacement launch reuses both PIDs, whether it still runs or has exited.
+record api.pid 123 "$REPLACEMENT"
+record worker.pid 456 "$REPLACEMENT"
+mkdir expected
+cp api.pid* worker.pid* expected
+RUNNING_LAUNCH=$REPLACEMENT
+for RUNNING in "123 456" ""; do
+  LOCK_HELD=0
+  cleanup
+  [ ! -e signals ]
+  for name in api.pid api.pid.owner worker.pid worker.pid.owner; do
+    [ "$(cat "$name")" = "$(cat "expected/$name")" ]
+  done
+done
+
+# The supervision loop must not adopt the replacement either.
+RUNNING=123
+alive 123 uvicorn api.pid "$REPLACEMENT"
+if alive 123 uvicorn api.pid "$INSTANCE"; then exit 1; fi
+
+# Without a launch record, nothing is signaled or removed.
+rm api.pid.owner
+LOCK_HELD=0
+if cleanup; then exit 1; fi
+[ ! -e signals ]
+[ "$(read_pid api.pid)" = 123 ]
 """
     subprocess.run(
         [shutil.which("bash")], cwd=tmp_path, input=(functions + script).encode(), check=True
+    )
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="requires Bash")
+@pytest.mark.parametrize("exits", [True, False])
+def test_stop_waits_for_exiting_process(tmp_path, exits):
+    # While a process exits, ps can report "[python]" instead of its command.
+    source = (ROOT / "scripts/vlm.sh").read_text()
+    functions = source[source.index("read_pid()") : source.index("api_ready()")]
+    script = r"""
+set -eu
+MARKER=$(printf 'a%.0s' {1..32})
+echo 123 >api.pid
+echo "123 $MARKER Sat Jan 2 12:00:00 2027" >api.pid.owner
+inspect_process() {
+  STARTED="Sat Jan 2 12:00:00 2027"
+  COMMAND_LINE="python -X vlm_launch=$MARKER -m uvicorn"
+  [ -e signals ] || return 0
+  COMMAND_LINE="[python]"
+  echo >>polls
+  if [ "$EXITS" = True ] && [ "$(wc -l <polls)" -gt 3 ]; then return 1; fi
+}
+kill() { echo "$*" >>signals; }
+sleep() { :; }
+status=0
+stop_one api.pid uvicorn "" external "" || status=$?
+[ "$(cat signals)" = 123 ]
+if [ "$EXITS" = True ]; then
+  [ "$status" = 0 ]
+  [ ! -e api.pid ]
+  [ ! -e api.pid.owner ]
+else
+  [ "$status" = 1 ]
+  [ "$(read_pid api.pid)" = 123 ]
+  [ -f api.pid.owner ]
+fi
+"""
+    subprocess.run(
+        [shutil.which("bash")],
+        cwd=tmp_path,
+        env={**os.environ, "EXITS": str(exits)},
+        input=(functions + script).encode(),
+        check=True,
     )
 
 
