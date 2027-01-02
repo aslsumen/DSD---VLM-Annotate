@@ -25,8 +25,8 @@ unavailable, start a new search. Elapsed time includes idle time between runs.
 
 Administrators and Dataset Administrators open the dataset and use the **Members** section.
 
-- **Existing account:** type the email and choose **Add member**. Administrators get suggestions. Dataset Administrators can add Annotators only.
-- **New person:** choose **Invite new user** (Dataset Administrators can invite Annotators only). The dialog shows the single-use link and its expiration date. Copy it before closing the dialog. If email delivery is enabled, the server queues an invitation. Otherwise, share the link with the person yourself.
+- **Existing account:** type the email and choose **Add member**. Administrators get suggestions. Dataset Administrators can add Annotators and Dataset Administrators, not Administrators.
+- **New person:** choose **Invite new user** (Dataset Administrators can invite Annotators and Dataset Administrators; only an Administrator invites another Administrator). The dialog shows the single-use link and its expiration date. Copy it before closing the dialog. If email delivery is enabled, the server queues an invitation. Otherwise, share the link with the person yourself.
 - After an invited Dataset Administrator or Annotator creates their account, **add their email** in **Members** to grant access to this dataset.
 - An invited Administrator can open every dataset as soon as they create their account.
 
@@ -172,4 +172,6 @@ include unreviewed items.
 
 ### Export formats and negative examples
 
-Dataset exports stay an OpenLABEL 1.0.0 bundle in one ZIP (`manifest.json`, `labels.csv`, `openlabel.json`, clips). In the Export form choose **Export format** to add `activitynet.json` (ActivityNet-style localization JSON) or `thumos.csv` (THUMOS-style flat CSV) to the same ZIP. Accepted candidates carry `label_polarity: "positive"`, rejected candidates `"negative"` and keep their clips as negative examples, and explicitly included unreviewed candidates are `"unreviewed"`. Reviewer identity is never exported.
+Dataset exports stay an OpenLABEL 1.0.0 bundle in one ZIP (`manifest.json`, `labels.csv`, `openlabel.json`, clips). In the Export form choose **Export format** to add `activitynet.json` (ActivityNet-style localization JSON) or `thumos.csv` (THUMOS-style flat CSV) to the same ZIP. An export always holds the accepted candidates, with `label_polarity: "positive"`. Tick **Include rejected candidates as negatives** to add the rejected ones as `"negative"`, with their clips, for use as negative examples; they are left out otherwise. Tick **Include unreviewed candidates** to add the unreviewed ones as `"unreviewed"`. The export list marks each export "with rejected as negatives" or "with unreviewed" when it holds them. Reviewer identity is never exported.
+
+If no candidates match your choices, the form explains how to adjust them. The worker checks the latest reviews when it starts building the ZIP. If no candidates still match, the export list shows **Failed** with a reason. Check the latest reviews and create a new export with the options you need.

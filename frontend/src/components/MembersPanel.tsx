@@ -202,7 +202,13 @@ export function MembersPanel({ datasetId }: { datasetId: number }) {
       {members.data?.length === 0 ? <Notice>No members yet. Administrators can open every dataset without being added.</Notice> : null}
 
       <p className="muted small">
-        {isAdmin ? "" : "You can add and remove Annotators. "}Removing a member keeps their review decisions.
+        {!isAdmin && (
+          <>
+            You can add Annotators and Dataset Administrators. You can remove Annotators.
+            Only an Administrator can remove a Dataset Administrator from this dataset.{" "}
+          </>
+        )}
+        Removing a member keeps their review decisions.
       </p>
 
       {removing ? (

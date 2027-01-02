@@ -221,7 +221,9 @@ whose dataset is deleted after the last cancellation answers `404 SEARCH_NOT_FOU
 
 **Client use (2026-12-07, updated 2026-12-09).** The dataset page uses `GET/POST /api/v1/datasets/{id}/members`
 (`{email}`) and `DELETE /api/v1/datasets/{id}/members/{user_id}` (204; `404 MEMBER_NOT_FOUND`; a Dataset
-Administrator may only remove annotators, never themselves). The review screen reads
+Administrator may only remove annotators, never themselves). A Dataset Administrator may add, and invite through
+`POST /api/v1/auth/invitations`, Annotators and Dataset Administrators; adding or inviting an Administrator is
+`403 FORBIDDEN` (2026-12-21, USR-4/CE-2). The review screen reads
 `GET /api/v1/searches/{id}/candidates?limit=1000&offset=…` until a page is incomplete, and
 `GET /api/v1/candidates/{id}/thumbnail` (`image/jpeg`) for list pictures.
 
@@ -313,6 +315,31 @@ instead of two. The superseded job keeps its terminal `failed` or `canceled` sta
 at it, and the worker refuses to run one. Enqueueing a replacement under a deterministic `Idempotency-Key` was
 considered and rejected: two concurrent inserts of the same key would collide on the unique constraint and poison
 the transaction, while the conditional update already guarantees a single survivor.
+
+**Candidates of a replaced or repeated attempt (#151).** A video's candidates in a search belong to the job its
+`SearchVideo` points at, so lists, counts and exports show each prediction once. An attempt can stop after it has
+written candidates, for example when it is cancelled while its preview clips are being cut:
+- `POST .../searches/{search_id}/retry` deletes the unreviewed candidates of the replaced job, with their clips, in
+  the transaction that installs the new job. A candidate reviewed by anyone moves to the new job and keeps its `id`,
+  decisions, corrections and ETags. `GET /api/v1/jobs/{job_id}/candidates` then returns `[]` for the replaced job.
+- When the new attempt writes its predictions, one with the same start and end (to the millisecond) as a reviewed
+  candidate reuses that candidate. A reviewed candidate that is not predicted again stays, ranked after the new ones.
+  A job that runs again under the same id (job retry, lost worker) follows the same rule.
+- Saving a decision on a candidate that a new attempt has replaced answers `404 CANDIDATE_NOT_FOUND`. Reload the list.
+
+The API's `job_id` identifies the current owner. In the export manifest, `job` and `provenance` identify the
+attempt that produced the prediction. An exact match updates the score, model notes and provenance together.
+An unmatched reviewed candidate retains its original prediction, even when the same job restarts with a new
+adapter version.
+
+`reconcile_search_state` applies these rules to historical duplicates. If both copies were reviewed, both stay.
+Before discarding a duplicate, the worker checks for a nonempty preview file. If the reviewed candidate's
+file is missing, the worker reuses the other copy's file when available. A transient storage error defers
+the repair. A live retry regenerates missing or empty previews, including those marked `ready`.
+
+Cancellation and terminal failure mark outstanding previews `failed` for that job. A worker that loses its
+lease while another attempt is still scheduled leaves those previews `pending`. Reviewers can use the
+source video when no preview is available.
 
 **Search status aggregation.** A `Search` mirrors its `SearchVideo` rows: `queued` (all queued), `running` (any
 running, or a mix of queued with done/failed), `done` (all done — or no rows left, i.e. every video was deleted),
@@ -457,8 +484,16 @@ tests skip when the provider is unavailable). They are the part to carry into th
   `thumos.csv`, `openlabel.json` and `bundle` are accepted. All files stay inside the single ZIP download.
   `manifest.json` gains `export_format` and `label_polarity_policy`; every item and CSV/OpenLABEL row carries
   `label_polarity` (`positive` for `true_positive`, `negative` for `false_positive`, `unreviewed` otherwise).
-  Rejected candidates keep their clips as negative examples. Pending-export dedupe is scoped by
-  `(dataset, include_unreviewed, format)`. No reviewer id/name is present in any format.
+  **Since 2026-12-22 (EXP-2), rejected candidates are left out unless `include_rejected: true`;** they then
+  keep their clips as negative examples. `ExportCreate` is `{include_unreviewed?, include_rejected?, format?}`,
+  both flags default `false`, and `ExportOut` and `manifest.json` report `include_rejected`. An API client that
+  relied on the old behaviour must now send `include_rejected: true`. If no candidate matches, the API returns
+  HTTP 409 with `EMPTY_DATASET` for zero candidates, `NO_REVIEWED_CANDIDATES` if all are unreviewed,
+  or `NO_ACCEPTED_CANDIDATES` if all reviewed candidates were rejected and no unreviewed row qualifies.
+  Concurrent requests with the same `(dataset, include_unreviewed, include_rejected, format)` share a
+  queued or running export. The worker checks the latest decisions again. If nothing qualifies then,
+  the job fails with `NO_EXPORTABLE_CANDIDATES` and the export is marked failed. No ZIP is published
+  and no automatic retry is scheduled. No format includes reviewer IDs or names.
 
 ## 2026-12-19 audit-remediation update — security boundary, metadata, rate limits and reset delivery
 

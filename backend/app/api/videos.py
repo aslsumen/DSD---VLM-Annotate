@@ -126,7 +126,7 @@ async def ingest_video(
         raise ApiError(
             415,
             "UNRECOGNISED_CONTAINER",
-            "the uploaded bytes do not look like a supported video container",
+            "this file does not look like a supported video",
         )
     expected = "mp4" if extension in _MP4_EXTENSIONS else "matroska"
     if container != expected:
@@ -247,7 +247,7 @@ def delete_video(
     if video.dataset_id is not None:
         # Exclude an extension from the inventory through the cascade. If an
         # earlier delete won while we waited, the video may already be gone.
-        lock_dataset(session, video.dataset_id, deleting=True)
+        lock_dataset(session, video.dataset_id, exclusive=True)
         session.expire(video)
         video = get_video_or_404(session, video_id)
     # Authorize before anything is touched: a denied delete must leave the row,

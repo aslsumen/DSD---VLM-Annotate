@@ -93,8 +93,8 @@ function Routed() {
         title="Administrators only"
         body={
           route.name === "email"
-            ? "Email delivery settings and the email queue are shown to Administrators only."
-            : "Model benchmarks and the plug-and-play evaluation contract are read-only evidence for Administrators."
+            ? "Only Administrators can see the email settings and the email queue."
+            : "Only Administrators can see the model benchmarks."
         }
       />
     );
@@ -138,7 +138,7 @@ function Routed() {
         page = (
           <MessagePage
             title="Page not found"
-            body={`There is no screen at ${route.name === "notFound" ? route.pathname : "this address"}.`}
+            body={`There is no page at ${route.name === "notFound" ? route.pathname : "this address"}.`}
           />
         );
     }

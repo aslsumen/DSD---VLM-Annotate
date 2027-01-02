@@ -25,6 +25,39 @@ vi.mock("../lib/hooks", () => ({
   },
 }));
 
+it("keeps the tuning status readable and omits HTTP codes from the reasons for exclusion", () => {
+  const html = renderToStaticMarkup(createElement(BenchmarksPage));
+  expect(html).toContain("No final choice yet");
+  const excluded = html.split('class="bench-eliminated"')[1].split("</ul>")[0];
+  expect(excluded).toContain("The usage limit was reached.");
+  expect(excluded).not.toMatch(/\b[45]\d{2}\b/);
+});
+
+it("reports the observed cancellation and retry duration", () => {
+  const html = renderToStaticMarkup(createElement(BenchmarksPage));
+  expect(html).toContain("Processing was canceled for 1 video.");
+  expect(html).toContain("The retry completed in 10.8 s.");
+});
+
+it("does not claim cancellation or completion when the requests failed", () => {
+  const run = snapshot.long_video_stress.cooperative_cancel_restart;
+  run.cancel_http = 409;
+  run.retry_http = 503;
+  const html = renderToStaticMarkup(createElement(BenchmarksPage));
+  expect(html).toContain("Cancellation could not be confirmed.");
+  expect(html).toContain("The retry request failed.");
+  expect(html).not.toContain("The retry completed");
+});
+
+it("distinguishes an accepted request from a confirmed outcome", () => {
+  const run = snapshot.long_video_stress.cooperative_cancel_restart;
+  run.after_cancel.canceled_videos = 0;
+  run.retry_status = "failed";
+  const html = renderToStaticMarkup(createElement(BenchmarksPage));
+  expect(html).toContain("Cancellation could not be confirmed.");
+  expect(html).toContain("The retry failed after 10.8 s.");
+});
+
 it("renders unavailable stress timings and distinguishes zero from missing GPU counters", () => {
   Object.assign(snapshot.long_video_stress, { job_elapsed_s: null, queue_wait_s: null, final_status: null });
   Object.assign(snapshot.long_video_stress.engine, { peak_vram_mb: 1.5, oom_downgrades: 0, permanent_failed_windows: null });

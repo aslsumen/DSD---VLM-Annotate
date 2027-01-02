@@ -133,8 +133,10 @@ async function main() {
       assert.equal(res.status(), 201, await res.text());
       return res.json();
     };
-    const v1 = await upload('demo_short.mp4', demo);
-    const v2 = await upload('cooking_clip_second.mp4', demo);
+    // Either video can supply the top candidate. Exercise unbroken names in both Review layouts.
+    const longId = '0123456789abcdef'.repeat(8);
+    const v1 = await upload(`demo_short_${longId}.mp4`, demo);
+    const v2 = await upload(`cooking_clip_${longId}.mp4`, demo);
     assert.equal(v1.status, 'ready');
     assert.equal(v2.status, 'ready');
 
@@ -306,7 +308,7 @@ async function main() {
       const body = await t.page.locator('body').innerText();
       for (const required of [
         'Results by run', 'Recall and mIoU at a glance', 'Baseline and improved configurations',
-        'Gemini model comparison', 'Historical reference only', '53-video',
+        'Gemini model comparison', 'Earlier evaluation', '53-video',
         'Raw vs auto-refined prompt', 'Long-video processing test',
         'Adapter evaluation requirements', 'Adapter interface', 'KPI JSON schema', 'scripts/benchmark_kpis.py',
         'cooking clip', 'driving clip',
@@ -316,7 +318,7 @@ async function main() {
       assert.match(body, /gemini-3\.1-flash-lite/);
       assert.match(body, /334\.9 s/);
       assert.match(body, /7,?556\.\d+ MiB|7556\.\d+ MiB/);
-      assert.match(body, /open for review/i);
+      assert.match(body, /No final choice yet/i);
       assert.equal(await t.page.getByRole('link', { name: 'Benchmarks', exact: true }).count(), 1);
       await overflowCheck(t.page, 'benchmarks');
       await imageCheck(t.page, 'benchmarks');
@@ -333,7 +335,7 @@ async function main() {
       const m = await newPage({ width: 390, height: 844, token: admin.access_token, label: 'benchmarks mobile' });
       await go(m.page, 'benchmarks');
       await m.page.getByRole('heading', { name: 'Model benchmarks', exact: true }).waitFor();
-      const labels = m.page.getByRole('table', { name: 'Historical full-set reference' }).locator('tbody td:first-child');
+      const labels = m.page.getByRole('table', { name: 'Earlier evaluation results' }).locator('tbody td:first-child');
       await labels.first().waitFor();
       await m.page.evaluate(() => document.fonts.ready);
       assert.deepEqual(await labels.evaluateAll(cells => cells.map(cell => {
@@ -359,11 +361,11 @@ async function main() {
       await imageCheck(t.page, 'dataset');
       await overflowCheck(t.page, 'dataset');
       const text = await t.page.locator('body').innerText();
-      assert.match(text, /Review consolidation · future Verifier extension point/);
-      assert.match(text, /latest saved verdict/);
+      assert.match(text, /How review decisions are exported/);
+      assert.match(text, /latest saved decision/);
       await shot(t.page, '04_dataset.png', { fullPage: true });
       expectClean(t.state, 'dataset');
-      ok('Dataset view shows videos, searches, admin verifier placeholder note, no broken images');
+      ok('Dataset view shows videos, searches, admin review-consolidation note, no broken images');
       await t.context.close();
 
       const n = await newPage({ token: admin.access_token, label: 'new search' });
@@ -454,6 +456,7 @@ async function main() {
       assert.equal(await t.page.getByRole('group', { name: 'Frame tools' }).count(), 1);
       await primeVideoFrame(t.page, 'review desktop');
       await imageCheck(t.page, 'review desktop');
+      assert.ok((await t.page.locator('.player__bar').innerText()).includes(longId));
       await overflowCheck(t.page, 'review desktop');
       await shot(t.page, '06_review_desktop.png', { fullPage: false });
       await shot(t.page, '06b_review_desktop_full.png', { fullPage: true });
@@ -535,6 +538,7 @@ async function main() {
       await m.page.locator('ol.cand-list button').first().click();
       await m.page.waitForFunction(() => { const el = document.querySelector('#review-note'); return !!el && typeof el.value === 'string' && el.value.length > 0; });
       await primeVideoFrame(m.page, 'review mobile');
+      assert.ok((await m.page.locator('.player__bar').innerText()).includes(longId));
       await overflowCheck(m.page, 'review mobile');
       await imageCheck(m.page, 'review mobile');
       const heights = {};
@@ -550,21 +554,25 @@ async function main() {
       await m.context.close();
     }
 
-    // 9. Export screen — OpenLABEL primary, ActivityNet/THUMOS, negative polarity, mock notice, Verifier note
+    // 9. Export screen — OpenLABEL primary, ActivityNet/THUMOS, negative polarity, mock notice, review-consolidation note
     {
       const t = await newPage({ token: admin.access_token, label: 'export' });
       await go(t.page, `export?dataset=${ds.id}`);
       await t.page.getByRole('heading', { name: 'Export dataset', exact: true }).waitFor();
+      // The formats render only once the dataset list has loaded.
+      await t.page.getByRole('radio', { name: /^OpenLABEL 1\.0\.0 bundle/ }).waitFor();
       const text = await t.page.locator('body').innerText();
       for (const required of [
         'OpenLABEL 1.0.0', 'ActivityNet', 'THUMOS', 'label_polarity: "negative"',
-        'Mock items in exports', 'Review consolidation · future Verifier extension point',
-        'latest saved verdict', 'future Verifier adjudication role',
+        'Mock items in exports', 'How review decisions are exported',
+        'latest saved decision', 'only the most recent decision is exported',
       ]) assert.ok(text.includes(required), `export missing: ${required}`);
       assert.equal(await t.page.getByRole('radio', { name: /^OpenLABEL 1\.0\.0 bundle/ }).getAttribute('aria-checked'), 'true');
       await overflowCheck(t.page, 'export');
       // Exercise the real create-export + worker path, then show the ready row.
       await t.page.getByRole('radio', { name: /THUMOS-style CSV/ }).click();
+      // Bruno's rejection is the latest decision, so the export needs the negatives (EXP-2).
+      await t.page.getByRole('checkbox', { name: 'Include rejected candidates as negatives' }).check();
       const reqP = t.page.waitForRequest((r) => r.method() === 'POST' && /\/datasets\/\d+\/exports$/.test(new URL(r.url()).pathname));
       await t.page.getByRole('button', { name: 'Create export', exact: true }).click();
       const req = await reqP;
@@ -575,7 +583,7 @@ async function main() {
       await shot(t.page, '09_export.png', { fullPage: true });
       await shot(t.page, '09b_export_view.png', { fullPage: false });
       expectClean(t.state, 'export');
-      ok('Export screen shows formats, primary OpenLABEL, negative polarity, mock notice, verifier note and a ready real THUMOS export');
+      ok('Export screen shows formats, primary OpenLABEL, negative polarity, mock notice, review-consolidation note and a ready real THUMOS export');
       await t.context.close();
     }
 

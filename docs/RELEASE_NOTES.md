@@ -6,6 +6,21 @@ The release candidate on `main` (branch `fix/audit-remediation` merged after the
 independent audit findings and prepares the remaining course deliverables as Markdown. It is a **self-hosted/local
 MVP**: no managed cloud deployment, bundled mail server or full Verifier workflow is included.
 
+### Searches: no duplicate candidates after a retry (#151, 2026-12-24)
+
+- Cancelling a search while its preview clips were being cut, then retrying it, listed the same predictions twice. The
+  retry now replaces the unreviewed candidates of the interrupted attempt and removes their clips.
+- Reviewed candidates are kept with their decisions, including when a job restarts under the same ID. Before, such a
+  restart deleted them. If the new attempt no longer predicts a reviewed candidate, it stays in the list.
+- Stop the API and workers before upgrading. `scripts/vlm.sh start` applies migrations automatically. For a
+  manual launch, run `alembic upgrade head` from `backend/` before restarting the services. Migration
+  `d7b1a5c9e342` records the originating job and adapter from each candidate's current job. It cannot reconstruct
+  provenance already overwritten by an earlier deployment.
+- The worker cleans up existing duplicates. If reviewers decided on both copies, both stay. Exact matches keep the
+  current prediction's score and model notes. The worker checks preview files before discarding duplicates
+  and regenerates missing or empty previews on retry. Cancellation or terminal failure marks outstanding
+  previews as failed. An error during candidate replacement rolls back the partial results and rank changes.
+
 ### Email delivery (USR-5, USR-6, 2026-12-22)
 
 - The app can now **email invitations and password-reset links** through the deploying organisation's own mail
@@ -66,6 +81,20 @@ MVP**: no managed cloud deployment, bundled mail server or full Verifier workflo
   interrupted, the database is unchanged and the command can be run again. To generate a SQL script for
   these two migrations, run `alembic upgrade f3b86d0c7e15:a6d9c3e71b42 --sql`.
 
+### Exports: rejected candidates are optional (EXP-2, 2026-12-22)
+
+- As decided by the Product Owner, an export now holds the **accepted candidates only by default**. The new
+  **Include rejected candidates as negatives** checkbox adds the rejected ones with `label_polarity: "negative"` and
+  their clips; **Include unreviewed candidates** is unchanged. The export list says which exports hold them.
+- API: `POST /api/v1/datasets/{id}/exports` takes `include_rejected` (default `false`); exports report it, and so
+  does `manifest.json` (README.txt says whether rejected candidates are included). **API clients that need the
+  negatives must now send `include_rejected: true`.** An export that would be empty because every reviewed
+  candidate was rejected answers `409 NO_ACCEPTED_CANDIDATES`, even when `include_unreviewed` is set.
+  Concurrent identical requests share a pending export. If reviews change before processing and no
+  candidates qualify, the export fails with an explanation and no empty ZIP is published.
+- **Database migration `f4c7a2e9d1b6` (run `alembic upgrade head`):** adds `dataset_exports.include_rejected`;
+  exports built earlier are marked as including the rejected candidates, which they did.
+
 ### Datasets: search by name and deletion (2026-12-21)
 
 - The datasets list has a **Search datasets by name** box (case and accents ignored, every word must match).
@@ -107,6 +136,13 @@ MVP**: no managed cloud deployment, bundled mail server or full Verifier workflo
   database migration.
 - Older searches only accept later uploads. If the previous jobs do not identify a single model and configuration,
   extension returns `409 SEARCH_CONFIGURATION_UNAVAILABLE`. The user can start a new search instead.
+
+### Dataset Administrators invite peers (2026-12-21)
+
+- A Dataset Administrator can now invite and add **Dataset Administrators** as well as Annotators (USR-4, CE-2), so a
+  dataset can be shared without waiting for the global Administrator. Inviting or adding an **Administrator** stays
+  Administrator-only (`403 FORBIDDEN`). Removal is unchanged: a Dataset Administrator removes Annotators only, never
+  themselves or a peer, because dataset access is by membership alone and a peer must not lock the creator out.
 
 ### Security and configuration (breaking for explicitly open development scripts)
 

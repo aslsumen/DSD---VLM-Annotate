@@ -117,7 +117,7 @@ class JobWorker:
         reap_stale_jobs(session, 3 * self.settings.worker_heartbeat_seconds)
         # Repair any SearchVideo/Search row an older write path (or a hard
         # kill) left out of step with its job before picking up new work.
-        reconcile_search_state(session)
+        reconcile_search_state(session, self.storage)
         # Drain storage cleanup a killed process left queued, and collect the
         # two directory kinds a late writer can repopulate after its row died.
         # Never fatal: a locked file must not stop job processing.

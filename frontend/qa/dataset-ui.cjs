@@ -186,12 +186,12 @@ exports.runDatasetUi = async function runDatasetUi({
   });
   console.log('PASS administrator adds, invites, assigns after acceptance and removes members');
 
-  // Dataset Administrator: own dataset only, Annotators only, no account listing.
+  // Dataset Administrator: own dataset only; adds and invites Annotators and Dataset
+  // Administrators but not Administrators; removes Annotators only; no account listing.
   const manager = 'ui-manager@example.test';
   const peer = 'ui-peer@example.test';
   const helper = 'ui-helper@example.test';
   await invite(manager, 'dataset_admin');
-  await invite(peer, 'dataset_admin');
   await invite(helper, 'annotator');
   await s.call('post', base + '/members', 201, {...admin, data: {email: manager}});
   await context(async (_, p) => {
@@ -199,15 +199,33 @@ exports.runDatasetUi = async function runDatasetUi({
     p.on('request', q => { if (q.url().endsWith('/auth/users')) listings.push(q.url()); });
     await open(s, p, fixture.hash, await login(s, manager));
     await memberRow(p, manager).waitFor();
-    await p.getByText('You can add and remove Annotators.', {exact: false}).waitFor();
+    await p.getByText('Only an Administrator can remove a Dataset Administrator from this dataset.', {exact: false}).waitFor();
+    await field(p).fill('ui-global-admin@example.test');
+    await addButton(p).click();
+    await p.getByRole('alert').getByText('Dataset Administrators cannot add Administrators', {exact: false}).waitFor();
+    await p.getByRole('button', {name: 'Invite new user'}).click();
+    await dialog(p).locator('#invite-email').fill(peer);
+    await dialog(p).getByRole('radio', {name: 'Dataset Administrator', exact: true}).click();
+    await dialog(p).getByRole('button', {name: 'Create invitation'}).click();
+    const link = (await dialog(p).locator('.copy-box__text').innerText()).trim();
+    await dialog(p).getByRole('button', {name: 'Done'}).click();
+
+    // Accepting the global role and receiving access to this dataset are separate steps.
+    const accepted = await s.json('post', '/auth/accept-invitation', 201, {
+      data: {token: link.split('/').pop(), full_name: 'QA Peer', password},
+    });
+    assert.equal(accepted.user.role, 'dataset_admin');
+    const peerAuth = {headers: auth(accepted.access_token)};
+    await s.call('get', base, 404, peerAuth);
     await field(p).fill(peer);
     await addButton(p).click();
-    await p.getByRole('alert').getByText('Dataset Administrators can only add Annotators.').waitFor();
+    await memberRow(p, peer).waitFor();
+    await s.call('get', base, 200, peerAuth);
     await field(p).fill(helper);
     await field(p).press('Enter');
     await memberRow(p, helper).waitFor();
     await p.getByRole('button', {name: 'Invite new user'}).click();
-    assert.deepEqual(await dialog(p).getByRole('radio').allInnerTexts(), ['Annotator']);
+    assert.deepEqual(await dialog(p).getByRole('radio').allInnerTexts(), ['Annotator', 'Dataset Administrator']);
     await dialog(p).locator('#invite-email').fill(helper);
     await dialog(p).getByRole('button', {name: 'Create invitation'}).click();
     await dialog(p).getByText('an account with this email already exists').waitFor();
@@ -215,20 +233,25 @@ exports.runDatasetUi = async function runDatasetUi({
     await dialog(p).waitFor({state: 'detached'});
     assert.deepEqual(listings, []);
 
-    // No Remove button on their own row; Annotator rows have one.
+    // No Remove button on their own row nor on a peer's; Annotator rows have one.
     assert.equal(await memberRow(p, manager).getByRole('button', {name: /^Remove/}).count(), 0);
+    assert.equal(await memberRow(p, peer).getByRole('button', {name: /^Remove/}).count(), 0);
     assert.equal(await memberRow(p, emailB).getByRole('button', {name: /^Remove/}).count(), 1);
     const helperName = 'QA ' + helper.split('@')[0];
     await removeButton(p, helperName).click();
     await dialog(p).getByRole('button', {name: 'Remove member'}).click();
     await memberRow(p, helper).waitFor({state: 'detached'});
   });
-  assert.ok(!(await members()).includes(peer));
+  assert.ok((await members()).includes(peer));
   assert.ok(!(await members()).includes(helper));
-  // The server enforces the same rule as the hidden button.
-  const self = (await s.json('get', base + '/members', 200, admin)).find(m => m.email === manager);
-  await s.call('delete', base + '/members/' + self.user_id, 403, {headers: auth(await login(s, manager))});
-  console.log('PASS dataset administrator adds and removes Annotators only; the members panel never lists accounts');
+  // The server enforces the same rules as the hidden buttons.
+  const managed = await s.json('get', base + '/members', 200, admin);
+  const managerAuth = {headers: auth(await login(s, manager))};
+  for (const email of [manager, peer]) {
+    await s.call('delete', base + '/members/' + managed.find(m => m.email === email).user_id, 403, managerAuth);
+  }
+  await s.call('delete', base + '/members/' + managed.find(m => m.email === peer).user_id, 204, admin);
+  console.log('PASS dataset administrator adds Annotators and Dataset Administrators, removes Annotators only; the members panel never lists accounts');
 
   // Annotator: no membership management.
   await context(async (_, p) => {
@@ -875,6 +898,59 @@ c.commit()
     await s.call('get', '/datasets/' + slow.id, 404, admin);
   });
   console.log('PASS a late deletion answer does not leave the dataset opened meanwhile');
+
+  // EXP-2: an export holds the accepted candidates; rejected ones are added as negatives only when ticked.
+  const labelled = await freshFixture();
+  const labelledCandidates = await s.json('get', '/searches/' + labelled.searchId + '/candidates', 200, admin);
+  assert.ok(labelledCandidates.length >= 2, 'the mock search proposes at least two candidates');
+  const [kept, dropped] = labelledCandidates;
+  await s.call('put', '/candidates/' + kept.id + '/annotation', 200, {...admin, data: {verdict: 'true_positive'}});
+  await s.call('put', '/candidates/' + dropped.id + '/annotation', 200, {...admin, data: {verdict: 'false_positive'}});
+  await context(async (_, p) => {
+    await open(s, p, '#/export?dataset=' + labelled.id, await login(s));
+    const rejectedBox = p.getByRole('checkbox', {name: 'Include rejected candidates as negatives'});
+    const create = p.getByRole('button', {name: 'Create export', exact: true});
+    const posted = () => p.waitForRequest(r => r.method() === 'POST' && /\/datasets\/\d+\/exports$/.test(new URL(r.url()).pathname));
+    assert.equal(await rejectedBox.isChecked(), false, 'accepted only by default');
+    let request = posted();
+    await create.click();
+    assert.deepEqual((await request).postDataJSON(), {include_unreviewed: false, include_rejected: false, format: 'openlabel'});
+    await s.worker('--drain');
+    await p.reload();
+    await p.getByText('Ready', {exact: true}).first().waitFor({timeout: 20_000});
+    await p.getByRole('checkbox', {name: 'Include rejected candidates as negatives'}).check();
+    request = posted();
+    await p.getByRole('button', {name: 'Create export', exact: true}).click();
+    assert.equal((await request).postDataJSON().include_rejected, true);
+    await s.worker('--drain');
+    await p.reload();
+    await p.getByText('· with rejected as negatives').waitFor({timeout: 20_000});
+    if (process.env.QA_SHOTS) await p.screenshot({path: process.env.QA_SHOTS + '/export-rejected-option.png', fullPage: true});
+  });
+  const [withRejected, acceptedOnly] = await s.json('get', '/datasets/' + labelled.id + '/exports', 200, admin);
+  assert.deepEqual([acceptedOnly.include_rejected, acceptedOnly.item_count], [false, 1]);
+  assert.deepEqual([withRejected.include_rejected, withRejected.item_count], [true, 2]);
+  console.log('PASS exports leave rejected candidates out unless "Include rejected candidates as negatives" is ticked');
+
+  // Reviews can change between the request and the worker's snapshot.
+  const changed = await freshFixture();
+  const changedBase = '/datasets/' + changed.id + '/exports';
+  await s.call('post', changedBase, 202, {...admin, data: {include_unreviewed: true}});
+  const changedCandidates = await s.json('get', '/searches/' + changed.searchId + '/candidates', 200, admin);
+  for (const row of changedCandidates) {
+    await s.call('put', '/candidates/' + row.id + '/annotation', 200, {...admin, data: {verdict: 'false_positive'}});
+  }
+  await s.worker('--drain');
+  await context(async (_, p) => {
+    await open(s, p, '#/export?dataset=' + changed.id, await login(s));
+    await p.getByText('No candidates match the export options anymore', {exact: false}).waitFor();
+    assert.equal(await p.getByRole('button', {name: 'Download'}).count(), 0);
+    await p.getByRole('checkbox', {name: 'Include unreviewed candidates'}).check();
+    await p.getByRole('button', {name: 'Create export', exact: true}).click();
+    await p.getByText('No candidates match the selected options.', {exact: false}).waitFor();
+  });
+  assert.equal((await s.json('get', changedBase, 200, admin)).length, 1);
+  console.log('PASS empty exports show a reason both at creation and after reviews change');
 
   // Deleting a dataset: refused while a search runs, then removes videos, searches, decisions and exports.
   const doomed = await freshFixture();

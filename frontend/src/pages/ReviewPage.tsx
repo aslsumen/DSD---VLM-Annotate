@@ -979,7 +979,9 @@ export function ReviewPage({ datasetId, searchId }: { datasetId: number; searchI
         <section className="review__detail" aria-label="Selected candidate">
           {candidates.length === 0 ? (
             <div className="page">
-              <EmptyState title="No candidates to review">This search didn’t return any clips.</EmptyState>
+              <EmptyState title={active ? "No candidates yet" : "No candidates to review"}>
+                {active ? "They appear here as soon as a video is processed." : "This search didn’t return any candidates."}
+              </EmptyState>
             </div>
           ) : null}
 

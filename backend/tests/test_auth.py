@@ -2,7 +2,16 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
 import pytest
+from app import db
+from app.api import auth
+from app.models import Invitation, User, UserSession
+from app.security import hash_password
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from tests.conftest import (
     accept_invitation,
     auth_header,
@@ -155,6 +164,52 @@ def test_dataset_admin_scope_and_privilege_escalation(auth_client) -> None:
     assert [item["id"] for item in listing.json()] == [dataset["id"]]
 
 
+def test_dataset_admin_invites_and_adds_a_peer_dataset_admin(auth_client) -> None:
+    """USR-4 / CE-2: a Dataset Administrator sets up a dataset with another Dataset
+    Administrator, without waiting for the global Administrator."""
+    admin = bootstrap_admin(auth_client)
+    owner_invite = invite_user(
+        auth_client, admin["access_token"], "owner@example.com", role="dataset_admin"
+    )
+    owner = accept_invitation(auth_client, owner_invite["token"], "Olga Owner")
+    dataset = create_dataset(auth_client, owner["access_token"], "Shared dataset")
+
+    peer_invite = invite_user(
+        auth_client, owner["access_token"], "peer@example.com", role="dataset_admin"
+    )
+    assert peer_invite["role"] == "dataset_admin"
+    peer = accept_invitation(auth_client, peer_invite["token"], "Pia Peer")
+    assert peer["user"]["role"] == "dataset_admin"
+
+    url = f"/api/v1/datasets/{dataset['id']}/members"
+    added = auth_client.post(
+        url, json={"email": "peer@example.com"}, headers=auth_header(owner["access_token"])
+    )
+    assert added.status_code == 201
+    assert added.json()["role"] == "dataset_admin"
+    assert (
+        auth_client.get(
+            f"/api/v1/datasets/{dataset['id']}", headers=auth_header(peer["access_token"])
+        ).status_code
+        == 200
+    )
+
+    # Neither may remove the other: access is by membership alone, so a peer must
+    # not be able to lock the dataset's creator out. An Administrator can.
+    for caller, target in ((owner, peer), (peer, owner)):
+        refused = auth_client.delete(
+            f"{url}/{target['user']['id']}", headers=auth_header(caller["access_token"])
+        )
+        assert refused.status_code == 403
+        assert refused.json()["code"] == "FORBIDDEN"
+    assert (
+        auth_client.delete(
+            f"{url}/{peer['user']['id']}", headers=auth_header(admin["access_token"])
+        ).status_code
+        == 204
+    )
+
+
 def test_lockout_after_failed_logins(auth_client) -> None:
     bootstrap_admin(auth_client)
     for _ in range(3):
@@ -261,6 +316,93 @@ def test_invalid_and_duplicate_invitations(auth_client) -> None:
     )
     assert invalid.status_code == 400
     assert invalid.json()["code"] == "INVITATION_INVALID"
+
+
+@pytest.mark.parametrize(
+    ("same_invitation", "conflict"),
+    [(True, (400, "INVITATION_ALREADY_USED")), (False, (409, "EMAIL_ALREADY_EXISTS"))],
+)
+def test_concurrent_acceptance_creates_one_account(
+    auth_client, monkeypatch, same_invitation, conflict
+) -> None:
+    """Issue #142: the losing request gets a client error, not a 500."""
+    admin = bootstrap_admin(auth_client)["access_token"]
+    first = invite_user(auth_client, admin, "race@example.com")["token"]
+    second = first if same_invitation else invite_user(auth_client, admin, "race@example.com")["token"]
+    # Hashing runs after the account check and before the insert: hold both requests there.
+    both_checked = Barrier(2, timeout=10)
+
+    def hash_together(password: str) -> str:
+        both_checked.wait()
+        return hash_password(password)
+
+    monkeypatch.setattr("app.api.auth.hash_password", hash_together)
+
+    def accept(token: str):
+        return auth_client.post(
+            "/api/v1/auth/accept-invitation",
+            json={"token": token, "full_name": "Race User", "password": "password-123"},
+        )
+
+    with ThreadPoolExecutor(2) as pool:
+        won, lost = sorted(pool.map(accept, (first, second)), key=lambda r: r.status_code)
+    assert won.status_code == 201, won.text
+    assert (lost.status_code, lost.json()["code"]) == conflict
+    with db.SessionLocal() as session:
+        user_id = session.scalars(select(User.id).where(User.email == "race@example.com")).one()
+        assert user_id == won.json()["user"]["id"]
+        sessions = select(UserSession).where(UserSession.user_id == user_id)
+        assert len(session.scalars(sessions).all()) == 1
+        accepted = session.scalars(
+            select(Invitation.accepted_at).where(Invitation.email == "race@example.com")
+        ).all()
+        assert sum(at is not None for at in accepted) == 1
+
+
+def test_invitation_used_before_account_check(auth_client, monkeypatch) -> None:
+    admin = bootstrap_admin(auth_client)["access_token"]
+    token = invite_user(auth_client, admin, "early@example.com")["token"]
+    enforce = auth._enforce_password_policy
+
+    def accept_before_check(password, settings):
+        enforce(password, settings)
+        # A second request commits after the invitation read but before the user lookup.
+        monkeypatch.setattr(auth, "_enforce_password_policy", enforce)
+        accept_invitation(auth_client, token)
+
+    monkeypatch.setattr(auth, "_enforce_password_policy", accept_before_check)
+    response = auth_client.post(
+        "/api/v1/auth/accept-invitation",
+        json={"token": token, "full_name": "Late User", "password": "password-123"},
+    )
+    assert response.status_code == 400
+    assert response.json()["code"] == "INVITATION_ALREADY_USED"
+
+
+def test_concurrent_acceptance_preserves_unrelated_integrity_error(auth_client, monkeypatch) -> None:
+    admin = bootstrap_admin(auth_client)["access_token"]
+    token = invite_user(auth_client, admin, "broken-race@example.com")["token"]
+
+    def accept_then_fail_hash(password: str) -> None:
+        # The account now exists, but this insert fails on password_hash being NULL.
+        monkeypatch.setattr(auth, "hash_password", hash_password)
+        accept_invitation(auth_client, token)
+        return None
+
+    monkeypatch.setattr(auth, "hash_password", accept_then_fail_hash)
+    with pytest.raises(IntegrityError, match="password_hash"):
+        accept_invitation(auth_client, token)
+
+
+def test_acceptance_does_not_hide_other_database_errors(auth_client, monkeypatch) -> None:
+    admin = bootstrap_admin(auth_client)["access_token"]
+    token = invite_user(auth_client, admin, "broken@example.com")["token"]
+    with monkeypatch.context() as patch:
+        patch.setattr("app.api.auth.hash_password", lambda password: None)  # NOT NULL column
+        with pytest.raises(IntegrityError):
+            accept_invitation(auth_client, token)
+    # Nothing was kept, so the invitation still works.
+    assert accept_invitation(auth_client, token)["user"]["email"] == "broken@example.com"
 
 
 def test_login_rejects_unknown_email(auth_client) -> None:

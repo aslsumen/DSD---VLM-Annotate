@@ -65,7 +65,7 @@ function Settings({ service }: { service: EmailService }) {
               <dt>Retries</dt>
               <dd>Up to {service.max_attempts} attempts, waiting 30 seconds and then twice as long each time, at most 1 hour</dd>
               <dt>Templates</dt>
-              <dd>{service.templates_overridden ? "Customised (VLM_EMAIL_TEMPLATE_DIR)" : "Built-in"}</dd>
+              <dd>{service.templates_overridden ? "Customized (VLM_EMAIL_TEMPLATE_DIR)" : "Built-in"}</dd>
             </>
           ) : null}
         </dl>
@@ -123,8 +123,8 @@ function Queue({ service, onChanged }: { service: EmailService; onChanged: () =>
       {service.stuck_since ? (
         <Notice tone="warning" title="Delivery may be stuck">
           An email has been marked as sending since {formatDateTime(service.stuck_since)}.
-          Check the worker and its logs. The worker retries abandoned reservations only if sending
-          had not started and attempts remain.
+          Check the worker and its logs. The email is tried again automatically only if sending had not
+          started and attempts remain.
         </Notice>
       ) : service.delivery_late && service.oldest_due_at ? (
         <Notice tone="warning" title="Emails are waiting">
@@ -149,7 +149,7 @@ function Queue({ service, onChanged }: { service: EmailService; onChanged: () =>
                   <th>Email</th>
                   <th>Recipient</th>
                   <th>Status</th>
-                  <th>Delivery diagnostic</th>
+                  <th>Last error</th>
                 </tr>
               </thead>
               <tbody>
