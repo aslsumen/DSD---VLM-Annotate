@@ -10,11 +10,11 @@
 - Replace `<...>` placeholders with your own values. **Never commit** `.env`, API keys, passwords, model weights, datasets, videos or databases. Do not paste real credentials into shell history or chat.
 - **Fail-closed baseline:** `VLM_AUTH_REQUIRED=true`, `VLM_AUTO_CREATE_SCHEMA=false`, `VLM_EXPOSE_API_DOCS=false`, `VLM_RATE_LIMIT_ENABLED=true`, `VLM_API_TOKEN` empty, adapter `mock`. The launchers apply these unless the selected env file or process environment says otherwise; `-OpenLocal` / `--open-local` is the explicit development-only opt-out.
 - **Launchers implement only `start`, `stop` and `admin`.** There is **no** `status`, `logs`, `restart`, `health`, `--foreground` or adapter-switch subcommand/flag. Use the PID/log/health recipes in §3, and set adapter variables before starting.
-- **No `scripts/smoke_e2e.py` CLI flags exist.** Extra arguments (including `--help`) are silently ignored and the full smoke still runs.
+- **`scripts/smoke_e2e.py` has one option, `--save-evidence`** (see §4.1). Unknown arguments are an error.
 - **`integration.cjs` has no `--help` handler.** Unknown arguments are ignored; some modes require another flag (`--scale` needs `--beta`; `--regressions` needs `--webdriver --management`). See §5.
-- **API docs are hidden by default.** `/api/docs`, `/api/redoc`, `/api/openapi.json` return 404 under auth-required unless `VLM_EXPOSE_API_DOCS=true` (open-local mode shows them). Setup scripts still print an `/api/docs` hint; treat it as valid only with docs explicitly enabled.
+- **API docs are hidden by default.** `/api/docs`, `/api/redoc`, `/api/openapi.json` return 404 under auth-required unless `VLM_EXPOSE_API_DOCS=true` (open-local mode shows them).
 - **No `scripts/audit_gemini_models.py` exists** at this commit (docs mention it). The 34-model Gemini audit is stored evidence (`eval_results/gemini_model_audit.json`); do not claim a repository command that is absent.
-- **Platforms:** Windows PowerShell 5.1+ and bash on macOS/Linux are first-class. Python root `.venv` is Python 3.12–3.14 and contains **no torch**. The GPU engine uses a separate Linux/WSL2 venv `video_grounding/.venv` (Python 3.12.3 + torch 2.8.0+cu128 verified). Node requirement for Vite 7.3.8: `^20.19.0 || >=22.12.0` (22 LTS recommended).
+- **Platforms:** Windows PowerShell 5.1+ and bash on macOS/Linux are first-class. Python root `.venv` is Python 3.12–3.14 and contains **no torch**. The GPU engine uses a separate Linux/WSL2 venv `video_grounding/.venv` (Python 3.12.3 + torch 2.8.0+cu128 verified). Vite 7 and Vitest 4 together require Node `^20.19.0 || ^22.12.0 || >=24.0.0` (24 LTS recommended).
 
 ### Verified baseline numbers (2026-12-19 final tree; do not confuse with older logs)
 
@@ -91,11 +91,11 @@ npm ci
 npm test                  # vitest run
 npx tsc --noEmit          # same type-check that `npm run build` runs first
 npm run build             # tsc --noEmit && vite build -> frontend/dist
-npm run dev               # Vite dev server on http://127.0.0.1:5173, proxies /api -> 127.0.0.1:8000
-npm run preview           # built UI preview on http://127.0.0.1:4173, proxies /api -> 127.0.0.1:8000
+npm run dev               # open the URL printed by Vite (usually http://localhost:5173)
+npm run preview           # built UI preview on http://localhost:4173, proxies /api -> 127.0.0.1:8000
 ```
 
-- The dev/preview servers default to localhost (no `--host` configured) and proxy `/api` to `127.0.0.1:8000`. **Do not expose the Vite dev server** (`--host`) or the app's `-OpenLocal` profile to a network. For demos, `npm run build` and let FastAPI serve `frontend/dist` on port 8000; restart the API after rebuilding because it mounts `dist/` at startup.
+- The dev/preview servers default to `localhost` (which can resolve to IPv6 only) and proxy `/api` to `127.0.0.1:8000`. **Do not expose the Vite dev server** (`--host`) or the app's `-OpenLocal` profile to a network. For demos, `npm run build` and let FastAPI serve `frontend/dist` on port 8000; restart the API after rebuilding because it mounts `dist/` at startup.
 - Vite is pinned by the lockfile at **7.3.8** (`^7.3.8` in `package.json`); `npm audit` at upgrade reported 0 vulnerabilities.
 - `npm run dev` does not need a rebuild for UI edits; production always needs `npm run build`.
 
@@ -224,7 +224,7 @@ cd backend
 cd ..
 ```
 
-- Only options: `--email`, `--name`, `--password-stdin`. There is no inline `--password` or role option; the CLI always creates a global **Administrator**. Run it per data source (use `-EnvFile`/`--env-file` or `VLM_DATA_DIR`). It writes directly to the configured DB and does not need a bootstrap token. Duplicate email returns `EMAIL_ALREADY_EXISTS`. Use a password that meets the shared policy (minimum 8 characters by default); prompts are the safest form. On Windows PowerShell pipeline input is `... | .\scripts\vlm.ps1 admin ... -PasswordStdin`; bash uses `< <password-file>`.
+- Only options: `--email`, `--name`, `--password-stdin`. There is no inline `--password` or role option; the CLI always creates a global **Administrator**. Run it per data source (use `-EnvFile`/`--env-file` or `VLM_DATA_DIR`). It writes directly to the configured DB and does not need a bootstrap token. Duplicate email returns `EMAIL_ALREADY_EXISTS`. Use a password that meets the shared policy (minimum 8 characters by default); prompts are the safest form. On Windows use `Get-Content <password-file> -Encoding UTF8 | .\scripts\vlm.ps1 admin ... -PasswordStdin`; bash uses `< <password-file>`.
 - **HTTP bootstrap alternative:** set `VLM_BOOTSTRAP_TOKEN` in the server environment/env file, then `POST /api/v1/auth/bootstrap` with header `X-Bootstrap-Token: <token>` and JSON `{ "email": "...", "full_name": "...", "password": "..." }`. It works only while **no user exists**; with the token unset it returns 403 `BOOTSTRAP_DISABLED`. Not needed for launcher/CLI setup.
 - WSL2 fresh data dir: run the direct CLI from `backend/` with the §3.5 exports and the engine venv, e.g. `../video_grounding/.venv/bin/python -m app.cli create-admin`. Otherwise sign-in against an account-less DB is impossible.
 
@@ -281,7 +281,7 @@ scripts/vlm.sh stop
 scripts/vlm.sh stop --env-file ./other.env
 ```
 
-- Foreground streams logs and exits non-zero if either process dies (the other is stopped). `-Detach`/`--detach` waits up to ~30 s for `/api/v1/health`, prints `Running: ...`, log paths and the exact stop command, then returns. **`stop` is forced** on Windows (`taskkill /T /F`); bash sends TERM then KILL after 10 s, so a long GPU job may be cut at 10 s — prefer stopping when no job is running.
+- Foreground streams logs and exits non-zero if either process dies (the other is stopped). Both modes wait up to 30 s for the launched API to answer `/api/v1/health` and check that the worker is alive. Detached mode prints the URL, log paths and stop command, then returns without further supervision. **`stop` is forced** on Windows (`taskkill /T /F`); bash sends TERM then KILL after 10 s, so a long GPU job may be cut at 10 s — prefer stopping when no job is running.
 - Bind to `0.0.0.0` only on a trusted network and never with open mode. Never expose `-OpenLocal` / `--open-local` to a network: it removes sign-in (synthetic administrator), along with the API docs policy. Stop afterwards and restart without it for any demo with an audience.
 
 **Explicit local open-dev opt-out:**
@@ -443,9 +443,9 @@ cd backend
   Requires a key visible as `GEMINI_API_KEY`/`VLM_GEMINI_API_KEY` (never echoed). Fresh 2026-12-19 run: **15 passed in 6.76 s** (includes the 4 opt-in live tests). Transient provider errors can skip or fail; report the actual result; live tests are not part of offline CI. Offline full suite remains deterministic.
 - **Engine suite:** from repo root inside WSL2; recorded **97 passed in 46.10 s**. Never install torch into the root venv; never run `uv sync --extra videojev` unconstrained (§1.5).
 - **Backend CI parity**: `.github/workflows/backend-ci.yml` runs on PRs and pushes to `main`/`ci/infrastructure` on Ubuntu: Python 3.12, `pip install -r requirements.lock.txt`, clean-DB `alembic upgrade head` + `alembic current --check-heads` + `alembic check`, `ruff check app tests`, `pytest -q` with temp env. CI does **not** run smoke, live Gemini, GPU engine or browser suites.
-- **Frontend CI parity**: Node 22.x; `npm ci`, `npm test`, `npm run build`. Browser QA is local evidence, not CI. A separate GitHub-managed CodeQL / “Push on main” check runs on `main` (no CodeQL workflow file in `.github/workflows/`); it also passed on the verified tree.
+- **Frontend CI parity**: Node 22.x (22.12+). From `frontend/`, run `node --test ../scripts/check_node_version.test.cjs`, `npm ci`, `npm test` and `npm run build`. The Windows job of `backend-ci.yml` runs `setup.ps1` from a clean checkout, then the launcher tests and the smoke test. Browser QA is local evidence, not CI. A separate GitHub-managed CodeQL / “Push on main” check runs on `main` (no CodeQL workflow file in `.github/workflows/`); it also passed on the verified tree.
 
-### 4.1 End-to-end smoke — `scripts/smoke_e2e.py` (no flags)
+### 4.1 End-to-end smoke — `scripts/smoke_e2e.py`
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\smoke_e2e.py
@@ -454,8 +454,8 @@ cd backend
 .venv/bin/python scripts/smoke_e2e.py
 ```
 - Synthesises a real 120 s H.264/AAC video, probes it with real ffmpeg, runs the in-process API + real worker + mock proposals, cuts clips, saves a review, builds an export ZIP and inspects it. **26/26 checks** on the final tree (~7 s). Exit 0 only if all pass.
-- It hardcodes an **isolated open smoke profile** (`VLM_AUTH_REQUIRED=false`, `VLM_RATE_LIMIT_ENABLED=false`, `VLM_AUTO_CREATE_SCHEMA=true`, temp DB/data); it never touches `data/vlm_annotate.db`. It does **not** force `VLM_API_TOKEN` empty or `VLM_VLM_ADAPTER=mock`: run it with a clean environment (no static token / non-mock adapter) or its unauthenticated legacy calls/assumptions can fail. Do not put `VLM_VLM_ADAPTER=videojev` in `.env` for this test.
-- It writes a tracked evidence JSON `docs/evidence/smoke-e2e-<YYYYmmdd-HHMMSS>.json` (including its workspace path) and does **not** delete its `vlm-annotate-smoke-*` temp workspace. Redirect `TEMP`/`TMP`/`TMPDIR` to a scratch folder, copy/rename evidence if desired, and remove scratch before committing. Do not commit new smoke evidence blindly.
+- The script uses a temporary database, data directory and empty env file. It sets `VLM_VLM_ADAPTER=mock`, clears `VLM_API_TOKEN`, disables sign-in and rate limiting, and enables automatic schema creation for this run. The repository `.env` and database stay untouched. Each report identifies the host OS.
+- It writes its evidence JSON `smoke-e2e-<YYYYmmdd-HHMMSS>.json` (including its workspace path) to the temp workspace, or to the tracked `docs/evidence/` with `--save-evidence`, and does **not** delete its `vlm-annotate-smoke-*` temp workspace. Redirect `TEMP`/`TMP`/`TMPDIR` to a scratch folder, copy/rename evidence if desired, and remove scratch before committing. Do not commit new smoke evidence blindly.
 
 ### 4.2 Real GPU HTTP smoke — `scripts/smoke_videojev.py`
 
@@ -723,7 +723,7 @@ node frontend/qa/record_demo_video.cjs && .venv/bin/python scripts/build_demo_vi
 | `.\.venv\Scripts\python.exe scripts\render_burndown.py` (or `.venv/bin/python ...`) | Regenerates `docs/burndown/sprint-02.svg` from hardcoded Sprint-2 data (writes tracked SVG). Historical only; does not update Sprint 5 burndown. Do not run unless intentionally regenerating that SVG. |
 | `.\.venv\Scripts\python.exe scripts\md_to_docx.py <input.md> <output.docx> [title]` | Legacy Markdown→DOCX converter requiring `python-docx`. **Produces a binary `.docx`; not used in the Markdown-only remediation and not required for the presentation.** Do not run during this task/commit. |
 | `gh run list --limit 4` / `gh run view <id>` | GitHub CLI release verification (not a repo script): inspect CI after push. |
-| **Absent / do not cite as runnable** | `scripts/audit_gemini_models.py` (mentioned in docs, no file); `docs/BENCHMARKING.md` and root `docs/EVALUATION.md` (do not exist; use `video_grounding/docs/EVALUATION.md`); launcher `status`/`logs`/`restart` subcommands; launcher adapter switch flags; `scripts/smoke_e2e.py --adapter`/`--help`; `integration.cjs --help`; `python -m video_grounding` / `python -m video_grounding.cli` entry point (use `video-grounding` console script); Docker/compose or AWS deployment commands (none exist). |
+| **Absent / do not cite as runnable** | `scripts/audit_gemini_models.py` (mentioned in docs, no file); `docs/BENCHMARKING.md` and root `docs/EVALUATION.md` (do not exist; use `video_grounding/docs/EVALUATION.md`); launcher `status`/`logs`/`restart` subcommands; launcher adapter switch flags; `scripts/smoke_e2e.py --adapter`; `integration.cjs --help`; `python -m video_grounding` / `python -m video_grounding.cli` entry point (use `video-grounding` console script); Docker/compose or AWS deployment commands (none exist). |
 
 ### Known documentation discrepancies corrected here (so the team is not misled)
 
@@ -731,7 +731,7 @@ node frontend/qa/record_demo_video.cjs && .venv/bin/python scripts/build_demo_vi
 - **“API accepts videojev jobs without the engine”** (README line ~137) is stale for native searches: `POST /datasets/{id}/searches` resolves adapter availability in the API process and returns `409 ADAPTER_UNAVAILABLE` if `videojev` is not importable there. Run API + worker in the WSL engine venv recipe (§3.5; corrected in README).
 - **“Mock API on Windows with WSL GPU worker”** (Installation §5.1 parenthetical) does not work for starting a `videojev` search for the same reason; use both in WSL. The old `rtx3070` config uses `verify.enabled: true`, while the product adapter forces engine verify off; prefer `models/videojev-8gb.yaml`.
 - **Unauthenticated `Invoke-RestMethod /api/v1/system/media`** in the Demo Runbook’s preflight returns 401 under the fail-closed profile; use authenticated `/api/v1/system/media` (Installation §6) and public `/api/v1/health` only.
-- **Docs/OpenAPI 404** under default fail-closed profile unless `VLM_EXPOSE_API_DOCS=true`; setup banners still mention `/api/docs`; README now notes this.
+- **Docs/OpenAPI 404** under default fail-closed profile unless `VLM_EXPOSE_API_DOCS=true`; README notes this.
 - **Demo video build does not use a WSL ffmpeg child** in the current script (root `.venv` imageio-ffmpeg is preferred; fallback system ffmpeg); the older FINAL_DEMO_VIDEO_SCRIPT wording is stale. The film has **18 assembled items** (8 cards + 10 recorded segments), not 16; 258.80 s total; build generates 16 QA frames.
 - `models/videojev-8gb.yaml` currently contains a developer-specific absolute `model.local_path`; set it to your own weights path before running; never copy personal paths into committed Markdown.
 - `session3_preflight.cjs` header says `%TEMP%/vlm-preflight-qa`; the code actually uses `<repo-root>/tmp/vlm-preflight-qa*` and does not build the frontend. Its output dir is `eval_results/preflight_visual_qa/`; the retained audit copy is `eval_results/preflight_visual_qa_audit/`.

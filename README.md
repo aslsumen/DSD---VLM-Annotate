@@ -26,7 +26,7 @@ adapters available. See [Status](#status).
 | Requirement | Version | Notes |
 |---|---|---|
 | Python | **3.12 – 3.14** | `python --version` (Windows) / `python3 --version` (macOS/Linux) |
-| Node.js | **≥ 20.19** (22 LTS recommended) | `node --version` — Vite 7 fails on older Node |
+| Node.js | **20.x ≥ 20.19, 22.x ≥ 22.12, or ≥ 24** (24 LTS recommended) | `node --version` — required by Vite 7 and Vitest 4 |
 | npm | bundled with Node | `npm --version` |
 | git | any recent version | to clone the repository |
 | NVIDIA GPU (optional) | CUDA-capable | **only** for the real `video_grounding` engine; the web app runs without it |
@@ -68,16 +68,24 @@ straight to migrations and the UI build.
 Then create the first administrator (once per data dir) and start the API and the worker together:
 
 ```bash
-# macOS / Linux                         # Windows PowerShell: scripts\vlm.ps1 <same subcommands>, -Detach / -EnvFile / -Port
+# macOS / Linux
 scripts/vlm.sh admin                    # prompts for email, name, password; applies migrations first
 scripts/vlm.sh start                    # API + worker in the foreground, Ctrl+C stops both
 scripts/vlm.sh start --detach           # leave them running in the background
 scripts/vlm.sh stop
 ```
 
+```powershell
+# Windows
+Set-ExecutionPolicy -Scope Process Bypass -Force    # once per PowerShell window: allows vlm.ps1 and npm
+scripts\vlm.ps1 admin
+scripts\vlm.ps1 start                               # add -Detach to leave them running in the background
+scripts\vlm.ps1 stop
+```
+
 `start` applies migrations, prints the data dir and database it is using, and writes logs to
 `<data dir>/logs/` (`api.log`, `worker.log`). Options: `--host`, `--port` (default `127.0.0.1:8000`),
-`--env-file`. Only one worker may run per GPU machine, so a second `start` for the same data dir is refused.
+`--env-file` (`-BindHost`, `-Port`, `-EnvFile` on Windows). Only one worker may run per GPU machine, so a second `start` for the same data dir is refused.
 
 **Data source.** `VLM_DATA_DIR` is the single knob: the database (`<data dir>/vlm_annotate.db`), uploads, clips,
 exports and logs all live under it (default: `data/` in the repository; a relative path is resolved against the
@@ -96,12 +104,16 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r backend\requirements.lock.txt
 cd backend
 ..\.venv\Scripts\python.exe -m alembic upgrade head
-..\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000      # terminal 1
-..\.venv\Scripts\python.exe -m app.worker --loop                    # terminal 2
+..\.venv\Scripts\python.exe -m app.cli create-admin                  # first administrator
 cd ..\frontend
 npm ci
-npm run build
+npm run build                                                        # before the API: it mounts dist/ at startup
+cd ..\backend
+..\.venv\Scripts\python.exe -m uvicorn app.main:app --port 8000      # terminal 1
+..\.venv\Scripts\python.exe -m app.worker --loop                    # terminal 2, also from backend/
 ```
+
+On macOS/Linux, create the environment with `python3 -m venv .venv`, then use `.venv/bin/python` and forward slashes.
 
 > **Migration order and schema authority.** The release/demo baseline in `.env.example` sets
 > `VLM_AUTO_CREATE_SCHEMA=false`; `scripts/vlm.ps1`/`vlm.sh` default it to `false` and run `alembic upgrade head`
@@ -146,13 +158,13 @@ apply to a real `videojev` search.
 ```powershell
 # Windows (from the repository root; the backend pytest config lives in backend/)
 cd backend
-..\.venv\Scripts\python.exe -m pytest -q                       # 511 passed, 9 skipped (2026-12-19)
+..\.venv\Scripts\python.exe -m pytest -q                       # expect 0 failed (see installation manual §6 for skips)
 ..\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider   # leaves no test scratch behind
 ..\.venv\Scripts\python.exe -m ruff check app tests
 ..\.venv\Scripts\python.exe -m alembic heads; ..\.venv\Scripts\python.exe -m alembic check
 cd ..
 .\.venv\Scripts\python.exe scripts\smoke_e2e.py                # real ffmpeg, isolated open profile, 26/26
-cd frontend; npm test; npm run build                           # 27 files / 323 tests + tsc/Vite build
+cd frontend; npm test; npm run build                           # all tests pass + tsc/Vite build
 ```
 
 ```bash
@@ -175,7 +187,7 @@ are in [docs/ACCEPTANCE_TEST_REPORT_2026-12.md](docs/ACCEPTANCE_TEST_REPORT_2026
 | `no such table: projects` | Run `alembic upgrade head` before starting the API |
 | `table projects already exists` during migration | The API created the schema first. Stop it, delete `data/vlm_annotate.db` (dev only), rerun `alembic upgrade head` |
 | `401 UNAUTHENTICATED` / video will not play | `VLM_API_TOKEN` is set. Unset it for the demo, or use the API only (R-18) |
-| `npm ci` / Vite error about Node | Node is older than 20.19; install Node 22 LTS |
+| `npm ci` / Vite error about Node | Use Node 24 LTS and rerun `npm ci` in `frontend/` |
 | `pip install` stalls silently | Stale pip cache (often after a killed install): kill leftover `python.exe` processes. The setup scripts pass `--no-cache-dir --disable-pip-version-check --no-input --timeout 20 --retries 2` so a stale lock or a dead index fails in about a minute instead of hanging. To skip the install step entirely (`.venv` already matches `backend/requirements.lock.txt`), run `scripts\setup.ps1 -SkipInstall` or `SKIP_INSTALL=1 bash scripts/setup.sh` |
 | `ffmpeg not found` | `pip install imageio-ffmpeg` (already in the lockfile) or set `VLM_FFMPEG_BINARY` |
 | Job stays `queued` | The worker is not running: start `python -m app.worker --loop` from `backend/` |
@@ -197,7 +209,7 @@ traceback when you ask for help.
 | Candidate intervals with proposal/preview separation | Working, tested |
 | True/false-positive review, corrections, explicit unreviewed | Working (API + UI), tested |
 | Dataset export: manifest, labels.csv, clips, provenance | Working, tested |
-| Responsive web UI | Working — 27 Vitest files / **323 tests**, TypeScript/Vite build, Playwright browser QA (desktop + mobile 390×844) and 14-check visual preflight evidenced in `docs/evidence/` |
+| Responsive web UI | Working — Vitest unit tests, TypeScript/Vite build, Playwright browser QA (desktop + mobile 390×844) and 14-check visual preflight evidenced in `docs/evidence/` |
 | **Real VLM inference (optional GPU worker)** | Integrated and evidenced — `videojev` adapter (VideoJev-4B, WSL2 + RTX 4060 8 GB, torch 2.8.0+cu128) passed a real 40 s web smoke on 2026-12-18 (197.5 s, 1 candidate, export ready); three real matched clips + `long_10min` stress were measured. `mock` remains the explicit default. |
 | 10–30 minute real footage validation | `long_10min` (600 s) real API+worker stress passed (`334.9 s`, 0 OOM/failures). Full 20-minute and 30-minute GPU runs were **not executed**; the 2026-12-04 53-video held-out result is retained as a clearly labelled historical reference, not rerun. |
 
@@ -210,7 +222,7 @@ backend/
     services/          storage, media (ffmpeg), pipeline (queue/export)
 adapters/          VLMAdapter boundary: mock (test), gemini (optional), videojev (real)
   alembic/             database migrations (initial schema verified)
-  tests/               511 passed + 9 skipped in 40+ files (2026-12-19; incl. full-route role matrix,
+  tests/               pytest suite in 50+ files (incl. full-route role matrix,
                        job-lifecycle sync on cancel / reaper / retry / video delete, review-filter combinations,
                        concurrent search completion and restart, dataset authorization on the shared legacy routes,
                        job/SearchVideo/Search consistency and the reconcile sweep, video deletion atomicity and

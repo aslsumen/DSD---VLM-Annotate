@@ -73,6 +73,55 @@ jobs:
           python -m pytest -q --noconftest video_grounding/tests/test_benchmark_kpis.py
           -k "cache or interrupted or overlapping_scans or busy_unit or failed_report"
 
+  fresh-install-macos:
+    name: Fresh install (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '24.x'
+      - name: Setup script
+        run: bash scripts/setup.sh
+      - name: Launcher and setup regressions
+        working-directory: backend
+        run: >-
+          ../.venv/bin/python -m pytest -q tests/test_launcher.py tests/test_check_port.py
+          tests/test_smoke_cli.py tests/test_cli_and_paths.py
+      - name: End-to-end smoke
+        run: .venv/bin/python scripts/smoke_e2e.py
+
+  fresh-install-windows:
+    name: Fresh install (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '24.x'
+      - name: Setup script
+        shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
+      - name: Launcher and setup regressions
+        working-directory: backend
+        shell: powershell
+        run: ..\.venv\Scripts\python.exe -m pytest -q tests/test_launcher_windows.py tests/test_check_port.py tests/test_smoke_cli.py tests/test_cli_and_paths.py
+      - name: End-to-end smoke
+        shell: powershell
+        run: .\.venv\Scripts\python.exe scripts\smoke_e2e.py
+
   ffmpeg-matrix:
     name: FFmpeg ${{ matrix.version }} media tests
     runs-on: ubuntu-latest
