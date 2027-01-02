@@ -21,11 +21,11 @@ email · **CM3** meeting 2026-12-04 (as recorded in `REVIEW_API_CONTRACT.md` §9
 >
 > **What v1.4 changes.** The status column is re-baselined after the 2026-12-19 independent audit and remediation:
 > fail-closed session auth/RBAC, rate limiting, hashed passwords, lockout, inactivity, invitations and
-> admin-generated reset links are implemented and tested; email transport remains deferred. `USR-7`
-> (existing-user role changes/deactivation) was added on 2026-12-21. Export behaviour includes every reviewed candidate (rejected →
-> `label_polarity: negative`) rather than an accepted-only literal reading; that product decision is recorded as
-> partial against the original wording for customer sign-off. No product-footage/full 53-video/20–30-minute
-> validation is claimed.
+> admin-generated reset links are implemented and tested; email delivery through the deployment's own SMTP server
+> was added on 2026-12-22 (off by default). `USR-7`
+> (existing-user role changes/deactivation) was added on 2026-12-21. Exports include accepted candidates by default.
+> As agreed for EXP-2, rejected candidates and unreviewed candidates each have a separate opt-in.
+> No product-footage/full 53-video/20–30-minute validation is claimed.
 
 > **As-built detail for the implemented prototype:** [docs/as-built/IMPLEMENTED_BASELINE_2026-11-05.md](as-built/IMPLEMENTED_BASELINE_2026-11-05.md).
 
@@ -55,15 +55,16 @@ who must annotate a dataset they do not manage uses a separate account with the 
 | Role | Goal | MVP |
 |---|---|---|
 | Administrator | Manage users, roles and all datasets | Yes |
-| Dataset Administrator | Manage only datasets they uploaded or were assigned; assign annotators to them | Should (after the MVP works) |
+| Dataset Administrator | Manage datasets they created or were assigned and share them with Annotators and Dataset Administrators | Should (after the MVP works) |
 | Annotator | Review candidates and validate annotations in assigned datasets | Yes |
 
 | Functionality | Administrator | Dataset Administrator | Annotator |
 |---|---|---|---|
-| Invite users / manage accounts and roles | Yes | **Yes — within their own datasets (CE-2)** | No |
+| Invite users (CE-2) | Any role | Annotators and Dataset Administrators | No |
+| Manage existing accounts and roles | Yes | No | No |
 | See the list of users (Users page) | Yes — every account | Yes — Dataset Administrators and Annotators, read-only | No |
-| Assign datasets to users (incl. Dataset Admins) | Yes | No | No |
-| Assign annotators to datasets | Yes | Yes (only datasets they can access) | No |
+| Assign datasets to users | Any dataset, any role | Yes, to Annotators and Dataset Administrators on datasets they can access | No |
+| Remove dataset members | Any member | Annotators only on datasets they can access | No |
 | Search datasets by name | All | Own scope | Assigned only |
 | Create datasets | Yes | Yes | No |
 | Delete datasets | All | Own scope | No |
@@ -120,8 +121,8 @@ Status column: **I** implemented in the current repository · **P** partial · *
 
 | ID | Requirement | Priority | Source | Status |
 |---|---|---|---|---|
-| EXP-1 | Export annotations of a dataset as **JSON** (dataset, video, prompt, start/end), based on the customer's OpenLABEL example; one action may have several intervals; only Admin/Dataset Admin; only the latest saved decision is exported, with no review history (CM3) | Must | CM/CE | **P** (dataset-scoped export in OpenLABEL 1.0.0 primary, ActivityNet-style JSON and THUMOS CSV implemented and passing tests; latest decision per candidate by `reviewed_at`, tie-break highest annotation id, no reviewer history; export includes **all reviewed candidates**, with rejected ones kept as `label_polarity: negative`, and `include_unreviewed=true` optionally adds unreviewed rows — this differs from the earlier literal “accepted-only” wording and needs customer sign-off; per-search export scope remains future) |
-| EXP-2 | Optionally include rejected candidates as negatives | Could | T | **I** (rejected candidates are always included as `negative` with their clips; the caller controls only whether unreviewed candidates are additionally included via `include_unreviewed`; export tests + inspected real three-format ZIPs; no option to omit rejected rows) |
+| EXP-1 | Export annotations of a dataset as **JSON** (dataset, video, prompt, start/end), based on the customer's OpenLABEL example; one action may have several intervals; only Admin/Dataset Admin; only the latest saved decision is exported, with no review history (CM3) | Must | CM/CE | **P** (dataset-scoped export in OpenLABEL 1.0.0 primary, ActivityNet-style JSON and THUMOS CSV implemented and passing tests; latest decision per candidate by `reviewed_at`, tie-break highest annotation id, no reviewer history; accepted candidates only by default. EXP-2 covers optional negatives and unreviewed rows. Per-search export scope remains future work) |
+| EXP-2 | Optionally include rejected candidates as negatives | Could | T | **I** (since 2026-12-22, as decided by the Product Owner: exports hold the accepted candidates; **Include rejected candidates as negatives** (`include_rejected`, default off) adds the rejected ones as `negative` with their clips, and `include_unreviewed` adds unreviewed ones; `test_export_rejected_optional.py`, export format tests, browser QA `--dataset-ui`) |
 | EXP-3 | Automatic video summary and keyword tags for search/filter; may be included in export | Could (not MVP) | CM/CE | **N** |
 | EXP-4 | Review/edit summary and tags | Could (lowest) | CE-2 | **N** |
 
@@ -135,12 +136,12 @@ Status column: **I** implemented in the current repository · **P** partial · *
 
 | ID | Requirement | Priority | Source | Status |
 |---|---|---|---|---|
-| USR-1 | Personal account; **sign in with email** (no username, CE-2) | Must | CE/T | **I** (login/session API and the SPA's sign-in / invitation-acceptance / forgot-password screens; no mail transport, so an administrator hands the invitation link over manually) |
+| USR-1 | Personal account; **sign in with email** (no username, CE-2) | Must | CE/T | **I** (login/session API and the SPA's sign-in / invitation-acceptance / forgot-password screens; invitations are emailed when `VLM_EMAIL_BACKEND` is set, otherwise the inviter shares the link) |
 | USR-2 | Two base roles with the permissions in §2; **roles are global** | Must | CM/CE | **I** (global `administrator`/`dataset_admin`/`annotator` enforced on the auth, dataset, search and — since 2026-11-25 — shared legacy video/job/candidate routes; the SPA hides actions by role but the server is the authority) |
 | USR-3 | Administrator assigns datasets to any user; users see only assigned datasets | Must | CM/CE | **P** (assign and remove from the dataset page; annotators filtered) |
-| USR-4 | Dataset Administrator: almost all rights within own datasets; sees all annotators; assigns only within own datasets; **may invite users (CE-2)** | Should | CE-2 | **P** (create dataset, invite, add and remove annotators in the UI) |
-| USR-5 | Administrator (and Dataset Admin) enters email + role; system sends a single-use invitation; person sets password; account created | Must | T/CE-2 | **P** (single-use 48 h token, invite and accept in the UI; no mail transport yet) |
-| USR-6 | Password reset by email | Should | T | **P** (Admin-generated single-use links and `#/reset-password/<token>` UI implemented; 30 min, shared password policy, burns other open links, revokes all sessions; `test_password_reset_links.py`, `test_auth_refresh_reset.py`, browser QA. No mail transport exists, so `POST /auth/password-reset/request` returns **501 `EMAIL_DELIVERY_UNAVAILABLE`** by default and no orphan token is minted; links are delivered out of band. Email delivery remains future work) |
+| USR-4 | Dataset Administrator: almost all rights within own datasets; sees all annotators; assigns only within own datasets; **may invite users (CE-2)** | Should | CE-2 | **P** (create dataset; invite and add Annotators and Dataset Administrators, not Administrators; remove Annotators, in the UI) |
+| USR-5 | Administrator (and Dataset Admin) enters email + role; system sends a single-use invitation; person sets password; account created | Must | T/CE-2 | **I** (single-use 48 h token, invite and accept in the UI; since 2026-12-22 the invitation is emailed through the deployment's own SMTP server when `VLM_EMAIL_BACKEND` is set, with the link still shown once as a fallback; without it the inviter shares the link; `test_email_delivery.py`, browser QA `--email`) |
+| USR-6 | Password reset by email | Should | T | **I** (Admin-generated single-use links and `#/reset-password/<token>` UI; 30 min, shared password policy, burns other open links, revokes all sessions. Since 2026-12-22, with `VLM_EMAIL_BACKEND` set, **Forgot password?** emails a link to active accounts; the `202` answer is identical for unknown addresses and sent before any lookup. Without email the request returns **501 `EMAIL_DELIVERY_UNAVAILABLE`** and no orphan token is minted; `test_password_reset_links.py`, `test_auth_refresh_reset.py`, `test_email_delivery.py`, browser QA `--email`) |
 | USR-7 | Deactivate a user | Should | T | **I** (2026-12-21: Administrator-only `PATCH /auth/users/{id}` and Users page **Change role** / **Deactivate** / **Reactivate**; deactivation revokes every session and open reset link, and sign-in answers `403 ACCOUNT_DISABLED`; memberships and review decisions are kept; an Administrator cannot change their own account and the last active Administrator is protected; `test_user_management.py`, `users.test.ts`, browser QA `--dataset-ui`) |
 
 ## 4. Non-functional requirements
@@ -157,10 +158,10 @@ Status column: **I** implemented in the current repository · **P** partial · *
 | NFR-8 | Videos/annotations only on customer-approved infrastructure; external AI only with approval | Deployment review | Must | **P** (local storage and configurable local/cloud adapters; signed media access via bearer/cookie; fail-closed auth and legacy route gating implemented 2026-12-19; external Gemini is opt-in via key/adapter. No approved production infrastructure/TLS deployment exists yet; deployment review remains open) |
 | NFR-9 | Failed search shows an error and can be restarted | Simulated model failure | Should | **I** |
 | NFR-10 | Installable by an outsider from the docs | Clean-machine install | Must | **P** (Windows local workflow scripted + documented; WSL2 GPU recipe documented; clean-machine install with the final commit was not re-executed independently; Docker/production deployment is out of MVP scope) |
-| NFR-11 | Passwords hashed; invitation links single-use, expire in **48 h** | Reuse/expire test | Must | **I** (PBKDF2-HMAC-SHA256 password hashing, 260,000 iterations, per-user salt; invitation token hashed, single-use and 48 h expiry; reuse/expiry/password-policy tests in `test_auth.py`, `test_auth_refresh_reset.py`, `test_password_reset_links.py`; links delivered out of band because no mail transport exists) |
+| NFR-11 | Passwords hashed; invitation links single-use, expire in **48 h** | Reuse/expire test | Must | **I** (PBKDF2-HMAC-SHA256 password hashing, 260,000 iterations, per-user salt; invitation token hashed, single-use and 48 h expiry; reuse/expiry/password-policy tests in `test_auth.py`, `test_auth_refresh_reset.py`, `test_password_reset_links.py`; the worker emails links when configured, otherwise the inviter shares them manually) |
 | NFR-12 | Sign-out from any page; protected pages/API refuse old session | Sign out and retry | Must | **I** (logout revokes the session row, clears media cookie, evaporates local token across tabs; old session token rejected on `/auth/me`, datasets, admin, media; browser QA and `test_auth_refresh_reset.py`, `test_security_matrix.py` pass) |
 | NFR-13 | Session expires after inactivity (proposed 2 h); no silent loss of unsaved review changes | Inactivity test | Should | **I** (default 7200 s sliding `last_activity_at`; 401 `SESSION_INACTIVITY_EXPIRED`; readable 2-hour notice in browser QA; in-memory review drafts retained for same user/dataset/search/candidate; `test_session_inactivity.py` and frontend session tests pass) |
-| NFR-14 | After 5 failed sign-ins within 15 min, block 15 min; message does not reveal whether the email exists | Wrong password ×5 | Should | **I** (5 failures → 15 min lockout, generic `INVALID_CREDENTIALS` for unknown email vs wrong password; `test_auth.py`, browser/auth tests pass; default limiter also throttles login route) |
+| NFR-14 | After 5 failed sign-ins within 15 min, block 15 min; message does not reveal whether the email exists | Wrong password ×5 | Should | **I** (5 failures in a sliding 15-minute window trigger a 15-minute lock. Each failure expires exactly 15 minutes after it occurs. An unknown email, a wrong password and a locked account all receive the same `401 INVALID_CREDENTIALS` body after one password check. See AT-09 and `test_auth.py`. The route also has a separate rate limit.) |
 
 ## 5. Detection engine requirements (ENG-1…ENG-13)
 
@@ -249,7 +250,7 @@ invitation.
 | 2 | Must the export record the reviewer? One reviewer per candidate? | EXP-1, REV-3 | Customer | **Partly closed:** Revised REV-5 confirms one owner per saved decision. Exports omit reviewer display names (§7 of the review API contract). Whether to include reviewer email remains open |
 | 3 | Dataset = uploaded videos, labelled output, or both? Video in several datasets? | DS-1/2, EXP-1 | Customer | Open |
 | 4 | Confirm the JSON field list; MP4 clips in the export? | EXP-1 | Customer | Open — proposal due 17 Nov |
-| 5 | Include rejected candidates as negatives? | EXP-2 | Customer | Open |
+| 5 | Include rejected candidates as negatives? | EXP-2 | Customer | **Closed 2026-12-22:** optional, off by default (CUSTOMER_DECISIONS §6) |
 | 6 | Confirm 5-min/720p-1080p MVP and no audio | DS-4/5, NFR-4 | Customer | Open |
 | 7 | Session limits 2 h / 5 attempts / 15 min | NFR-13/14 | Customer | Open |
 | 8 | Mobile review still needed? | NFR-2 | Customer | Open |

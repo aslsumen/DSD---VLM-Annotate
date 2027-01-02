@@ -13,6 +13,7 @@ deliberately omitted.
 | CE-1 | Customer email answering the team's requirements questions | 2026-11-05 |
 | CE-2 | Customer reply to the 2026-11-07 email (latest) | after 2026-11-07, before 2026-11-10 |
 | SUP-1…3 | Supervisor emails on GPU/server infrastructure | 2026-11-04, 11-05, 11-09 |
+| PO | Product Owner answers to the team's questions | from 2026-12 |
 
 > CE-2 arrived after Requirements Definition v1.1 was frozen (v1.1 still lists these points as open). Its
 > answers therefore belong to **v1.2**.
@@ -73,8 +74,8 @@ smaller/quantised further, or cloud/API must be used.
 4. **Compute/hosting decision** — Gemini API vs 12 GB laptop vs 24 GB GPU vs AWS; who provides the server.
 5. **Meaning of "dataset"** — uploaded-video collection, labelled output, or both; can a video belong to
    more than one dataset?
-6. **JSON export fields** — reviewer, review status, fps, prompt, multiple intervals per action, rejected as
-   negatives?
+6. **JSON export fields** — reviewer, review status, fps, prompt, multiple intervals per action. (Rejected as
+   negatives: decided 2026-12-22, see §6.)
 7. **Test datasets and licences** — Charades-STA is the best first fit but its underlying videos are
    non-commercial research only; commercial use must be decided.
 8. **Session/sign-in limits** — 2 h inactivity; 5 failures → 15 min lock.
@@ -113,3 +114,8 @@ adapter inside 1M TPM and avoids unnecessary Files API uploads/storage.
 **Secrets:** the key lives only in the local, git-ignored `.env`; it is never printed, committed,
 documented or sent to the browser. Only sampled frames and the prompt are sent to Gemini.
 
+## 6. Product Owner decisions (PO)
+
+| Date | Topic | Decision | Impact |
+|---|---|---|---|
+| 2026-12-22 | Rejected candidates in exports (EXP-2; §4 item 6) | **Optional, off by default.** An export holds the accepted candidates. The **Include rejected candidates as negatives** checkbox adds the rejected ones with `label_polarity: "negative"` and their clips. This follows the 2026-11-13 client brief ("accepted only by default, with a flag"). | `include_rejected` on export requests and records (default `false`); exports built before this change contained the rejected candidates and are recorded as `include_rejected = true` |

@@ -27,14 +27,14 @@ const signOut = p => p.getByRole('button', { name: 'Sign out', exact: true });
 async function dbEdit(server, sql, ...params) {
   await run(python, ['-c', 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); r=c.execute(sys.argv[2],sys.argv[3:]); assert r.rowcount==1; c.commit()', server.db, sql, ...params]);
 }
-async function start(label) {
+async function start(label, extraEnv = {}) {
   const runtime = await fs.mkdtemp(path.join(scratch, label + '-'));
   const db = path.join(runtime, 'browser.db');
   const backend = path.join(src, 'backend');
   const env = { ...process.env, TMPDIR: runtime, VLM_DATABASE_URL: 'sqlite:///' + db, VLM_DATA_DIR: path.join(runtime, 'data'),
     VLM_AUTH_REQUIRED: 'true', VLM_API_TOKEN: '', VLM_AUTO_CREATE_SCHEMA: 'false',
     VLM_RATE_LIMIT_ENABLED: 'false',
-    VLM_VLM_ADAPTER: 'mock', VLM_BOOTSTRAP_TOKEN: secret, PYTHONDONTWRITEBYTECODE: '1' };
+    VLM_VLM_ADAPTER: 'mock', VLM_BOOTSTRAP_TOKEN: secret, PYTHONDONTWRITEBYTECODE: '1', ...extraEnv };
   await run(python, ['-m', 'alembic', 'upgrade', 'head'], { cwd: backend, env });
   let child;
   async function boot(port) {
@@ -69,8 +69,8 @@ async function start(label) {
     worker: (mode = '--drain') => run(python, ['-m', 'app.worker', mode], { cwd: backend, env, timeout: 240_000 }),
     close: async () => { await http.dispose(); await stop(); } };
 }
-async function withServer(label, use) {
-  const app = await start(label);
+async function withServer(label, use, extraEnv) {
+  const app = await start(label, extraEnv);
   try { await use(app); } finally { await app.close(); }
 }
 async function accounts(s) {
@@ -334,7 +334,7 @@ async function checkTimestamp(s,p,project) {
     'import sys,zipfile,json,csv,io; z=zipfile.ZipFile(sys.argv[1]); m=json.loads(z.read("manifest.json")); r=list(csv.DictReader(io.StringIO(z.read("labels.csv").decode()))); print(json.dumps([m["dataset"],m["items"][0]["search"]["prompt"],"project" in m,r[0]["prompt"]]))',datasetZip]);
   assert.deepEqual(JSON.parse(datasetCheck),[{id:project.id,name:project.name},'A person stretches.',false,'A person stretches.']);
   await exportRow.getByRole('button', {name:'Delete', exact:true}).click();
-  await p.getByText('No export has been created for this dataset.', {exact:true}).waitFor();
+  await p.getByText('No exports yet. Create one to download this dataset.', {exact:true}).waitFor();
   // Retain the OpenLABEL regression for the supported legacy contract using its own IDs.
   const credentials = {headers: auth(await login(s))};
   const legacy = await s.json('post','/projects',201,{...credentials,data:{name:'Legacy export fixture'}});
@@ -1447,6 +1447,14 @@ async function annotatorAccess(s,p,fixture) {
     ffmpeg = (await run(python,['-c','import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())'])).stdout.trim();
     const native = process.argv.includes("--webdriver");
     if (!native) browser = await launchBrowser();
+    if (process.argv.includes('--email')) {
+      const email = require('./email.cjs');
+      await withServer('email', async s => {
+        await accounts(s);
+        await email.runEmail({server: s, context: use => context(s, use), open, login, head, password: secret, dbEdit});
+      }, {VLM_EMAIL_BACKEND: 'console', VLM_PUBLIC_URL: email.publicUrl, VLM_AUTH_INVITATION_HOURS: '24'});
+      return;
+    }
     await withServer('auth', async s => {
       await accounts(s);
       const project = await makeFixtures(s);

@@ -11,6 +11,7 @@
  *   #/export?dataset=:id                         export view
  *   #/users                                      user management
  *   #/benchmarks                                 admin-only model benchmarks + adapter contract
+ *   #/email                                      admin-only email delivery status and test email
  *
  * Old links (`#/projects/:id`, `#/projects/:id/review`) still resolve to the
  * dataset list so a coincidentally equal ID cannot open an unrelated dataset.
@@ -35,6 +36,7 @@ export type Route =
   | { name: "export"; datasetId: number | null }
   | { name: "users" }
   | { name: "benchmarks" }
+  | { name: "email" }
   | { name: "notFound"; pathname: string };
 
 /** Splits `#/datasets/1/searches/2?x=y` into a normalised path and a query. */
@@ -79,6 +81,7 @@ export function parseRoute(hash: string): Route {
     if (head === "forgot-password") return { name: "forgot" };
     if (head === "users") return { name: "users" };
     if (head === "benchmarks") return { name: "benchmarks" };
+    if (head === "email") return { name: "email" };
     if (head === "datasets") return { name: "datasets" };
     if (head === "export") return { name: "export", datasetId: toPositiveInt(query.get("dataset")) };
     return notFound;

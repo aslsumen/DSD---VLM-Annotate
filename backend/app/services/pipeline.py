@@ -7,15 +7,16 @@ import io
 import json
 import logging
 import re
+import stat
 import tempfile
 import zipfile
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import and_, delete, func, inspect, or_, select, update
+from sqlalchemy import and_, func, inspect, or_, select, update
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -27,10 +28,10 @@ from ..adapters import (
     ProposalRequest,
     VLMAdapter,
 )
-from ..config import Settings
+from ..config import Settings, get_settings
 from ..db import reserve_sqlite_writer
 from ..errors import ApiError
-from ..frames import frame_edge, frame_span
+from ..frames import frame_at, frame_edge, frame_span
 from ..job_stages import StageRecorder
 from ..models import (
     ActionDefinition,
@@ -49,18 +50,20 @@ from ..models import (
     SearchStatus,
     SearchVideo,
     SearchVideoStatus,
+    Verdict,
     Video,
     VideoStatus,
 )
 from ..validation import clamp_to_duration, preview_window
 from .media import ClipExtractor, MediaError, MediaProbe
-from .review import latest_annotations_by_candidate
-from .storage import LocalStorage, StorageError
+from .review import latest_annotation_id
+from .storage import LocalStorage, StorageError, StorageLimitError
 from .storage_gc import flush_pending_deletions, record_deletions
 
 logger = logging.getLogger(__name__)
 
 EXPORT_SCHEMA_VERSION = "1.2"
+_INTERRUPTED_PREVIEW = "Preview extraction was interrupted. Use the source video."
 
 
 # --------------------------------------------------------------------------- #
@@ -78,6 +81,14 @@ def feature_cache_key(video_id: int) -> str:
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _format_byte_limit(value: int) -> str:
+    """Human-readable byte limit for job error messages (``8589934592`` -> ``8 GiB``)."""
+    for unit, size in (("GiB", 1024**3), ("MiB", 1024**2), ("KiB", 1024)):
+        if value >= size and value % size == 0:
+            return f"{value // size} {unit}"
+    return f"{value} bytes"
 
 
 def enqueue_candidate_job(
@@ -121,6 +132,16 @@ def enqueue_candidate_job(
     return job
 
 
+def _export_verdicts(*, include_rejected: bool, include_unreviewed: bool) -> set[Verdict | None]:
+    """None represents a candidate with no saved reviewer decision."""
+    allowed: set[Verdict | None] = {Verdict.true_positive}
+    if include_rejected:
+        allowed.add(Verdict.false_positive)
+    if include_unreviewed:
+        allowed.add(None)
+    return allowed
+
+
 def enqueue_export_job(
     session: Session,
     *,
@@ -129,46 +150,57 @@ def enqueue_export_job(
     include_unreviewed: bool,
     max_attempts: int,
     format: ExportFormat | None = None,
+    include_rejected: bool = False,
 ) -> tuple[DatasetExport, ProcessingJob]:
-    """Queue an export of exactly one scope: a legacy ``project`` or a ``dataset``."""
+    """Queue an export of exactly one scope: a legacy ``project`` or a ``dataset``.
+
+    Accepted candidates are always exported. Rejected ones (EXP-2) and unreviewed
+    ones are added only when asked for, so an export never comes out empty.
+    """
     if format is None:
         format = ExportFormat.zip
     if (project is None) == (dataset is None):
         raise ValueError("pass exactly one of project or dataset")
     scope = Video.dataset_id == dataset.id if dataset else Video.project_id == project.id
     noun = "dataset" if dataset else "project"
-    candidate_count = (
-        session.scalar(
-            select(func.count(Candidate.id))
+    # At most three values cross the database boundary. A missing annotation
+    # counts as unreviewed only when there really is a candidate for it.
+    available = set(
+        session.scalars(
+            select(Annotation.verdict)
+            .select_from(Candidate)
             .join(Video, Candidate.video_id == Video.id)
+            .outerjoin(Annotation, Annotation.id == latest_annotation_id())
             .where(scope)
+            .distinct()
         )
-        or 0
     )
-    if candidate_count == 0:
+    if not available:
         raise ApiError(409, f"EMPTY_{noun.upper()}", f"this {noun} has no candidates to export")
 
-    reviewed_count = (
-        session.scalar(
-            select(func.count(func.distinct(Annotation.candidate_id)))
-            .join(Candidate, Annotation.candidate_id == Candidate.id)
-            .join(Video, Candidate.video_id == Video.id)
-            .where(scope)
-        )
-        or 0
+    allowed = _export_verdicts(
+        include_rejected=include_rejected, include_unreviewed=include_unreviewed
     )
-    if reviewed_count == 0 and not include_unreviewed:
+    if available.isdisjoint(allowed):
+        if available == {None}:
+            raise ApiError(
+                409,
+                "NO_REVIEWED_CANDIDATES",
+                "no reviewed candidates yet; review some or set include_unreviewed=true "
+                "to export an explicitly unlabelled snapshot",
+            )
         raise ApiError(
             409,
-            "NO_REVIEWED_CANDIDATES",
-            "no reviewed candidates yet; review some or set include_unreviewed=true "
-            "to export an explicitly unlabelled snapshot",
+            "NO_ACCEPTED_CANDIDATES",
+            "no candidates match the selected options; set include_rejected=true to export "
+            "rejections as negatives, or accept some candidates first",
         )
 
     export = DatasetExport(
         project_id=project.id if project else None,
         dataset_id=dataset.id if dataset else None,
         include_unreviewed=include_unreviewed,
+        include_rejected=include_rejected,
         format=format,
         status=ExportStatus.queued,
     )
@@ -294,6 +326,16 @@ def _fail_export(session: Session, export_id: int | None, message: str) -> None:
         export.error_message = message[:2000]
 
 
+def _fail_pending_previews(session: Session, job: ProcessingJob) -> None:
+    """Only call after claiming the terminal transition under the job lock."""
+    if job.kind == JobKind.candidate_proposal:
+        session.execute(
+            update(Candidate)
+            .where(Candidate.job_id == job.id, Candidate.clip_status == ClipStatus.pending)
+            .values(clip_status=ClipStatus.failed, clip_error=_INTERRUPTED_PREVIEW)
+        )
+
+
 def reap_stale_jobs(
     session: Session, stale_after_seconds: float, now: datetime | None = None
 ) -> int:
@@ -330,8 +372,10 @@ def reap_stale_jobs(
             .execution_options(synchronize_session=False)
         )
         if result.rowcount == 1:
-            if exhausted and job.kind == JobKind.dataset_export:
-                _fail_export(session, job.export_id, message)
+            if exhausted:
+                _fail_pending_previews(session, job)
+                if job.kind == JobKind.dataset_export:
+                    _fail_export(session, job.export_id, message)
             # The bulk UPDATE ran with synchronize_session=False, so the ORM
             # instance is stale. Paint the new state in memory, then mirror it on
             # the SearchVideo row (a requeued job goes back to queued, not failed).
@@ -418,7 +462,12 @@ def execute_job(
                 )
             elif job.kind == JobKind.dataset_export:
                 _run_export_job(
-                    session, job, storage=storage, settings=settings, extractor=extractor
+                    session,
+                    job,
+                    storage=storage,
+                    probe=probe,
+                    settings=settings,
+                    extractor=extractor,
                 )
             else:  # pragma: no cover - enum guard
                 raise ApiError(500, "UNKNOWN_JOB_KIND", f"unknown job kind {job.kind}")
@@ -436,7 +485,7 @@ def execute_job(
                 _settle_search_status(session, search_video.search_id)
         except JobInterrupted:
             raise  # must not reach the generic handler below
-        except (AdapterError, MediaError, StorageError) as exc:
+        except (AdapterError, MediaError) as exc:
             _record_failure(
                 session,
                 job,
@@ -444,6 +493,33 @@ def execute_job(
                 exc,
                 settings=settings,
                 retryable=getattr(exc, "retryable", True),
+                commit=False,
+            )
+            _commit_with_search_video(session, job)
+        except StorageError as exc:
+            # StorageError has no ``code`` attribute: reaching for ``exc.code``
+            # here used to raise AttributeError and lose the real failure.
+            # Both subclasses are deterministic (an unsafe key, or a stream over
+            # the configured limit), so a retry would fail the same way.
+            if isinstance(exc, StorageLimitError):
+                code = "EXPORT_TOO_LARGE"
+                message = (
+                    "The export archive exceeds the configured limit of "
+                    f"{_format_byte_limit(settings.max_export_bytes)}. Reduce the number of "
+                    "candidates or shorten corrected intervals, or raise "
+                    "VLM_MAX_EXPORT_BYTES."
+                )
+            else:
+                code = "STORAGE_ERROR"
+                message = str(exc)
+            _record_failure(
+                session,
+                job,
+                code,
+                exc,
+                settings=settings,
+                retryable=False,
+                message=message,
                 commit=False,
             )
             _commit_with_search_video(session, job)
@@ -652,6 +728,140 @@ def _record_candidate_diagnostics(
     return diagnostics
 
 
+def _interval_key(start: float, end: float) -> tuple[float, float]:
+    """Two predictions are the same when their bounds match to the millisecond."""
+    return round(start, 3), round(end, 3)
+
+
+def _preview_available(storage: LocalStorage, candidate: Candidate) -> bool:
+    """A missing file is recoverable. Let transient I/O errors abort the swap."""
+    if candidate.clip_status != ClipStatus.ready or not candidate.clip_storage_key:
+        return False
+    try:
+        info = storage.path_for(candidate.clip_storage_key).stat()
+    except (FileNotFoundError, NotADirectoryError, StorageError):
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_size > 0
+
+
+def _reset_clip(session: Session, candidate: Candidate) -> None:
+    record_deletions(session, keys=[candidate.clip_storage_key], reason="superseded")
+    candidate.clip_storage_key = None
+    candidate.clip_status = ClipStatus.pending
+    candidate.clip_error = None
+
+
+def _drop_unreviewed(session: Session, rows: Sequence[Candidate]) -> list[Candidate]:
+    """Delete the rows nobody reviewed, with their clips, and return the others.
+
+    The caller holds the row locks. A concurrent review therefore either committed
+    before this read, and its row is kept, or finds the candidate gone.
+    """
+    if not rows:
+        return []
+    decided = set(
+        session.scalars(
+            select(Annotation.candidate_id)
+            .join(Candidate, Candidate.id == Annotation.candidate_id)
+            .where(Candidate.job_id.in_({row.job_id for row in rows}))
+        )
+    )
+    dropped = [row for row in rows if row.id not in decided]
+    record_deletions(
+        session, keys=[row.clip_storage_key for row in dropped], reason="superseded"
+    )
+    for row in dropped:
+        session.delete(row)
+    session.flush()
+    return [row for row in rows if row.id in decided]
+
+
+def supersede_candidates(
+    session: Session,
+    *,
+    search_id: int,
+    video_id: int,
+    job_id: int,
+    repair_storage: LocalStorage | None = None,
+) -> int:
+    """Leave ``job_id`` as the only owner of a video's candidates in a search.
+
+    A search retry installs a new job, but the interrupted one may already have
+    written candidates. Those nobody reviewed are deleted: the new attempt predicts
+    again. Reviewed ones move to the new job with their id, decisions and ETags, so
+    human work is never lost. An unreviewed copy that the new job already wrote is
+    dropped in favour of the reviewed row. Only historical repairs pass storage:
+    a live retry checks and cuts its own previews in the worker.
+    Returns the number of rows that belonged to another job without committing.
+    """
+    session.flush()
+    rows = session.scalars(
+        select(Candidate)
+        .where(Candidate.search_id == search_id, Candidate.video_id == video_id)
+        .order_by(Candidate.job_id, Candidate.rank)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).all()
+    stale = [row for row in rows if row.job_id != job_id]
+    current = [row for row in rows if row.job_id == job_id]
+    moved = _drop_unreviewed(session, stale)
+    if not moved:
+        return len(stale)
+    decided = set(
+        session.scalars(
+            select(Annotation.candidate_id).where(
+                Annotation.candidate_id.in_(select(Candidate.id).where(Candidate.job_id == job_id))
+            )
+        )
+    )
+    copies = {
+        _interval_key(row.start_seconds, row.end_seconds): row
+        for row in current
+        if row.id not in decided
+    }
+    next_rank = max((row.rank for row in current), default=0) + 1
+    for row in moved:
+        if (
+            repair_storage is not None
+            and row.clip_status == ClipStatus.ready
+            and not _preview_available(repair_storage, row)
+        ):
+            _reset_clip(session, row)
+        copy = copies.pop(_interval_key(row.start_seconds, row.end_seconds), None)
+        if copy is None:
+            rank, next_rank = next_rank, next_rank + 1
+        else:
+            rank = copy.rank
+            # Keep the human decision and its ID, but use the current prediction
+            # just as a live retry does for an exact match.
+            row.score = copy.score
+            row.model_notes = copy.model_notes
+            row.proposal_job_id = copy.proposal_job_id
+            row.proposal_adapter_name = copy.proposal_adapter_name
+            row.proposal_adapter_version = copy.proposal_adapter_version
+            if (
+                repair_storage is not None
+                and row.clip_status != ClipStatus.ready
+                and _preview_available(repair_storage, copy)
+            ):
+                row.clip_storage_key, row.clip_status = copy.clip_storage_key, copy.clip_status
+                row.clip_error = None
+                row.preview_start_seconds = copy.preview_start_seconds
+                row.preview_end_seconds = copy.preview_end_seconds
+            else:
+                record_deletions(session, keys=[copy.clip_storage_key], reason="superseded")
+            session.delete(copy)
+            session.flush()  # releases the rank before the reviewed row takes it
+        if repair_storage is not None and row.clip_status == ClipStatus.pending:
+            # Historical repair runs after extraction has stopped. A live
+            # replacement instead picks these rows up in its preview loop.
+            row.clip_status = ClipStatus.failed
+            row.clip_error = _INTERRUPTED_PREVIEW
+        row.job_id, row.rank = job_id, rank
+        session.flush()
+    return len(stale)
+
+
 def _run_candidate_job(
     session: Session,
     job: ProcessingJob,
@@ -744,67 +954,108 @@ def _run_candidate_job(
 
     # The engine export is done; writing the candidate rows is the rest of finalizing.
     recorder.open_stage("finalizing")
-    # Retries must be idempotent: clear any partial rows from a previous attempt.
-    session.execute(delete(Candidate).where(Candidate.job_id == job.id))
-    session.flush()
     _set_progress(session, job, 0.85)
 
-    if exhaustive:  # keep everything, likely ones first for reviewers
-        ordered = sorted(proposals, key=lambda p: (-p.score, p.start_seconds))
-    else:
-        ordered = sorted(proposals, key=lambda p: (p.start_seconds, p.end_seconds))
-        ordered = ordered[: settings.max_candidates_per_job]
-    created: list[Candidate] = []
-    for rank, proposal in enumerate(ordered, start=1):
-        start, end = clamp_to_duration(
-            min(proposal.start_seconds, duration),
-            min(proposal.end_seconds, duration),
-            duration,
-            min_duration=max(0.5, settings.candidate_min_duration_seconds / 2),
+    # Retries must be idempotent: replace what a previous attempt left, in one
+    # transaction. Reviewed rows stay, and the same prediction reuses its row.
+    _fence(session, job)
+    # A Python error (e.g. invalid model diagnostics) must roll back temporary
+    # ranks, new rows and deletion intents before the failure handler commits.
+    with session.begin_nested():
+        reviewed = _drop_unreviewed(
+            session,
+            session.scalars(
+                select(Candidate)
+                .where(Candidate.job_id == job.id)
+                .order_by(Candidate.rank)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            ).all(),
         )
-        notes = proposal.notes
-        if abs(start - proposal.start_seconds) > 1e-6 or abs(end - proposal.end_seconds) > 1e-6:
-            notes = (
-                f"{notes} [clamped from {proposal.start_seconds:.3f}-{proposal.end_seconds:.3f}s]"
-            ).strip()
-        try:
-            preview_start, preview_end = preview_window(
-                start,
-                end,
+        # Free the ranks: (job_id, rank) is unique and the rows are renumbered below.
+        for candidate in reviewed:
+            candidate.rank = -candidate.id
+        session.flush()
+        kept = {_interval_key(row.start_seconds, row.end_seconds): row for row in reviewed}
+
+        if exhaustive:  # keep everything, likely ones first for reviewers
+            ordered = sorted(proposals, key=lambda p: (-p.score, p.start_seconds))
+        else:
+            ordered = sorted(proposals, key=lambda p: (p.start_seconds, p.end_seconds))
+            ordered = ordered[: settings.max_candidates_per_job]
+        created: list[Candidate] = []
+        for rank, proposal in enumerate(ordered, start=1):
+            start, end = clamp_to_duration(
+                min(proposal.start_seconds, duration),
+                min(proposal.end_seconds, duration),
                 duration,
-                padding=settings.clip_padding_seconds,
-                max_length=settings.clip_max_duration_seconds,
+                min_duration=max(0.5, settings.candidate_min_duration_seconds / 2),
             )
-        except ValueError:
-            preview_start, preview_end = start, end
-        candidate = Candidate(
-            job_id=job.id,
-            search_id=search.id if search is not None else None,
-            video_id=video.id,
-            action_id=action.id if action is not None else None,
-            start_seconds=start,
-            end_seconds=end,
-            preview_start_seconds=preview_start,
-            preview_end_seconds=preview_end,
-            rank=rank,
-            score=round(float(proposal.score), 4),
-            model_notes=notes or "",
-            clip_status=ClipStatus.pending,
-        )
-        session.add(candidate)
-        created.append(candidate)
-    session.flush()
-    _record_candidate_diagnostics(job, adapter, proposals, created)
-    recorder.open_stage("clips", total=len(created))
+            notes = proposal.notes
+            if abs(start - proposal.start_seconds) > 1e-6 or abs(end - proposal.end_seconds) > 1e-6:
+                notes = (
+                    f"{notes} [clamped from {proposal.start_seconds:.3f}-{proposal.end_seconds:.3f}s]"
+                ).strip()
+            try:
+                preview_start, preview_end = preview_window(
+                    start,
+                    end,
+                    duration,
+                    padding=settings.clip_padding_seconds,
+                    max_length=settings.clip_max_duration_seconds,
+                )
+            except ValueError:
+                preview_start, preview_end = start, end
+            candidate = kept.pop(_interval_key(start, end), None)
+            if candidate is None:
+                candidate = Candidate(
+                    job_id=job.id,
+                    search_id=search.id if search is not None else None,
+                    video_id=video.id,
+                    action_id=action.id if action is not None else None,
+                    start_seconds=start,
+                    end_seconds=end,
+                    clip_status=ClipStatus.pending,
+                )
+                session.add(candidate)
+            elif (candidate.preview_start_seconds, candidate.preview_end_seconds) != (
+                preview_start,
+                preview_end,
+            ):
+                _reset_clip(session, candidate)
+            candidate.preview_start_seconds = preview_start
+            candidate.preview_end_seconds = preview_end
+            candidate.rank = rank
+            candidate.proposal_job_id = job.id
+            candidate.proposal_adapter_name = job.adapter_name
+            candidate.proposal_adapter_version = job.adapter_version
+            candidate.score = round(float(proposal.score), 4)
+            candidate.model_notes = notes or ""
+            created.append(candidate)
+        _record_candidate_diagnostics(job, adapter, proposals, created)
+        # This attempt did not predict these again, but somebody reviewed them.
+        leftover = [row for row in reviewed if row.rank < 0]
+        for rank, candidate in enumerate(leftover, start=len(created) + 1):
+            candidate.rank = rank
+        session.flush()
+        # A kept row may already have its preview, or be missing the one its interrupted
+        # attempt never cut.
+        to_cut = []
+        for row in (*created, *leftover):
+            if not _preview_available(storage, row):
+                if row.clip_status != ClipStatus.pending:
+                    _reset_clip(session, row)
+                to_cut.append(row)
+        recorder.open_stage("clips", total=len(to_cut))
     _set_progress(session, job, 0.88)
 
     failures = 0
-    for index, candidate in enumerate(created, start=1):
+    for index, candidate in enumerate(to_cut, start=1):
         # Fence *before* writing the clip.  The old order extracted first and
         # fenced only at the bottom of the loop, so a job whose video was deleted
         # while the extractor was paused still wrote its file — a file no row
         # referenced, because the delete had already collected the candidates.
-        _set_progress(session, job, 0.88 + 0.11 * (index - 1) / len(created))
+        _set_progress(session, job, 0.88 + 0.11 * (index - 1) / len(to_cut))
         candidate_id, created_at = candidate.id, candidate.created_at
         clip_key = f"clips/{candidate_id}-{uuid4().hex}.mp4"
         try:
@@ -834,20 +1085,22 @@ def _run_candidate_job(
                 )
             candidate.clip_storage_key = clip_key
             candidate.clip_status = ClipStatus.ready
+            candidate.clip_error = None
         except (MediaError, StorageError) as exc:
             failures += 1
             candidate.clip_status = ClipStatus.failed
-            candidate.clip_error = f"{exc.code}: {exc}"
+            # MediaError carries ``code``; StorageError does not.
+            candidate.clip_error = f"{getattr(exc, 'code', 'STORAGE_ERROR')}: {exc}"
             logger.warning("clip extraction failed for candidate %s: %s", candidate.id, exc)
         recorder.update(done=index, processed=index - failures, failed=failures)
-        _set_progress(session, job, 0.88 + 0.11 * index / len(created))
+        _set_progress(session, job, 0.88 + 0.11 * index / len(to_cut))
     recorder.finish()
     job.stages_json = recorder.snapshot()  # rides the _finish commit of execute_job
 
     if failures:
         job.error_code = "CLIP_EXTRACTION_PARTIAL"
         job.error_message = (
-            f"{failures}/{len(created)} preview clips could not be extracted; "
+            f"{failures}/{len(to_cut)} preview clips could not be extracted; "
             "candidates remain reviewable with the source video player."
         )
     else:
@@ -860,6 +1113,7 @@ def _run_export_job(
     job: ProcessingJob,
     *,
     storage: LocalStorage,
+    probe: MediaProbe,
     settings: Settings,
     extractor: ClipExtractor,
 ) -> None:
@@ -879,42 +1133,32 @@ def _run_export_job(
     export.status = ExportStatus.running
     _set_progress(session, job, 0.1)
 
+    # Decisions can change after enqueueing. Select the latest saved row and
+    # reviewer count in the same snapshot as the candidates. A future verifier
+    # should replace latest_annotation_id in both preflight and execution.
+    review_count = (
+        select(func.count(Annotation.id))
+        .where(Annotation.candidate_id == Candidate.id)
+        .correlate(Candidate)
+        .scalar_subquery()
+    )
     candidate_rows = session.execute(
-        select(Candidate, Video, ActionDefinition, ProcessingJob, Search)
+        select(Candidate, Video, ActionDefinition, Search, Annotation, review_count)
+        .select_from(Candidate)
         .join(Video, Candidate.video_id == Video.id)
-        .join(ProcessingJob, Candidate.job_id == ProcessingJob.id)
         .outerjoin(ActionDefinition, Candidate.action_id == ActionDefinition.id)
         .outerjoin(Search, Candidate.search_id == Search.id)
+        .outerjoin(Annotation, Annotation.id == latest_annotation_id())
         .where(scope_filter)
         .order_by(Video.id, Candidate.start_seconds, Candidate.rank, Candidate.id)
     ).all()
-    # Independent reviewers may each have a row for one candidate.  Consolidate
-    # once: latest saved decision (reviewed_at = Annotation.updated_at), ties on
-    # highest annotation id; carry the count without any reviewer identity.
-    #
-    # FUTURE EXTENSION POINT - Verifier / adjudication (deliberately deferred).
-    # The MVP has no verifier role or conflict-resolution workflow: one strategy,
-    # `latest_annotations_by_candidate`, maps each candidate to the latest saved
-    # reviewer row. A future `verifier` strategy plugs in *here*, before items
-    # are assembled: it receives the independent rows for each
-    # (candidate_id, reviewer_user_id) and may return an adjudicated verdict,
-    # corrected bounds and provenance (e.g. an adjudication table) without
-    # changing the independent-annotation storage or the export formats.
-    # Keep the selected `annotation` object shaped like Annotation so every
-    # downstream field in `items` (verdict, corrected bounds, polarity,
-    # annotation_count, notes) remains compatible. See
-    # docs/FINAL_MVP_SCOPE_AND_FUTURE_WORK.md and the Admin note in the UI.
-    # MVP only: the selected strategy is latest_reviewed_at (verifier hook not
-    # implemented). A future strategy must keep the Annotation-shaped output.
-    annotation_summary = latest_annotations_by_candidate(
-        session, (row[0].id for row in candidate_rows)
+    allowed = _export_verdicts(
+        include_rejected=export.include_rejected, include_unreviewed=export.include_unreviewed
     )
-
     source_keys: dict[int, str] = {}
     items: list[dict[str, Any]] = []
-    for candidate, video, action, source_job, search in candidate_rows:
-        annotation, annotation_count = annotation_summary.get(candidate.id, (None, 0))
-        if annotation is None and not export.include_unreviewed:
+    for candidate, video, action, search, annotation, annotation_count in candidate_rows:
+        if (annotation.verdict if annotation else None) not in allowed:
             continue
         corrected = None
         final_start, final_end = candidate.start_seconds, candidate.end_seconds
@@ -980,9 +1224,9 @@ def _run_export_job(
                 "action": action_obj,
                 "search": search_obj,
                 "job": {
-                    "id": source_job.id,
-                    "adapter_name": source_job.adapter_name,
-                    "adapter_version": source_job.adapter_version,
+                    "id": candidate.proposal_job_id,
+                    "adapter_name": candidate.proposal_adapter_name,
+                    "adapter_version": candidate.proposal_adapter_version,
                 },
                 "proposal": {
                     "start_seconds": candidate.start_seconds,
@@ -1011,12 +1255,21 @@ def _run_export_job(
                 "note": annotation.note if annotation else "",
                 "reviewed_at": annotation.updated_at.isoformat() if annotation else None,
                 "provenance": {
-                    "adapter": source_job.adapter_name,
-                    "adapter_version": source_job.adapter_version,
-                    "mock": source_job.adapter_name == "mock",
+                    "adapter": candidate.proposal_adapter_name,
+                    "adapter_version": candidate.proposal_adapter_version,
+                    "mock": candidate.proposal_adapter_name == "mock",
                     "proposal_clamped": "clamped from" in candidate.model_notes,
                 },
             }
+        )
+
+    if not items:
+        # ApiError is terminal: no automatic retry and no empty ZIP on disk.
+        raise ApiError(
+            409,
+            "NO_EXPORTABLE_CANDIDATES",
+            "No candidates match the export options anymore. Check the latest reviews "
+            "and create a new export.",
         )
 
     with tempfile.TemporaryDirectory(dir=storage.root) as tmp:
@@ -1027,7 +1280,9 @@ def _run_export_job(
             # into the archive straight away, so at most one clip sits in the temp dir.
             for index, item in enumerate(items):
                 _set_progress(session, job, 0.1 + 0.7 * index / len(items))
-                _cut_export_clip(item, archive, tmp_path, storage, extractor, source_keys)
+                _cut_export_clip(
+                    item, archive, tmp_path, storage, extractor, source_keys, probe=probe
+                )
 
             exported_at = _now().isoformat()
             manifest = {
@@ -1040,6 +1295,7 @@ def _run_export_job(
                 ),
                 "units": "seconds, source-video-relative, half-open [start, end)",
                 "include_unreviewed": export.include_unreviewed,
+                "include_rejected": export.include_rejected,
                 "export_format": export.format.value,
                 "label_polarity_policy": (
                     "true_positive=positive; false_positive=negative; unreviewed=unreviewed"
@@ -1060,7 +1316,7 @@ def _run_export_job(
                     _openlabel_document(scope, items, exported_at), indent=2, ensure_ascii=False
                 ),
             )
-            archive.writestr("README.txt", _export_readme(scope, items))
+            archive.writestr("README.txt", _export_readme(scope, items, export.include_rejected))
             if export.format == ExportFormat.activitynet:
                 archive.writestr(
                     "activitynet.json",
@@ -1118,6 +1374,8 @@ def _cut_export_clip(
     storage: LocalStorage,
     extractor: ClipExtractor,
     source_keys: dict[int, str],
+    *,
+    probe: MediaProbe,
 ) -> None:
     """Cut one item's clip at its final interval and add it to the archive.
 
@@ -1136,11 +1394,34 @@ def _cut_export_clip(
             raise MediaError("CLIP_EXTRACTION_FAILED", "source video file is missing")
         final, fps = item["final"], item["video"]["fps"]
         source = storage.path_for(source_key)
+        frame_count = item["video"].get("frame_count")
         if final["start_frame"] is not None and fps:
+            if frame_count is not None and frame_at(final["start_seconds"], fps) >= frame_count:
+                raise MediaError("CLIP_EXTRACTION_FAILED", "label lies outside the video")
             # Frame-accurate video: pick the frames by number, not by a seek time.
             extractor.extract_frames(source, cut, final["start_frame"], final["end_frame"], fps)
         else:
             extractor.extract(source, cut, clip["start_seconds"], clip["end_seconds"])
+        # Verify the *decoded* content, not metadata: a truncated MP4 keeps its
+        # header (codec, size, duration), and a 4 ms single frame rounds to a
+        # 0.00 s duration, so neither a metadata probe nor a packet count can tell
+        # a complete clip from a broken one.  The source-end check still uses the
+        # *label* interval, so a truncated source cannot pass merely because its
+        # frame count shortened the extracted range.
+        expected_frames = None
+        if final["start_frame"] is not None and fps:
+            # Frame numbers are the selected picture frames.  The label's end can lie
+            # in slightly longer sound, so deriving the count from seconds would
+            # expect a frame the file does not have.  The source-end and outside-video
+            # checks still reject labels that run past the available data.
+            expected_frames = max(1, final["end_frame"] - final["start_frame"] + 1)
+        probe.verify_clip(
+            cut,
+            source=source,
+            expected_frames=expected_frames,
+            start_seconds=final["start_seconds"],
+            end_seconds=final["end_seconds"],
+        )
         # H.264 does not compress further; skip the deflate pass.
         archive.write(cut, arcname=name, compress_type=zipfile.ZIP_STORED)
         clip["file"], clip["status"] = name, "ready"
@@ -1505,7 +1786,9 @@ def _thumos_csv(items: list[dict[str, Any]]) -> str:
     return buffer.getvalue()
 
 
-def _export_readme(project: Project | Dataset, items: list[dict[str, Any]]) -> str:
+def _export_readme(
+    project: Project | Dataset, items: list[dict[str, Any]], include_rejected: bool = False
+) -> str:
     mock_items = sum(1 for item in items if item["provenance"]["mock"])
     return (
         f"VLM Annotate dataset export — {type(project).__name__.lower()} #{project.id} {project.name}\n"
@@ -1530,9 +1813,15 @@ def _export_readme(project: Project | Dataset, items: list[dict[str, Any]]) -> s
         "Verdict, note and bounds come from the latest reviewed_at (updated_at), ties on the\n"
         "highest annotation id.  Counts only; reviewer ids and names are never exported.\n\n"
         "POLARITY: label_polarity is positive for true_positive, negative for false_positive and\n"
-        "unreviewed otherwise.  Rejected candidates keep their clips, so they can be used as\n"
-        "negative examples; unreviewed rows are explicit unlabelled snapshots.\n\n"
-        f"Items: {len(items)}; items produced by the MOCK adapter: {mock_items}.\n"
+        "unreviewed otherwise; unreviewed rows are explicit unlabelled snapshots.\n"
+        + (
+            "Rejected candidates are INCLUDED (include_rejected=true) with their clips, as negative\n"
+            "examples.\n\n"
+            if include_rejected
+            else "Rejected candidates are LEFT OUT (include_rejected=false): ask for them to get\n"
+            "negative examples.\n\n"
+        )
+        + f"Items: {len(items)}; items produced by the MOCK adapter: {mock_items}.\n"
         "MOCK items: random synthetic intervals for UI/workflow testing — not real AI detection.\n"
         "Mock items are NOT model predictions and must be labelled as such in any report.\n"
     )
@@ -1788,7 +2077,7 @@ def _repair_drifted_search_video(
     return applied.rowcount == 1
 
 
-def reconcile_search_state(session: Session) -> int:
+def reconcile_search_state(session: Session, storage: LocalStorage | None = None) -> int:
     """Repair SearchVideo / Search rows that a crash left out of step with their job.
 
     Every write path now commits the job and its SearchVideo mirror together, so a
@@ -1797,7 +2086,7 @@ def reconcile_search_state(session: Session) -> int:
     idempotent and cheap when there is nothing to repair, so the worker calls it on
     every tick alongside :func:`reap_stale_jobs`.
 
-    Four classes of drift are repaired:
+    Five classes of drift are repaired:
 
     * a SearchVideo whose job already finished (``succeeded``/``failed``/
       ``canceled``) or was requeued, but whose row still says something else — the
@@ -1808,7 +2097,9 @@ def reconcile_search_state(session: Session) -> int:
       settled — the aggregate is re-derived;
     * a terminal Search (``done``/``failed``/``partial``) that still has a ``queued``/
       ``running`` video — the aggregate is re-derived, because a terminal parent
-      contradicts a child that is in flight.
+      contradicts a child that is in flight;
+    * candidates still owned by a job that a search retry replaced, see
+      :func:`supersede_candidates`.
 
     The repaint is a conditional UPDATE that re-asserts the job status and the row
     status observed before the sweep wrote, so a video that finished or was
@@ -1819,12 +2110,12 @@ def reconcile_search_state(session: Session) -> int:
     tick sees the disagreement and repaints — and it can never lose a newer
     *finished* result, which is the failure this guard exists to prevent.
 
-    Returns the number of rows changed — the SearchVideo rows repainted plus the
-    Search rows whose aggregate actually moved — so 0 means the sweep found
+    Returns the number of rows changed — the SearchVideo rows repainted or cleaned
+    up plus the Search rows whose aggregate actually moved — so 0 means the sweep found
     nothing to do.  A sweep that only settles a stale aggregate must not report
     0, or a caller would take a torn database for a clean one.
     """
-    repaired = 0
+    repaired = _repair_superseded_candidates(session, storage)
     settled_searches: set[int] = set()
 
     expected = {
@@ -1932,6 +2223,75 @@ def reconcile_search_state(session: Session) -> int:
     return repaired
 
 
+def _repair_superseded_candidates(session: Session, storage: LocalStorage | None) -> int:
+    """Clean up the duplicates left by search retries of older builds (issue #151).
+
+    Only settled videos: a queued or running job replaces its own rows. Starting
+    from the jobs no SearchVideo points at keeps an idle tick cheap.
+    """
+    owners = select(SearchVideo.job_id).where(SearchVideo.job_id.is_not(None))
+    replaced = ProcessingJob.id.not_in(owners)
+    # The row can lag behind its job, so the job must have finished too.
+    active = select(ProcessingJob.id).where(
+        ProcessingJob.status.in_((JobStatus.queued, JobStatus.running))
+    )
+    settled = and_(
+        SearchVideo.status.in_((SearchVideoStatus.done, SearchVideoStatus.failed)),
+        SearchVideo.job_id.not_in(active),
+    )
+    found = session.execute(
+        select(SearchVideo.id, SearchVideo.job_id)
+        .select_from(ProcessingJob)
+        .join(Candidate, Candidate.job_id == ProcessingJob.id)
+        .join(
+            SearchVideo,
+            and_(
+                SearchVideo.search_id == Candidate.search_id,
+                SearchVideo.video_id == Candidate.video_id,
+            ),
+        )
+        .where(replaced, SearchVideo.job_id.is_not(None), settled)
+        .distinct()
+        .limit(200)
+    ).all()
+    session.commit()
+    repaired = 0
+    for row_id, job_id in found:
+        reserve_sqlite_writer(session)
+        # A retry may have replaced the job again since the read above.
+        row = session.scalar(
+            select(SearchVideo)
+            .where(SearchVideo.id == row_id, SearchVideo.job_id == job_id, settled)
+            .with_for_update()
+        )
+        if row is not None:
+            try:
+                if storage is None:
+                    storage = LocalStorage(get_settings().storage_root)
+                count = supersede_candidates(
+                    session,
+                    search_id=row.search_id,
+                    video_id=row.video_id,
+                    job_id=job_id,
+                    repair_storage=storage,
+                )
+            except OSError:
+                session.rollback()
+                logger.warning(
+                    "Cannot check previews for search video %s, deferring repair",
+                    row_id,
+                    exc_info=True,
+                )
+                continue
+            logger.warning(
+                "search %s, video %s: cleaned up %d candidate(s) of superseded jobs",
+                row.search_id, row.video_id, count,
+            )
+            repaired += count > 0
+        session.commit()
+    return repaired
+
+
 def _commit_with_search_video(session: Session, job: ProcessingJob) -> None:
     """Commit the job's new state together with its SearchVideo mirror, then settle.
 
@@ -1942,6 +2302,8 @@ def _commit_with_search_video(session: Session, job: ProcessingJob) -> None:
     """
     job_id = job.id
     failed = job.status == JobStatus.failed
+    if failed:
+        _fail_pending_previews(session, job)
     sv = _search_video_for_job(session, job)
     search_id = None
     if sv is not None:
@@ -1966,11 +2328,13 @@ def _record_failure(
     *,
     settings: Settings,
     retryable: bool,
+    message: str | None = None,
     commit: bool = True,
 ) -> None:
     _fence(session, job)
     job.error_code = code
-    job.error_message = str(exc)[:4000]
+    detail = (message or str(exc))[:4000]
+    job.error_message = detail
     job.updated_at = _now()
     job.stages_json = _interrupted_stages(job)
     if retryable and job.attempts < job.max_attempts:
@@ -1983,7 +2347,7 @@ def _record_failure(
         job.status = JobStatus.failed
         job.finished_at = _now()
         if job.kind == JobKind.dataset_export:
-            _fail_export(session, job.export_id, str(exc))
+            _fail_export(session, job.export_id, detail)
     if commit:
         session.commit()
 
@@ -2090,6 +2454,7 @@ def cancel_job(session: Session, job: ProcessingJob) -> ProcessingJob:
     # SearchVideo row in this same transaction.
     job.status = JobStatus.canceled
     job.finished_at = moment
+    _fail_pending_previews(session, job)
     sv = _search_video_for_job(session, job)
     search_id = None
     if sv is not None:
@@ -2130,4 +2495,5 @@ __all__ = [
     "refresh_searches_for_video",
     "retry_job",
     "settle_searches",
+    "supersede_candidates",
 ]

@@ -1,13 +1,13 @@
 /**
  * Invitation form (USR-5, NFR-11), shared by the Users page and the dataset
- * members panel. No mail transport exists: the single-use link is shown once and
- * the inviter delivers it.
+ * members panel. When the server sends email, the invitation is emailed and the
+ * single-use link shown once is a fallback; otherwise the inviter delivers it.
  */
 import { useState } from "react";
 
 import { api, toApiError, type ApiError } from "../lib/api";
 import { formatDateTime } from "../lib/format";
-import { invitableRoles, invitationLink, needsMembership } from "../lib/members";
+import { invitableRoles, invitationEmailQueued, invitationLink, needsMembership } from "../lib/members";
 import { ROLE_LABEL } from "../lib/search";
 import { useSession } from "../lib/session";
 import type { InvitationCreated, UserRole } from "../types";
@@ -63,6 +63,7 @@ export function InviteDialog({
   }
 
   if (created) {
+    const queued = invitationEmailQueued(created);
     return (
       <Dialog
         title="Invitation created"
@@ -75,8 +76,10 @@ export function InviteDialog({
       >
         <div className="stack">
           <p>
-            Send this link to <strong>{created.email}</strong> ({ROLE_LABEL[created.role]}). It works once and
-            expires on {formatDateTime(created.expires_at)} (48 hours).
+            {queued ? "An invitation email has been queued for " : "Send this link to "}
+            <strong>{created.email}</strong> ({ROLE_LABEL[created.role]}).{" "}
+            {queued && "If it does not arrive, send them this link instead. "}
+            It works once and expires on {formatDateTime(created.expires_at)}.
           </p>
           <div className="copy-box">
             <code className="copy-box__text">{link}</code>
@@ -85,9 +88,13 @@ export function InviteDialog({
               {copied ? "Copied" : "Copy"}
             </button>
           </div>
-          <Notice tone="warning">
-            Invitation emails are not sent yet (email service to be chosen). This link is shown only once.
-          </Notice>
+          {queued ? (
+            <p className="muted small">This link is shown only once.</p>
+          ) : (
+            <Notice tone="warning">
+              This server does not send emails, so share the link yourself. It is shown only once.
+            </Notice>
+          )}
           {membershipStep && needsMembership(created.role) ? <p className="muted small">{membershipStep}</p> : null}
         </div>
       </Dialog>

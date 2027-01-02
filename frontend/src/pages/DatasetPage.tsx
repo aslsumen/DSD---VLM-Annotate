@@ -26,6 +26,7 @@ import { navigate, parseRoute } from "../lib/router";
 import { loadHistory } from "../lib/operations";
 import { historySearchStatus, isActive } from "../lib/search";
 import { useSession } from "../lib/session";
+import { VERIFIER_NOTE_SHORT, VERIFIER_NOTE_TITLE } from "../lib/verifier";
 import type { Video } from "../types";
 
 async function loadDataset(id: number, signal: AbortSignal) {
@@ -247,6 +248,15 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
 
       {data.error ? <ErrorNotice error={data.error} onRetry={data.reload} title="Refresh failed" /> : null}
       {actionError ? <ErrorNotice error={actionError} title="The action failed" /> : null}
+      {session.role === "administrator" ? (
+        <div className="verifier-note verifier-note--inline" role="note" aria-label="How review decisions are exported">
+          <Icon name="info" size={15} />
+          <div>
+            <strong>{VERIFIER_NOTE_TITLE}</strong>
+            <p>{VERIFIER_NOTE_SHORT}</p>
+          </div>
+        </div>
+      ) : null}
 
       <div className="two-col">
         <section className="stack" aria-labelledby="videos-heading">
@@ -330,8 +340,11 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
                             {video.original_filename}
                           </span>
                           {video.status !== "ready" ? (
-                            <span className="chip chip--failed" title={video.error_message ?? undefined}>
-                              {video.status}
+                            <span
+                              className={video.status === "failed" ? "chip chip--failed" : "chip chip--running"}
+                              title={video.error_message ?? undefined}
+                            >
+                              {video.status === "failed" ? "Failed" : "Processing"}
                             </span>
                           ) : null}
                         </span>
@@ -385,7 +398,7 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
                 ? readyVideos.length
                   ? "Describe an action in plain language and run it on every video of this dataset."
                   : "Upload a video, then run a search."
-                : "Searches launched by an administrator will appear here."}
+                : "Searches started by an Administrator or Dataset Administrator will appear here."}
             </EmptyState>
           )}
           {!session.canManage ? (

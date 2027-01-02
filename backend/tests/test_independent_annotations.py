@@ -35,8 +35,11 @@ def _auth_worker(client) -> JobWorker:
 
 
 def _export_as_admin(client, dataset_id: int, token: str) -> tuple[dict, dict, list[dict], str]:
+    # Rejected candidates too: the latest decision may be a rejection (EXP-2).
     created = client.post(
-        f"/api/v1/datasets/{dataset_id}/exports", json={}, headers=auth_header(token)
+        f"/api/v1/datasets/{dataset_id}/exports",
+        json={"include_rejected": True},
+        headers=auth_header(token),
     )
     assert created.status_code == 202, created.text
     export_id = created.json()["export"]["id"]
@@ -224,6 +227,12 @@ def test_export_selects_latest_reviewed_at_and_reports_annotation_count(auth_cli
             .values(updated_at=tie)
         )
         session.commit()
+    # The preflight must use the same winner as the worker even when
+    # another reviewer has an acceptance with the exact same timestamp.
+    refused = auth_client.post(
+        f"/api/v1/datasets/{dataset['id']}/exports", json={}, headers=auth_header(admin_token)
+    )
+    assert refused.status_code == 409 and refused.json()["code"] == "NO_ACCEPTED_CANDIDATES"
     manifest, openlabel, rows, raw = _export_as_admin(auth_client, dataset["id"], admin_token)
     (item,) = manifest["items"]
     assert item["candidate_id"] == candidate_id

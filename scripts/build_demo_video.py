@@ -90,7 +90,7 @@ SCENE_TITLES = {
     3: "Async queue, progress, cancel/restart & real timings",
     4: "Admin Benchmarks & real-model evidence",
     5: "Precision review, multi-tab/multi-user protection & mobile",
-    6: "Exports, ML formats, Verifier placeholder & privacy",
+    6: "Exports, ML formats, review consolidation & privacy",
     7: "Closing summary",
 }
 
@@ -178,13 +178,13 @@ CUES: list[tuple[str, Any, Any, str]] = [
     # Scene 6 — Export UI
     ("s6_export", 0.0, "export_view", "Export: OpenLABEL plus ActivityNet / THUMOS."),
     ("s6_export", "export_view", "export_ready", "Rejected candidates export as negatives; worker builds the THUMOS ZIP."),
-    ("s6_export", "export_ready", 1.0, "Read-only Verifier note: latest reviewed_at wins; no verifier workflow ships."),
+    ("s6_export", "export_ready", 1.0, "Each candidate exports its latest saved verdict; multi-reviewer adjudication is deferred."),
 
     # Scene 6 — real export verification card
     ("card_06_zip", 0.03, 0.28, "Real exports: OpenLABEL, ActivityNet and THUMOS ZIPs, 3.39 MB each."),
     ("card_06_zip", 0.29, 0.53, "All carry final clips, canonical labels, no duplicate action names."),
     ("card_06_zip", 0.54, 0.77, "No account PII; only annotation_count; note policy documented."),
-    ("card_06_zip", 0.78, 0.98, "Verifier stays a placeholder; latest decision wins."),
+    ("card_06_zip", 0.78, 0.98, "Adjudication is deferred; each candidate uses its latest saved verdict."),
 
     # Scene 7 — closing
     ("card_07_closing", 0.02, 0.33, "Final MVP: 501 backend, 323 frontend and 97 engine tests pass; zero open critical defects."),

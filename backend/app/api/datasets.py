@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, File, Header, Query, Request, Response, 
 from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
-from ..access import lock_dataset
+from ..access import DATASET_ADMIN_ASSIGNABLE_ROLES, lock_dataset
 from ..config import Settings
 from ..deps import (
     Principal,
@@ -190,7 +190,7 @@ def delete_dataset(
     search or wait for it, then delete.  Members other than Administrators must
     have access to the dataset; Annotators never delete one.
     """
-    dataset = lock_dataset(session, dataset_id, deleting=True)
+    dataset = lock_dataset(session, dataset_id, exclusive=True)
     _require_access(session, principal, dataset)
     if if_match is None:
         raise ApiError(428, "DATASET_PRECONDITION_REQUIRED", "Send the dataset deletion_etag in If-Match.")
@@ -330,11 +330,16 @@ def add_member(
     if user is None:
         raise ApiError(404, "USER_NOT_FOUND", "no user matches that id or email")
 
-    if principal.role == UserRole.dataset_admin and user.role != UserRole.annotator:
+    # A Dataset Administrator can add the Dataset Administrators they invite, so they
+    # can share a dataset; an Administrator opens every dataset and needs no row.
+    if (
+        principal.role == UserRole.dataset_admin
+        and user.role not in DATASET_ADMIN_ASSIGNABLE_ROLES
+    ):
         raise ApiError(
             403,
             "FORBIDDEN",
-            "dataset administrators can only add annotators",
+            "dataset administrators cannot add administrators",
         )
     if not user.is_active:
         raise ApiError(409, "ACCOUNT_DISABLED", "reactivate this account before adding it")
@@ -380,6 +385,9 @@ def remove_member(
             404, "MEMBER_NOT_FOUND", "the user is not a member of this dataset"
         )
 
+    # Removal stays Annotator-only for a Dataset Administrator: access is by
+    # membership alone, so letting peers remove each other would let one lock the
+    # dataset's creator out. An Administrator removes Dataset Administrators.
     if principal.role == UserRole.dataset_admin:
         target = session.get(User, user_id)
         caller_id = principal.user.id if principal.user is not None else None

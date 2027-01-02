@@ -281,9 +281,11 @@ Vite is pinned at **7.3.8** (patched for GHSA-p4f5-76q4-ffq7); `npm audit` at up
 **Security baseline (2026-12-19):** `Settings.auth_required` defaults **true** and `Settings.auto_create_schema` defaults **false**; launchers enforce sign-in and Alembic authority, `.env.example` sets `VLM_AUTO_CREATE_SCHEMA=false`; legacy `/projects*` and project-owned `/videos`, `/jobs`, `/candidates` and
 exports are manager-only under session auth (anonymous → 401, annotator → 403). Public health exposes only the DB
 dialect, media diagnostics never expose local binary paths, API docs are off unless `VLM_EXPOSE_API_DOCS=true`,
-security headers are set and the credential/paid routes are rate-limited. `POST /auth/password-reset/request`
-returns 501 `EMAIL_DELIVERY_UNAVAILABLE` by default because no mail transport exists; administrators generate
-single-use links from **Users → Reset password** (shown once, 30 min, revokes sessions).
+security headers are set and the credential/paid routes are rate-limited. Invitations and password-reset links are emailed
+through the deploying organisation's own SMTP server once `VLM_EMAIL_BACKEND` is set (off by default, see
+[INSTALLATION_MANUAL §5.3](docs/INSTALLATION_MANUAL.md)). Until then `POST /auth/password-reset/request` returns 501
+`EMAIL_DELIVERY_UNAVAILABLE`, and administrators generate single-use links from **Users → Reset password** (shown
+once, 30 min, revokes sessions).
 
 **Honest evidence boundary:** the 2026-12-04 53-video held-out GPU result is a stored prior reference, not rerun in
 December 18–19; coverage 0.903 cooking / 0.895 driving against 0.85, with driving weak over chance and IoU≥0.3
@@ -292,7 +294,7 @@ recall 0.863 / 0.475. Real 20/30-minute runs were not executed. The real matched
 vs improved remains an open tuning decision. See [MODEL_EVALUATION.md](docs/MODEL_EVALUATION.md) and
 [FINAL_MVP_SCOPE_AND_FUTURE_WORK.md](docs/FINAL_MVP_SCOPE_AND_FUTURE_WORK.md).
 
-**Known limitations / deferred:** no email transport (invitation/reset links handed over manually), no
+**Known limitations / deferred:** no bundled mail server (email needs the customer's SMTP server), no
 AWS/managed hosting or 50-video assignment scheduler, no
 full Verifier conflict-resolution workflow (architectural placeholder only), and no self-hosted multi-worker
 distributed rate limiter (the included limiter is per process). Course/Scrum Markdown deliverables and

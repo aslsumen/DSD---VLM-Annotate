@@ -397,6 +397,8 @@ def upsert_annotation(
             session.rollback()
             concurrent = viewer_annotation(session, candidate_id, principal)
             if concurrent is None:
+                # A new attempt of the search replaced this unreviewed candidate.
+                _candidate_or_404(session, candidate_id)
                 raise
             if create_only:
                 raise _stale_write(concurrent) from exc

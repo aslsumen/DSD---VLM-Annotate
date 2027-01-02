@@ -1,0 +1,9 @@
+Hello,
+
+$inviter invited you to $app_name as $role.
+
+Open this link to set your password and sign in:
+$link
+
+The link works once and expires on $expires.
+If you were not expecting this invitation, you can ignore this email.

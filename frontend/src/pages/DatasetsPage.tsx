@@ -127,7 +127,7 @@ export function DatasetsPage() {
   const filtering = query.trim() !== "";
   const subtitle = cards.data
     ? `${count} ${count === 1 ? "dataset" : "datasets"}${session.canManage ? "" : " assigned to you"}`
-    : "Loading datasets…";
+    : cards.error ? undefined : "Loading datasets…";
 
   return (
     <div className="page">
@@ -204,8 +204,8 @@ export function DatasetsPage() {
         <Frame className="empty-frame">
           <EmptyState title={session.canManage ? "No datasets yet" : "No datasets assigned to you yet"}>
             {session.canManage
-              ? "Create a dataset, upload MP4 videos, then run a search."
-              : "When an administrator assigns you to a dataset, it will appear here."}
+              ? "Create a dataset, upload videos, then run a search."
+              : "When an Administrator or Dataset Administrator adds you to a dataset, it will appear here."}
           </EmptyState>
         </Frame>
       ) : null}
