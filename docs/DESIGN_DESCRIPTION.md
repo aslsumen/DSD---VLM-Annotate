@@ -29,7 +29,7 @@ Six external entities, two of them still unresolved:
 | Vision-language model | Detect events from a prompt: commercial API (Gemini) or open-source (VideoJev-4B/Qwen) | VideoJev-4B is integrated as the first real detector ([ADR-0007](decisions/ADR-0007-videojev-zero-shot-grounding-adapter.md)); Gemini verify exists but is off in the product adapter; Qwen-VL is a stub |
 | Compute | Runs or calls the model: GPU server, 12 GB laptop, or API | **Open** — 12 GB laptops offered, remote access TBD |
 | Server + database hosting | Hosts the app, videos, annotations | **Open** — customer vs university |
-| Email service | Invitations and password resets | **Open** — SMTP vs transactional provider |
+| Email service | Invitations and password resets | **SMTP, provided and configured by the deploying organisation** (2026-12-22): the app ships no mail server; `VLM_EMAIL_BACKEND=smtp` plus `VLM_SMTP_*`, a `console` backend for development and a custom-sender hook for HTTP providers. Emails are queued in `email_outbox` and sent by the worker (INSTALLATION_MANUAL §5.3) |
 | Video datasets | Test and real footage | Public datasets selected (see `MODEL_EVALUATION.md`) |
 | Downstream training | Consumes exported JSON | Customer side, not built |
 
@@ -105,8 +105,7 @@ deactivated, not deleted.
 
 1. **Invitation:** Admin or Dataset Admin submits email + role (+ datasets for assignment). A single-use token
    is emailed; the person sets a password; the account becomes active. No username (CE-2).
-2. **Sign-in:** email + password. Passwords hashed (Argon2/bcrypt). Session token in an http-only cookie or
-   bearer JWT — open decision; sign-out revokes server-side.
+2. **Sign-in:** email + password. Passwords hashed with **PBKDF2-HMAC-SHA256** (260,000 iterations, per-user salt; implemented in `backend/app/security.py`), not Argon2. Session token is an opaque random bearer token stored hashed (not JWT), with a media-only HttpOnly cookie for playback; sign-out revokes server-side.
 3. **Authorization:** every request resolves the user's global role and dataset scope; Dataset Administrators
    act only within datasets they created or were assigned; Annotators only within assigned datasets.
 4. **Lockout/session:** 5 failed attempts in 15 min → 15 min block, neutral message (NFR-14); 2 h inactivity
@@ -135,9 +134,9 @@ Full API contract: [REVIEW_API_CONTRACT.md](REVIEW_API_CONTRACT.md).
 4. Search state aggregates video jobs: `queued → running → done`, or `failed` with per-video partial results.
 5. Review reads candidates across all videos of the search in one list; decisions create, update or
    delete the candidate's Annotation (§6.1).
-6. Export runs asynchronously and writes a ZIP (OpenLABEL JSON, CSV, manifest, clips) with every reviewed
-   candidate, accepted or rejected; unreviewed ones only with `include_unreviewed=true`. It uses the decision
-   saved when the export job runs; later edits do not change an existing archive. With independent reviewers,
+6. Export runs asynchronously and writes a ZIP (OpenLABEL JSON, CSV, manifest, clips) with accepted candidates
+   by default. The options `include_rejected` and `include_unreviewed` independently add negatives and
+   unreviewed rows. The worker reads decisions when it runs. Later edits leave existing archives unchanged. With independent reviewers,
    the latest saved decision per candidate by `reviewed_at` supplies verdict, note and corrected bounds, and
    `annotation_count` records how many reviewers annotated it without exposing reviewer identity. Clips are cut
    at the final reviewed bounds (frame-accurate when the source has an exact frame index).
@@ -263,7 +262,7 @@ is documented in `docs/API_CONTRACTS.md`; it will be migrated, not maintained in
 | Auth scheme | http-only cookie session / JWT bearer | Team (Sprint 3 planning) |
 | Stack migration | keep DB-queue + SQLite + local storage for MVP, or move to Celery/Redis/Postgres/MinIO | Team capacity |
 | Review flags in DB | store `needs_review`/reasons or engine-only | Team |
-| Email service | SMTP host vs provider | Hosting |
+| Email service | ~~SMTP host vs provider~~ **Closed 2026-12-22:** SMTP, configured by the customer | Team / PO |
 | Session limits | 2 h / 5 attempts / 15 min | Customer |
 | Require `If-Match` on edits of an existing decision (`428` if missing) | after the Beta demo | Review UI sending the header |
 | KPI targets | proposed values | Customer |

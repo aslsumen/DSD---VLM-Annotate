@@ -1,0 +1,102 @@
+{
+  "started_at": "2026-12-18T20:36:04.250Z",
+  "base": "http://127.0.0.1:8011",
+  "screenshots": [
+    "01_login.png",
+    "02_users_reset_modal.png",
+    "02b_invite_dialog.png",
+    "03_admin_benchmarks_top.png",
+    "03_admin_benchmarks.png",
+    "03c_benchmarks_models_history.png",
+    "03d_benchmarks_contract.png",
+    "03e_benchmarks_mobile.png",
+    "03f_benchmarks_mobile_full.png",
+    "04_dataset.png",
+    "04b_new_search.png",
+    "04c_new_search_improved.png",
+    "05_search_progress.png",
+    "05b_search_canceled.png",
+    "05c_dataset_canceled_history.png",
+    "06_review_desktop.png",
+    "06b_review_desktop_full.png",
+    "07_stale_412.png",
+    "07b_bruno_independent.png",
+    "07c_bruno_independent_saved.png",
+    "08_review_mobile.png",
+    "08b_review_mobile_view.png",
+    "09_export.png",
+    "09b_export_view.png",
+    "01b_inactivity_notice.png"
+  ],
+  "checks": [
+    {
+      "name": "login screen renders cleanly with all controls",
+      "detail": ""
+    },
+    {
+      "name": "Admin Users, single-use reset-link modal and invitation dialog render cleanly",
+      "detail": ""
+    },
+    {
+      "name": "Admin Benchmarks tab renders 13 real runs, charts, audit, A/B, stress, historical label and contract",
+      "detail": ""
+    },
+    {
+      "name": "Admin Benchmarks tab has no horizontal overflow on mobile 390×844",
+      "detail": ""
+    },
+    {
+      "name": "Dataset view shows videos, searches, admin verifier placeholder note, no broken images",
+      "detail": ""
+    },
+    {
+      "name": "New Search shows mock disclaimer, no Qwen option, default Improve Prompt + custom instruction, Apply/Discard preview",
+      "detail": ""
+    },
+    {
+      "name": "Running batch shows granular progress, Cancel and progressive review entry",
+      "detail": ""
+    },
+    {
+      "name": "Canceled search shows Canceled badge, explicit counts, Retry canceled and history row",
+      "detail": ""
+    },
+    {
+      "name": "Review desktop 1280×720 shows loaded video, thumbnails, synced timeline, playback/frame tools and note",
+      "detail": ""
+    },
+    {
+      "name": "Stale Tab B gets 412 Precondition Failed, keeps its draft, and does not overwrite Tab A",
+      "detail": ""
+    },
+    {
+      "name": "Bruno (separate annotator context) sees unreviewed / empty note, then saves an independent verdict",
+      "detail": ""
+    },
+    {
+      "name": "Mobile review 390×844 has no overflow, no broken images and touch targets ≥44 px",
+      "detail": {
+        "Previous Frame": 44,
+        "Next Frame": 44,
+        "Set Start = Current Frame": 44,
+        "Set End = Current Frame": 44,
+        "Play selected interval": 44,
+        "Play full context": 44,
+        "Reject candidate (R)": 87,
+        "Accept candidate (A)": 87
+      }
+    },
+    {
+      "name": "Export screen shows formats, primary OpenLABEL, negative polarity, mock notice, verifier note and a ready real THUMOS export",
+      "detail": ""
+    },
+    {
+      "name": "real 2 s inactivity timeout (production 2-hour copy) signs out on reload and shows readable banner on Sign in",
+      "detail": ""
+    }
+  ],
+  "errors": [],
+  "ok": true,
+  "passed": 14,
+  "finished_at": "2026-12-18T20:36:40.602Z"
+}

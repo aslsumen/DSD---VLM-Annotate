@@ -1,0 +1,522 @@
+=== AUDIT-REMEDIATION FINAL VERIFICATION (clean UTF-8) — 2026-12-19 ===
+Branch fix/audit-remediation from main 1896816; run after fail-closed auth/rate-limit/adapter/Vite/hygiene/docs changes and final auto_create_schema=false default.
+
+=== ruff ===
+All checks passed!
+
+RC=0 elapsed=0.68s
+
+=== pytest ===
+........................................................................ [ 13%]
+........................................................................ [ 27%]
+........................................................................ [ 41%]
+..................................................................ssss.. [ 55%]
+........................................................................ [ 69%]
+........................................................................ [ 83%]
+.................ss.....sss............................................. [ 96%]
+................                                                         [100%]
+=========================== short test summary info ===========================
+SKIPPED [1] tests\test_prompt_refinement.py:230: live Gemini refinement needs GEMINI_API_KEY and VLM_RUN_LIVE_GEMINI=1
+SKIPPED [3] tests\test_prompt_refinement.py:242: live Gemini refinement needs GEMINI_API_KEY and VLM_RUN_LIVE_GEMINI=1
+SKIPPED [1] tests\test_storage.py:155: symlinks are not available on this host
+SKIPPED [1] tests\test_storage.py:176: symlinks are not available on this host
+SKIPPED [1] tests\test_storage.py:244: symlinks are not available on this host
+SKIPPED [1] tests\test_storage.py:256: symlinks are not available on this host
+SKIPPED [1] tests\test_storage.py:270: symlinks are not available on this host
+511 passed, 9 skipped in 190.71s (0:03:10)
+
+RC=0 elapsed=195.2s
+
+=== alembic_heads ===
+a3d5c7e9b1f2 (head)
+
+RC=0 elapsed=2.14s
+
+=== alembic_current ===
+a3d5c7e9b1f2 (head)
+
+[stderr]
+INFO  [alembic.runtime.migration] Context impl SQLiteImpl.
+INFO  [alembic.runtime.migration] Will assume non-transactional DDL.
+
+RC=0 elapsed=2.39s
+
+=== alembic_check ===
+No new upgrade operations detected.
+
+[stderr]
+INFO  [alembic.runtime.migration] Context impl SQLiteImpl.
+INFO  [alembic.runtime.migration] Will assume non-transactional DDL.
+INFO  [alembic.runtime.plugins] setting up autogenerate plugin alembic.autogenerate.schemas
+INFO  [alembic.runtime.plugins] setting up autogenerate plugin alembic.autogenerate.tables
+INFO  [alembic.runtime.plugins] setting up autogenerate plugin alembic.autogenerate.types
+INFO  [alembic.runtime.plugins] setting up autogenerate plugin alembic.autogenerate.constraints
+INFO  [alembic.runtime.plugins] setting up autogenerate plugin alembic.autogenerate.defaults
+INFO  [alembic.runtime.plugins] setting up autogenerate plugin alembic.autogenerate.comments
+
+RC=0 elapsed=2.5s
+
+=== smoke_e2e ===
+{
+  "generated_at": "2026-12-19T18:07:58+0100",
+  "environment": "windows-local",
+  "workspace": "C:\\Users\\tonig\\Desktop\\GMIN\\CUARTO DE CARRERA\\ERASMUS\\DSD\\tmp\\qa-smoke\\vlm-annotate-smoke-s7s57os8",
+  "duration_seconds": 4.0,
+  "checks_passed": 26,
+  "checks_total": 26,
+  "checks": [
+    {
+      "check": "ffmpeg produced a source video",
+      "status": "PASS",
+      "detail": {
+        "bytes": 3680863
+      }
+    },
+    {
+      "check": "upload accepted",
+      "status": "PASS",
+      "detail": "{\"id\":1,\"project_id\":1,\"dataset_id\":null,\"original_filename\":\"synthetic_2min.mp4\",\"content_type\":\"video/mp4\",\"size_bytes\":3680863,\"checksum_sha256\":\"bef45bc068c7d4fba12d71bff3907819c0bf75396ea4a628da58557b1d875b35\",\"duration_seconds\":120.0,\"width\":640,\"height\":360,\"fps\":25.0,\"frame_count\":3000,\"stat"
+    },
+    {
+      "check": "real ffmpeg probe found the duration",
+      "status": "PASS",
+      "detail": 120.0
+    },
+    {
+      "check": "job accepted asynchronously (202)",
+      "status": "PASS",
+      "detail": "{\"id\":1,\"kind\":\"candidate_proposal\",\"status\":\"queued\",\"project_id\":1,\"video_id\":1,\"action_id\":1,\"export_id\":null,\"progress\":0.0,\"attempts\":0,\"max_attempts\":3,\"adapter_name\":\"mock\",\"adapter_version\":null,\"error_code\":null,\"error_message\":null,\"diagnostics\":{},\"stages\":null,\"server_now\":\"2026-12-19T17"
+    },
+    {
+      "check": "worker processed one job",
+      "status": "PASS",
+      "detail": null
+    },
+    {
+      "check": "job succeeded",
+      "status": "PASS",
+      "detail": {
+        "id": 1,
+        "kind": "candidate_proposal",
+        "status": "succeeded",
+        "project_id": 1,
+        "video_id": 1,
+        "action_id": 1,
+        "export_id": null,
+        "progress": 1.0,
+        "attempts": 1,
+        "max_attempts": 3,
+        "adapter_name": "mock",
+        "adapter_version": "1.0.0",
+        "error_code": null,
+        "error_message": null,
+        "diagnostics": {
+          "adapter_batches": null,
+          "adapter_name": "mock",
+          "adapter_validated_count": 4,
+          "exhaustive": false,
+          "provider_raw_count": 4,
+          "provider_requests": null,
+          "token_usage": {},
+          "worker_ranked_count": 4
+        },
+        "stages": {
+          "v": 1,
+          "attempt": 1,
+          "resumed": false,
+          "plan": [
+            "queued",
+            "analyzing",
+            "finalizing",
+            "clips"
+          ],
+          "live": null,
+          "summary": {
+            "queued": {
+              "status": "done",
+              "seconds": 0.0
+            },
+            "analyzing": {
+              "status": "done",
+              "seconds": 0.0
+            },
+            "finalizing": {
+              "status": "done",
+              "seconds": 0.0
+            },
+            "clips": {
+              "status": "done",
+              "seconds": 1.2,
+              "processed": 4,
+              "skipped": 0,
+              "failed": 0,
+              "cut_s": 0.0,
+              "model_s": 0.0,
+              "cache_hits": 0,
+              "oom_retries": 0,
+              "total": 4
+            }
+          }
+        },
+        "server_now": "2026-12-19T17:07:58.255383Z",
+        "available_at": "2026-12-19T17:07:56.974859Z",
+        "created_at": "2026-12-19T17:07:56.976100Z",
+        "started_at": "2026-12-19T17:07:56.987036Z",
+        "finished_at": "2026-12-19T17:07:58.242225Z"
+      }
+    },
+    {
+      "check": "candidates returned",
+      "status": "PASS",
+      "detail": 4
+    },
+    {
+      "check": "candidate 1 interval inside the source video",
+      "status": "PASS",
+      "detail": [
+        5.108,
+        24.239
+      ]
+    },
+    {
+      "check": "candidate 2 interval inside the source video",
+      "status": "PASS",
+      "detail": [
+        51.395,
+        58.409
+      ]
+    },
+    {
+      "check": "candidate 3 interval inside the source video",
+      "status": "PASS",
+      "detail": [
+        71.962,
+        76.164
+      ]
+    },
+    {
+      "check": "candidate 4 interval inside the source video",
+      "status": "PASS",
+      "detail": [
+        108.829,
+        115.955
+      ]
+    },
+    {
+      "check": "all preview clips extracted with real ffmpeg",
+      "status": "PASS",
+      "detail": [
+        "ready",
+        "ready",
+        "ready",
+        "ready"
+      ]
+    },
+    {
+      "check": "clip endpoint serves mp4 bytes",
+      "status": "PASS",
+      "detail": {
+        "status": 200,
+        "bytes": 389666
+      }
+    },
+    {
+      "check": "extracted clip is decodable and has the expected duration",
+      "status": "PASS",
+      "detail": {
+        "clip_duration": 21.16,
+        "expected": 21.131
+      }
+    },
+    {
+      "check": "annotation stored",
+      "status": "PASS",
+      "detail": "{\"id\":1,\"job_id\":1,\"search_id\":null,\"video_id\":1,\"action_id\":1,\"start_seconds\":5.108,\"end_seconds\":24.239,\"preview_start_seconds\":4.108,\"preview_end_seconds\":25.239,\"rank\":1,\"score\":0.955,\"model_notes\":\"MOCK PROPOSAL \u2014 no video pixels were analysed. slot=1/4\",\"clip_status\":\"ready\",\"clip_error\":null,"
+    },
+    {
+      "check": "export queued",
+      "status": "PASS",
+      "detail": "{\"export\":{\"id\":1,\"project_id\":1,\"dataset_id\":null,\"format\":\"zip\",\"status\":\"queued\",\"include_unreviewed\":false,\"item_count\":0,\"size_bytes\":null,\"error_message\":null,\"created_at\":\"2026-12-19T17:07:58.500317Z\",\"finished_at\":null,\"has_file\":false},\"job\":{\"id\":2,\"kind\":\"dataset_export\",\"status\":\"queued\""
+    },
+    {
+      "check": "worker processed the export",
+      "status": "PASS",
+      "detail": null
+    },
+    {
+      "check": "export ready",
+      "status": "PASS",
+      "detail": {
+        "id": 1,
+        "project_id": 1,
+        "dataset_id": null,
+        "format": "zip",
+        "status": "ready",
+        "include_unreviewed": false,
+        "item_count": 1,
+        "size_bytes": 61909,
+        "error_message": null,
+        "created_at": "2026-12-19T17:07:58.500317Z",
+        "finished_at": "2026-12-19T17:07:58.723217Z",
+        "has_file": true
+      }
+    },
+    {
+      "check": "export contains exactly the reviewed item",
+      "status": "PASS",
+      "detail": 1
+    },
+    {
+      "check": "export downloadable",
+      "status": "PASS",
+      "detail": null
+    },
+    {
+      "check": "archive has manifest, labels and clip",
+      "status": "PASS",
+      "detail": [
+        "clips/candidate_00001.mp4",
+        "manifest.json",
+        "labels.csv",
+        "openlabel.json",
+        "README.txt"
+      ]
+    },
+    {
+      "check": "archive carries the corrected boundaries",
+      "status": "PASS",
+      "detail": {
+        "final": {
+          "start_seconds": 5.6,
+          "end_seconds": 8.6,
+          "start_frame": 140,
+          "end_frame": 214
+        },
+        "sent": [
+          5.608,
+          8.608
+        ]
+      }
+    },
+    {
+      "check": "archive preserves the model proposal separately",
+      "status": "PASS",
+      "detail": null
+    },
+    {
+      "check": "provenance labels the mock adapter",
+      "status": "PASS",
+      "detail": null
+    },
+    {
+      "check": "one clip inside the archive",
+      "status": "PASS",
+      "detail": [
+        "clips/candidate_00001.mp4"
+      ]
+    },
+    {
+      "check": "archived clip is non-trivial",
+      "status": "PASS",
+      "detail": 58526
+    }
+  ],
+  "note": "Candidate intervals come from the deterministic MOCK adapter: no pixels were analysed. Probe, clip extraction, annotation, export and archive verification are real."
+}
+
+checks: 26/26 passed
+evidence: C:\Users\tonig\Desktop\GMIN\CUARTO DE CARRERA\ERASMUS\DSD\docs\evidence\smoke-e2e-20261219-180758.json
+
+[stderr]
+C:\Users\tonig\Desktop\GMIN\CUARTO DE CARRERA\ERASMUS\DSD\scripts\smoke_e2e.py:10: SyntaxWarning: "\." is an invalid escape sequence. Such sequences will not work in the future. Did you mean "\\."? A raw string is also an option.
+  .\.venv\Scripts\python.exe scripts\smoke_e2e.py
+
+RC=0 elapsed=6.86s
+
+=== security_probe ===
+DEFAULTS {"auth_required": true, "api_token_set": false, "rate_limit_enabled": true, "rate_limit_max_requests": 10, "expose_api_docs": false, "adapter": "mock", "auto_create_schema": false}
+HEALTH 200 {"status":"ok","app":"VLM Annotate","version":"0.1.0","environment":"development","database":"sqlite","adapter":"mock"}
+CHECKS {
+ "GET /api/v1/projects": {
+  "status": 401,
+  "body_head": "{\"code\":\"UNAUTHENTICATED\",\"message\":\"sign-in is required for this endpoint\",\"details\":{\"hint\":\"POST "
+ },
+ "POST /api/v1/projects": {
+  "status": 401,
+  "body_head": "{\"code\":\"UNAUTHENTICATED\",\"message\":\"sign-in is required for this endpoint\",\"details\":{\"hint\":\"POST "
+ },
+ "GET /api/v1/datasets": {
+  "status": 401,
+  "body_head": "{\"code\":\"UNAUTHENTICATED\",\"message\":\"sign-in is required for this endpoint\",\"details\":{\"hint\":\"POST "
+ },
+ "GET /api/v1/admin/benchmarks": {
+  "status": 401,
+  "body_head": "{\"code\":\"UNAUTHENTICATED\",\"message\":\"sign-in is required for this endpoint\",\"details\":{\"hint\":\"POST "
+ },
+ "GET /api/v1/system/media": {
+  "status": 401,
+  "body_head": "{\"code\":\"UNAUTHENTICATED\",\"message\":\"sign-in is required for this endpoint\",\"details\":{\"hint\":\"POST "
+ },
+ "GET /api/v1/adapters": {
+  "status": 401,
+  "body_head": "{\"code\":\"UNAUTHENTICATED\",\"message\":\"sign-in is required for this endpoint\",\"details\":{\"hint\":\"POST "
+ },
+ "GET /api/v1/auth/me": {
+  "status": 401,
+  "body_head": "{\"code\":\"UNAUTHENTICATED\",\"message\":\"sign-in is required for this endpoint\",\"details\":{\"hint\":\"POST "
+ },
+ "GET /api/docs": {
+  "status": 404,
+  "body_head": "{\"code\":\"NOT_FOUND\",\"message\":\"Not Found\",\"details\":null}"
+ },
+ "GET /api/redoc": {
+  "status": 404,
+  "body_head": "{\"code\":\"NOT_FOUND\",\"message\":\"Not Found\",\"details\":null}"
+ },
+ "GET /api/openapi.json": {
+  "status": 404,
+  "body_head": "{\"code\":\"NOT_FOUND\",\"message\":\"Not Found\",\"details\":null}"
+ },
+ "GET /api/v1/health": {
+  "status": 200
+ }
+}
+HEALTH_HAS_PATH False
+VIDEOJEV_AVAILABLE False VERSION videojev-4b-unavailable
+SECURITY_PROBE_OK
+
+RC=0 elapsed=3.48s
+
+=== live_gemini_optin ===
+...............                                                          [100%]
+15 passed in 6.76s
+
+RC=0 elapsed=10.26s
+=== frontend_npm_test_fixed ===
+
+ RUN  v4.1.12 C:/Users/tonig/Desktop/GMIN/CUARTO DE CARRERA/ERASMUS/DSD/frontend
+
+ ✓ src/lib/exportFormats.test.ts (1 test) 8ms
+ ✓ src/lib/account.test.ts (2 tests) 6ms
+ ✓ src/lib/focus.test.ts (6 tests) 8ms
+ ✓ src/lib/benchmarks.test.ts (4 tests) 10ms
+ ✓ src/lib/format.test.ts (13 tests) 42ms
+ ✓ src/lib/api.exports.test.ts (2 tests) 57ms
+ ✓ src/lib/api.account.test.ts (4 tests) 60ms
+ ✓ src/lib/api.promptRefine.test.ts (1 test) 43ms
+ ✓ src/lib/mediaSession.test.ts (13 tests) 66ms
+ ✓ src/lib/mockLabel.test.ts (2 tests) 8ms
+ ✓ src/lib/playback.test.ts (3 tests) 8ms
+ ✓ src/lib/members.test.ts (26 tests) 111ms
+ ✓ src/lib/operations.test.ts (6 tests) 83ms
+ ✓ src/lib/promptRefine.test.ts (3 tests) 11ms
+ ✓ src/lib/reviewBounds.test.ts (21 tests) 16ms
+ ✓ src/lib/polling.test.ts (5 tests) 21ms
+ ✓ src/lib/reviewDrafts.test.ts (5 tests) 13ms
+ ✓ src/lib/candidatePages.test.ts (35 tests) 304ms
+ ✓ src/lib/reviewReversal.test.ts (3 tests) 76ms
+ ✓ src/lib/router.test.ts (10 tests) 17ms
+ ✓ src/lib/search.test.ts (13 tests) 18ms
+ ✓ src/lib/sessionInactivity.test.ts (2 tests) 5ms
+ ✓ src/lib/stages.test.ts (17 tests) 13ms
+ ✓ src/lib/verifier.test.ts (1 test) 3ms
+ ✓ src/lib/sessionLifecycle.test.ts (62 tests) 91ms
+ ✓ src/lib/frames.test.ts (48 tests) 1252ms
+ ✓ src/lib/thumbnails.test.ts (15 tests) 330ms
+
+ Test Files  27 passed (27)
+      Tests  323 passed (323)
+   Start at  18:03:45
+   Duration  2.33s (transform 3.85s, setup 0ms, import 5.79s, tests 2.68s, environment 5ms)
+
+
+[stderr]
+npm notice run vlm-annotate-frontend@0.1.0 test
+npm notice run vitest run
+
+RC=0 elapsed=3.47s
+
+=== frontend_npm_build ===
+vite v7.3.8 building client environment for production...
+transforming...
+✓ 67 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   1.25 kB │ gzip:   0.67 kB
+dist/assets/index-WXEx8Uk0.css   36.22 kB │ gzip:   7.54 kB
+dist/assets/index-0Djt1jfg.js   386.27 kB │ gzip: 116.66 kB
+✓ built in 1.08s
+
+[stderr]
+npm notice run vlm-annotate-frontend@0.1.0 build
+npm notice run tsc --noEmit && vite build
+
+RC=0 elapsed=5.44s
+=== WSL2 GPU engine verification (clean UTF-8) 2026-12-19 ===
+python 3.12.3 torch 2.8.0+cu128 cuda_available True
+........................................................................ [ 74%]
+.........................                                                [100%]
+97 passed in 46.10s
+ENGINE_PYTEST_RC=0
+
+
+=== FRESH BROWSER QA SUMMARY (full log: docs/evidence/audit-remediation-browser-qa-20261219.txt) ===
+=== summary ===
+[
+  {
+    "label": "integration --beta",
+    "rc": 0,
+    "elapsed_s": 27.0
+  },
+  {
+    "label": "integration --review-integrity",
+    "rc": 0,
+    "elapsed_s": 20.3
+  },
+  {
+    "label": "integration --review-ux",
+    "rc": 0,
+    "elapsed_s": 91.6
+  },
+  {
+    "label": "session2-audit",
+    "rc": 0,
+    "elapsed_s": 43.0
+  },
+  {
+    "label": "session3_preflight",
+    "rc": 0,
+    "elapsed_s": 44.6
+  }
+]
+
+=== FRESH PREFLIGHT SUMMARY (full JSON: docs/evidence/audit-remediation-preflight-20261219.json) ===
+{
+  "ok": true,
+  "passed": 14,
+  "checks": 14,
+  "screenshots": 25,
+  "errors": [],
+  "finished_at": "2026-12-18T20:36:40.602Z"
+}
+
+=== LIVE LOCAL DB (read-only check after all runs) ===
+{
+  "revision": "a3d5c7e9b1f2",
+  "integrity": "ok",
+  "fk_violations": 0,
+  "counts": {
+    "users": 3,
+    "datasets": 3,
+    "dataset_memberships": 2,
+    "videos": 4,
+    "searches": 5,
+    "search_videos": 7,
+    "processing_jobs": 8,
+    "candidates": 36,
+    "annotations": 8,
+    "dataset_exports": 1,
+    "user_sessions": 8,
+    "password_reset_tokens": 0
+  }
+}

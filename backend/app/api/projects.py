@@ -8,7 +8,14 @@ from sqlalchemy.orm import Session
 
 from ..adapters.registry import get_adapter
 from ..config import Settings
-from ..deps import get_db, get_project_or_404, get_video_or_404, settings_dep, storage_dep
+from ..deps import (
+    get_db,
+    get_project_or_404,
+    get_video_or_404,
+    require_roles,
+    settings_dep,
+    storage_dep,
+)
 from ..errors import ApiError
 from ..models import (
     ActionDefinition,
@@ -19,6 +26,7 @@ from ..models import (
     JobStatus,
     ProcessingJob,
     Project,
+    UserRole,
     Verdict,
     Video,
     VideoStatus,
@@ -43,7 +51,11 @@ from ..services.review import latest_annotations_by_candidate
 from ..services.storage import LocalStorage
 from ..services.storage_gc import flush_pending_deletions, record_deletions
 
-router = APIRouter(tags=["projects"])
+# The unscoped project/action API predates datasets and membership. Under
+# VLM_AUTH_REQUIRED=true it is manager-only; open development and the static
+# VLM_API_TOKEN profile still pass through fastapi's synthetic/static admin.
+_legacy_manager = require_roles(UserRole.administrator, UserRole.dataset_admin)
+router = APIRouter(tags=["projects"], dependencies=[Depends(_legacy_manager)])
 
 
 @router.post("/projects", response_model=ProjectOut, status_code=status.HTTP_201_CREATED)

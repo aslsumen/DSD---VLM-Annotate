@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, File, Header, Request, Response, UploadF
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..access import DATASET_WRITE_ROLES, enforce_video_access
+from ..access import DATASET_WRITE_ROLES, enforce_video_access, lock_dataset
 from ..adapters.registry import get_adapter
 from ..config import Settings
 from ..deps import (
@@ -19,11 +19,19 @@ from ..deps import (
     get_project_or_404,
     get_video_or_404,
     probe_dep,
+    require_roles,
     settings_dep,
     storage_dep,
 )
 from ..errors import ApiError
-from ..models import ActionDefinition, Candidate, ProcessingJob, Video, VideoStatus
+from ..models import (
+    ActionDefinition,
+    Candidate,
+    ProcessingJob,
+    UserRole,
+    Video,
+    VideoStatus,
+)
 from ..schemas import JobCreate, JobOut, VideoOut
 from ..services.media import MediaError, MediaProbe
 from ..services.pipeline import (
@@ -60,6 +68,9 @@ def _sniff_container(header: bytes) -> str:
 async def upload_video(
     project_id: int,
     file: UploadFile = File(..., description="Single-view RGB video (mp4/mov/m4v/webm/mkv)"),
+    _principal: Principal = Depends(
+        require_roles(UserRole.administrator, UserRole.dataset_admin)
+    ),
     session: Session = Depends(get_db),
     storage: LocalStorage = Depends(storage_dep),
     probe: MediaProbe = Depends(probe_dep),
@@ -84,6 +95,7 @@ async def ingest_video(
     subdir: str,
     project_id: int | None,
     dataset_id: int | None,
+    dataset_etag: str | None = None,
     session: Session,
     storage: LocalStorage,
     probe: MediaProbe,
@@ -114,7 +126,7 @@ async def ingest_video(
         raise ApiError(
             415,
             "UNRECOGNISED_CONTAINER",
-            "the uploaded bytes do not look like a supported video container",
+            "this file does not look like a supported video",
         )
     expected = "mp4" if extension in _MP4_EXTENSIONS else "matroska"
     if container != expected:
@@ -182,18 +194,29 @@ async def ingest_video(
         frame_count=metadata.frame_count,
         status=VideoStatus.ready,
     )
-    session.add(video)
     try:
+        # Do not hold a database lock during upload or probing. Recheck the
+        # generation before publishing the stored file, and clean it up on failure.
+        if dataset_id is not None:
+            current = lock_dataset(session, dataset_id)
+            if current.deletion_etag != dataset_etag:
+                raise ApiError(409, "DATASET_CHANGED", "The dataset changed during upload.")
+        session.add(video)
         session.commit()
     except Exception:
         storage.delete(stored.key)
         raise
-    session.refresh(video)
     return video
 
 
 @router.get("/projects/{project_id}/videos", response_model=list[VideoOut])
-def list_videos(project_id: int, session: Session = Depends(get_db)) -> list[Video]:
+def list_videos(
+    project_id: int,
+    _principal: Principal = Depends(
+        require_roles(UserRole.administrator, UserRole.dataset_admin)
+    ),
+    session: Session = Depends(get_db),
+) -> list[Video]:
     get_project_or_404(session, project_id)
     return list(
         session.scalars(
@@ -221,6 +244,12 @@ def delete_video(
     storage: LocalStorage = Depends(storage_dep),
 ) -> Response:
     video = get_video_or_404(session, video_id)
+    if video.dataset_id is not None:
+        # Exclude an extension from the inventory through the cascade. If an
+        # earlier delete won while we waited, the video may already be gone.
+        lock_dataset(session, video.dataset_id, exclusive=True)
+        session.expire(video)
+        video = get_video_or_404(session, video_id)
     # Authorize before anything is touched: a denied delete must leave the row,
     # the stored file and the derived engine artefacts in place.
     enforce_video_access(session, principal, video, allowed_roles=DATASET_WRITE_ROLES)

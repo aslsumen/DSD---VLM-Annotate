@@ -1,5 +1,216 @@
 # Release Notes
 
+## Unreleased — Post-Beta RC audit remediation (2026-12-19)
+
+The release candidate on `main` (branch `fix/audit-remediation` merged after the Session-3 merge `1896816`) closes the
+independent audit findings and prepares the remaining course deliverables as Markdown. It is a **self-hosted/local
+MVP**: no managed cloud deployment, bundled mail server or full Verifier workflow is included.
+
+### Searches: no duplicate candidates after a retry (#151, 2026-12-24)
+
+- Cancelling a search while its preview clips were being cut, then retrying it, listed the same predictions twice. The
+  retry now replaces the unreviewed candidates of the interrupted attempt and removes their clips.
+- Reviewed candidates are kept with their decisions, including when a job restarts under the same ID. Before, such a
+  restart deleted them. If the new attempt no longer predicts a reviewed candidate, it stays in the list.
+- Stop the API and workers before upgrading. `scripts/vlm.sh start` applies migrations automatically. For a
+  manual launch, run `alembic upgrade head` from `backend/` before restarting the services. Migration
+  `d7b1a5c9e342` records the originating job and adapter from each candidate's current job. It cannot reconstruct
+  provenance already overwritten by an earlier deployment.
+- The worker cleans up existing duplicates. If reviewers decided on both copies, both stay. Exact matches keep the
+  current prediction's score and model notes. The worker checks preview files before discarding duplicates
+  and regenerates missing or empty previews on retry. Cancellation or terminal failure marks outstanding
+  previews as failed. An error during candidate replacement rolls back the partial results and rank changes.
+
+### Email delivery (USR-5, USR-6, 2026-12-22)
+
+- The app can now **email invitations and password-reset links** through the deploying organisation's own mail
+  server (SMTP: Microsoft 365, Google Workspace, Amazon SES, Postfix...). It ships no mail server. Email is **off by
+  default** (`VLM_EMAIL_BACKEND=disabled`), and nothing changes until it is configured (INSTALLATION_MANUAL §5.3).
+- With email on, the invitation dialog confirms queuing and still shows the link once
+  as a fallback. **Forgot password?** becomes a form: people receive a 30-minute single-use link. The answer is
+  the same for unknown addresses and is sent before the account is looked up, so its timing reveals nothing (#99).
+- Requests never wait for the mail server: emails are queued in the new `email_outbox` table (migration
+  `c6e2a8f4b1d3`) and sent by the worker, with retries and backoff. Migration `d81f4b52a7ce` associates each
+  message with its link so the worker can skip expired or revoked links. Migration `e92bc34a1f08`
+  permanently removes raw provider errors from the queue. See INSTALLATION_MANUAL §5.3.
+- Operators check their settings with `python -m app.cli send-test-email --to ...` and the queue with
+  `python -m app.cli email-status`. Administrators also have an **Email** page (`#/email`): the settings in
+  read-only form, queue counts and recent failures from one snapshot, warnings for overdue or stuck deliveries,
+  a sender test and confirmation before clearing given-up emails. `GET /api/v1/health` reports `email_delivery`. Wording and branding can be
+  changed with `VLM_EMAIL_TEMPLATE_DIR`; an HTTP mail API can be plugged in as a custom sender class.
+- Incomplete settings stop the API and the worker at startup with a message naming the missing variable.
+  Settings validation hides input values, and database errors hide SQL parameters containing email bodies.
+- Custom invitation and password-reset templates must include `$link` in each text and HTML body.
+  Reset emails now show the UTC expiry time (`$expires`). Existing templates can still use `$lifetime`.
+- A failed SMTP `QUIT` after the relay accepts a message no longer triggers another delivery.
+- Custom senders must complete delivery synchronously. A coroutine or a generator counts as a failed attempt.
+  An unfinished `Future` or `Task`, or a cancelled send, may already have delivered the email: it is given up
+  with an unknown outcome, and the worker continues with the next one. SMTP configuration rejects blank hosts and incomplete login credentials.
+- The invitation dialog displays the server's expiry date. Test emails explain that queued
+  invitations and password resets require a running worker.
+- Just before sending, the worker checks again that it still holds the email and that the link works, then
+  records the start of the send (migration `f3b86d0c7e15`). No other worker sends the email after that. If the
+  worker stops or hangs mid-send, the email is given up with an unknown outcome instead of being sent twice.
+  An interrupted attempt counts toward `VLM_EMAIL_MAX_ATTEMPTS`. Stopping the worker finishes the current email
+  and leaves the others queued. The log counts the sends that never returned.
+- An interrupted email migration on SQLite leaves the database unchanged and can be run again.
+- `VLM_PUBLIC_URL` is fully checked at startup (host, port 1–65535, path), with IPv6
+  addresses and path prefixes supported. A prefixed deployment must also route `/assets/*` and
+  `/api/v1/*` at the origin root (INSTALLATION_MANUAL §5.3).
+
+### Sign-in lockout no longer reveals which accounts exist (NFR-14, AT-09, 2026-12-23)
+
+- A locked account used to answer `429 ACCOUNT_LOCKED` while an unknown email always answered `401`, so six
+  wrong attempts showed whether an account existed. A locked account now gets the same `401 INVALID_CREDENTIALS`
+  as an unknown email or a wrong password, with the same body, after the same password check. The
+  `ACCOUNT_LOCKED` code is gone. Attempts during the block are not counted, so they cannot extend it.
+- The sign-in page explains that repeated failures can temporarily block sign-in. The message applies even
+  when administrators change the thresholds.
+- By default, **5 failures in a sliding 15-minute window block sign-in for 15 minutes**. Each failure expires
+  independently when it reaches the configured window length. All three settings must be positive integers:
+  at most 100 failures and 10080 minutes (7 days). **A larger value now stops the server at startup.**
+- After a backward clock correction, the server keeps every future failure. Each one counts only once the clock
+  reaches it. An account with more than 10 times the allowed failures in its history is locked.
+- Sign-in waits up to 5 seconds per database lock. A timeout rolls back the entire attempt, including any
+  changes to failure history. SQLite returns `503 SIGN_IN_BUSY` for every email. PostgreSQL returns the
+  neutral `401 INVALID_CREDENTIALS` even if the timeout occurs while writing the history or session.
+- A damaged first timestamp or list of failures no longer blocks sign-in or the users list. The next
+  successful sign-in or counted failure repairs the history.
+- Run `alembic upgrade head` from `backend/`. Migrations `c5e8a2d4f6b1` and `a6d9c3e71b42` preserve active locks.
+  The upgrade keeps the first failure if its timestamp is known and discards undated failures. If it is
+  interrupted, the database is unchanged and the command can be run again. To generate a SQL script for
+  these two migrations, run `alembic upgrade f3b86d0c7e15:a6d9c3e71b42 --sql`.
+
+### Exports: rejected candidates are optional (EXP-2, 2026-12-22)
+
+- As decided by the Product Owner, an export now holds the **accepted candidates only by default**. The new
+  **Include rejected candidates as negatives** checkbox adds the rejected ones with `label_polarity: "negative"` and
+  their clips; **Include unreviewed candidates** is unchanged. The export list says which exports hold them.
+- API: `POST /api/v1/datasets/{id}/exports` takes `include_rejected` (default `false`); exports report it, and so
+  does `manifest.json` (README.txt says whether rejected candidates are included). **API clients that need the
+  negatives must now send `include_rejected: true`.** An export that would be empty because every reviewed
+  candidate was rejected answers `409 NO_ACCEPTED_CANDIDATES`, even when `include_unreviewed` is set.
+  Concurrent identical requests share a pending export. If reviews change before processing and no
+  candidates qualify, the export fails with an explanation and no empty ZIP is published.
+- **Database migration `f4c7a2e9d1b6` (run `alembic upgrade head`):** adds `dataset_exports.include_rejected`;
+  exports built earlier are marked as including the rejected candidates, which they did.
+
+### Datasets: search by name and deletion (2026-12-21)
+
+- The datasets list has a **Search datasets by name** box (case and accents ignored, every word must match).
+- `DELETE /api/v1/datasets/{id}` (Administrator or Dataset Administrator with access) deletes a dataset with its
+  videos, searches, candidates, preview clips, review decisions, exports and memberships; the stored files are queued
+  for removal in the same transaction. It answers `409 DATASET_BUSY` while a search, a video job or an export is
+  queued or running. The dataset page asks for the name and sends the selected dataset’s `deletion_etag` in
+  `If-Match`. API clients must supply this header. Missing and stale tags return 428 and 412 respectively.
+  The browser asks for a fresh confirmation if video or search counts change. The worker reserves cleanup
+  capacity for retries and recovers abandoned export archives. A search cancellation that loses its dataset
+  returns `404` even if deletion happens just after the final job settles.
+- **Database migration `b7f3e1a9c5d2` (SQLite only, run `alembic upgrade head`):** every table becomes
+  `AUTOINCREMENT`, so a deleted dataset's video, job, search, candidate, decision and membership IDs are never
+  handed to new rows. Stale requests then answer `404` instead of changing the replacement, and deferred file cleanup
+  always removes the old engine and feature-cache directories. The migration rebuilds each table from its own
+  definition and keeps every row, index and constraint; IDs still named by the cleanup queue are reserved. It must
+  run with SQLite foreign keys off, as Alembic does by default. PostgreSQL is unchanged.
+- Names can be filtered while `GET /api/v1/datasets/stats` loads counts for all accessible cards.
+
+### Account management (USR-7, 2026-12-21)
+
+- Administrators can now **change the global role** of an account and **deactivate or reactivate** it from the Users
+  page (`PATCH /api/v1/auth/users/{id}`, Administrator only). Deactivation revokes every open session and reset link
+  at once; sign-in then answers `403 ACCOUNT_DISABLED` ("This account has been deactivated…"). A role change applies
+  on the person's next request; an already-open workspace shows it within about 30 seconds. A deactivated account
+  inside a lockout window still gets the neutral sign-in failure first; reactivation clears the lockout. Dataset memberships and review decisions are kept. An Administrator cannot change
+  their own account (`409 CANNOT_CHANGE_OWN_ACCOUNT`) and the last active Administrator cannot be demoted or
+  deactivated (`409 LAST_ADMINISTRATOR`). No database migration is needed (`users.is_active` already existed).
+- Dataset Administrators can now **see the Users list**, read-only and limited to Dataset Administrators and
+  Annotators (`GET /api/v1/auth/users`); Administrator accounts are not listed to them. Annotators still get `403` and
+  have no Users page.
+
+### Search extension (DS-7 / PB-52, 2026-12-21)
+
+- An existing search can now run on the videos uploaded to its dataset after it: `POST
+  /api/v1/datasets/{id}/searches/{search_id}/extend` (Administrator or Dataset Administrator) queues each new ready
+  video with the search's prompt, model and parameters, and the search page shows **Run on N new videos**. Processed
+  videos are not run again; `409 SEARCH_UP_TO_DATE` when nothing is new. `SearchDetailOut` gains `new_videos`. No
+  database migration.
+- Older searches only accept later uploads. If the previous jobs do not identify a single model and configuration,
+  extension returns `409 SEARCH_CONFIGURATION_UNAVAILABLE`. The user can start a new search instead.
+
+### Dataset Administrators invite peers (2026-12-21)
+
+- A Dataset Administrator can now invite and add **Dataset Administrators** as well as Annotators (USR-4, CE-2), so a
+  dataset can be shared without waiting for the global Administrator. Inviting or adding an **Administrator** stays
+  Administrator-only (`403 FORBIDDEN`). Removal is unchanged: a Dataset Administrator removes Annotators only, never
+  themselves or a peer, because dataset access is by membership alone and a peer must not lock the creator out.
+
+### Security and configuration (breaking for explicitly open development scripts)
+
+- **Sign-in is fail-closed by default.** `Settings.auth_required` defaults `true`; `.env.example` sets
+  `VLM_AUTH_REQUIRED=true`, `VLM_AUTO_CREATE_SCHEMA=false`, `VLM_EXPOSE_API_DOCS=false`, `VLM_RATE_LIMIT_ENABLED=true`
+  and empty `VLM_API_TOKEN`. `scripts/vlm.ps1`/`vlm.sh` enforce auth-required and Alembic authority, print the active
+  mode, and provide explicit `-OpenLocal` / `--open-local` (or `VLM_AUTH_REQUIRED=false`) for local synthetic-admin
+  development only. The old anonymous default is gone.
+- **Legacy project API closed under auth-required.** `/api/v1/projects*`, `/actions/*`, project uploads/exports and
+  project-owned `/videos`, `/jobs`, `/candidates` now require a signed-in Administrator or Dataset Administrator
+  (anonymous **401**, Annotator **403**). Signed-in dataset annotators keep their membership-based access to dataset
+  resources; media-cookie playback for signed-in users is preserved. Static `VLM_API_TOKEN`, when explicitly set, is an
+  API-only administrator, not a session.
+- **Metadata/docs hardening.** `/api/v1/health` remains public and returns only the database dialect; `/adapters` and
+  `/system/media` require auth and never expose local binary paths; `/api/docs`, `/api/redoc` and
+  `/api/openapi.json` return 404 under auth-required unless `VLM_EXPOSE_API_DOCS=true`; baseline security headers
+  (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`) are sent on every response.
+- **Abuse/cost controls.** In-process sliding-window limiter (default 10/min per client+route; configurable) on login,
+  reset request, reset confirm and prompt refinement → `429 RATE_LIMITED` with `Retry-After`. It is not distributed.
+- **Password-reset delivery gap made explicit.** With no mail transport, `POST /auth/password-reset/request` now returns
+  **501 `EMAIL_DELIVERY_UNAVAILABLE`** and creates no undeliverable token by default. Administrators generate
+  single-use links from **Users → Reset password** (30 min, shown once, revokes sessions); `VLM_AUTH_DEV_LOG_RESET_TOKENS=true`
+  remains an explicit local-development-only opt-in for logged dev tokens.
+- **Honest VideoJev availability.** `VideoJevAdapter.is_available()` requires `video_grounding` + `torch` importable in
+  the running worker and an existing config; the Windows root `.venv` now reports `available: false` /
+  `videojev-4b-unavailable` instead of advertising an engine it cannot run. The WSL2 GPU launch recipe is documented.
+- **Dependency:** Vite upgraded **7.3.7 → 7.3.8** (`^7.3.8` in `package.json`/lockfile), addressing GitHub Dependabot
+  alert #36 (GHSA-p4f5-76q4-ffq7); `npm audit` reported 0 vulnerabilities at upgrade.
+
+### Course/hygiene and documentation
+
+- Added full-route security matrix + rate-limit tests; updated legacy/auth/review/VideoJev tests for the new policy.
+- Test-temp trees are disposed at pytest session finish/atexit; recording-script demo password is ephemeral per run (or
+  `VLM_DEMO_PASSWORD`); legacy UTF-16/BOM/NUL evidence logs normalised to clean UTF-8; no `.env`, keys, weights, datasets,
+  DBs, videos or Office binaries generated/committed by the remediation.
+- Truth pass on README, TEST_PLAN (v2.0), INSTALLATION_MANUAL, REQUIREMENTS (v1.4), FINAL_MVP_SCOPE_AND_FUTURE_WORK,
+  API_CONTRACTS, IMPLEMENTATION_LOG and this report; missing Week 06–08 reports, Sprint 3/4 reviews/retros, Sprint 5
+  backlog/living artifacts, reconciled deliverable registers and slide-by-slide Markdown blueprints (`docs/`, `presentations/source/`).
+  **No PPTX/Office files were generated; all course-page uploads remain manual and marked `PENDING HUMAN UPLOAD CONFIRMATION`.**
+
+### Verification snapshot (2026-12-19 final tree; exact timings/evidence in the acceptance report and `docs/evidence/audit-remediation-*`)
+
+- Backend: **511 passed, 9 skipped in 190.71 s**, ruff clean; Alembic single head/current `a3d5c7e9b1f2`, `alembic check`
+  clean. The 4 opt-in live-Gemini tests were executed separately with `VLM_RUN_LIVE_GEMINI=1`: **15 passed in 6.76 s**
+  (remaining 5 skips are Windows symlink host limits).
+- Frontend: **27 files / 323 tests in 2.33 s**, TypeScript + Vite 7.3.8 production build in 1.08 s. Fresh browser QA:
+  `integration --beta` RC 0, `--review-integrity` RC 0, `--review-ux` RC 0, `session2-audit` RC 0 (15/15), visual
+  preflight **14/14 checks / 25 screenshots / zero errors**. `smoke_e2e.py` **26/26**; WSL2 engine **97 passed in 46.10 s**.
+- Isolated default probe: auth required, empty static token, docs 404, API 401s for projects/datasets/admin/media/adapters,
+  health 200 dialect-only with no path, `videojev` unavailable/`videojev-4b-unavailable`, `auto_create_schema=false`.
+- Live DB `data/vlm_annotate.db` was **not modified** by the remediation and remains at `a3d5c7e9b1f2` (integrity `ok`, FK 0,
+  counts preserved). `tmp/` scratch and test temp trees removed; no DSD servers/ports left. Evidence:
+  `docs/evidence/audit-remediation-verification-20261219.json` and `audit-remediation-final-zero-regression.txt`.
+
+### GitHub release record (2026-12-19)
+
+- **Verified `main` code tree:** merge commit **`1bdb47d6bf975665ddfb8c0f6d7269207ed24f1e`** (from `fix/audit-remediation` commits `778d5f3`, `e464e00`, `7c0d5e3`, `5b8b961`, `af6e6e4`).
+- **GitHub Actions on `1bdb47d`:** Frontend CI [50515724356](https://github.com/aslsumen/DSD---VLM-Annotate/actions/runs/50515724356) **success**; Backend CI [50515724354](https://github.com/aslsumen/DSD---VLM-Annotate/actions/runs/50515724354) **success**; Push on main / CodeQL [50515723930](https://github.com/aslsumen/DSD---VLM-Annotate/actions/runs/50515723930) **success** (actions/python/javascript-typescript).
+- **Dependabot alert #36** (GHSA-p4f5-76q4-ffq7, vite): state **fixed**, `fixed_at` 2026-12-19T17:12:47Z, not dismissed.
+- A documentation-only release-record commit follows; exact final `main` HEAD is reported in the GitHub release report supplied with the handover.
+
+### Known limitations / not done
+
+No 53-video GPU rerun (2026-12-04 result stays historical), no 20/30-minute GPU runs, no product-footage accuracy
+claim, no email transport, no full Verifier workflow, no AWS/
+managed deployment/TLS, no multi-browser/physical-device certification, per-process limiter only. See
+`docs/ACCEPTANCE_TEST_REPORT_2026-12.md` and `docs/FINAL_MVP_SCOPE_AND_FUTURE_WORK.md`.
+
 ## Unreleased — Beta: member removal, server thumbnails, full candidate paging (2026-12-09)
 
 ### Added

@@ -1,14 +1,18 @@
 # Demo Runbook
 
-Use this for the Sprint 3 Alpha or a supervisor demo. The commands below use the Windows setup in
+Use this for a Sprint demo / final RC walkthrough. The commands below use the Windows setup in
 [INSTALLATION_MANUAL.md](INSTALLATION_MANUAL.md), which also covers macOS and Linux.
 
 > The default build uses the **mock adapter**. Say so at the start. The demo proves the pipeline, the review
-> contract and the export — not model accuracy. The real `videojev` adapter (VideoJev-4B) is available on a GPU
-> worker (see "Real model path" below) but is not validated on product footage; do not claim accuracy.
+> contract and the export — not model accuracy. The real `videojev` adapter (VideoJev-4B) is available on a
+> correctly configured WSL2 GPU worker (see "Real model path" below; the Windows root `.venv` honestly reports it
+> unavailable). Real evidence covers a 40 s smoke, three matched clips and `long_10min`; full 20/30-minute and
+> product-footage accuracy were not validated — do not claim them. The 2026-12-04 53-video result is historical only.
 
-For authenticated integration checks set `VLM_AUTH_REQUIRED=true` on the API and
-worker, use isolated fixtures, and keep authentication enabled throughout.
+**Security default (2026-12-19):** sign-in is enforced by default (`VLM_AUTH_REQUIRED=true`, launchers and
+`.env.example`). Use explicit auth-required accounts for every demo; do not downgrade to open mode in front of an
+audience. `-OpenLocal` / `--open-local` (or `VLM_AUTH_REQUIRED=false`) is only for an isolated local UI rehearsal
+and must never be exposed. API docs are off under auth-required unless `VLM_EXPOSE_API_DOCS=true`.
 The UI works on datasets and searches; legacy projects are not shown. The Export page builds one ZIP per
 dataset (all its searches; Administrators and Dataset Administrators only), and members are added in the
 **Members** section of the dataset page, where **Remove** revokes access (the annotations stay). Signed-in playback streams through the media-only `vlm_media` cookie set after sign-in (HTTP is fine on a LAN; the cookie is just not `Secure` there); the legacy `VLM_API_TOKEN` mode still cannot play media (R-18). See [integration results](TEST_PLAN.md#2026-11-28--pr-56-integrated-with-51).
@@ -16,8 +20,11 @@ dataset (all its searches; Administrators and Dataset Administrators only), and 
 ## 1. Pre-flight (10 minutes before)
 
 Build the UI from `frontend/` with `npm run build`. Use an isolated local demo database and storage
-directory. Start both the API and worker with the same database and storage settings, with
-`VLM_AUTH_REQUIRED=false`, `VLM_API_TOKEN` empty, and `VLM_VLM_ADAPTER=mock`.
+directory and migrate it with Alembic. Start both the API and worker with the same database and storage settings,
+**`VLM_AUTH_REQUIRED=true`**, `VLM_AUTO_CREATE_SCHEMA=false`, `VLM_API_TOKEN` empty, and `VLM_VLM_ADAPTER=mock`.
+The simplest path is `scripts/vlm.ps1 start -Detach` / `scripts/vlm.sh start --detach` (they apply these defaults
+and print the active auth mode). Create the demo accounts first with `scripts/vlm.ps1 admin` / `vlm.sh admin` and
+invite the reviewer accounts you will demonstrate.
 
 ```powershell
 # terminal 1 — API

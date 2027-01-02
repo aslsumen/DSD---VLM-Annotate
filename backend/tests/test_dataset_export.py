@@ -9,8 +9,12 @@ import zipfile
 
 from app import db
 from app.models import DatasetExport, ProcessingJob, Video
+from app.services.storage import StorageError
+from app.worker import JobWorker
 from sqlalchemy import select
 from tests.conftest import (
+    FakeExtractor,
+    FakeProbe,
     accept_invitation,
     auth_header,
     bootstrap_admin,
@@ -343,7 +347,11 @@ def _export_archive(client, worker, dataset_id: int, **body) -> zipfile.ZipFile:
     created = client.post(f"/api/v1/datasets/{dataset_id}/exports", json=body)
     assert created.status_code == 202, created.text
     assert worker.run_once() is True
-    download = client.get(f"/api/v1/exports/{created.json()['export']['id']}/download")
+    return _download_export(client, created.json()["export"]["id"])
+
+
+def _download_export(client, export_id: int) -> zipfile.ZipFile:
+    download = client.get(f"/api/v1/exports/{export_id}/download")
     assert download.status_code == 200
     return zipfile.ZipFile(io.BytesIO(download.content))
 
@@ -486,3 +494,153 @@ def test_export_leaves_no_temp_files_and_reports_missing_source(
         manifest = json.loads(archive.read("manifest.json"))
     assert extractor.calls == []
     assert {i["clip"]["status"] for i in manifest["items"]} == {"failed"}
+
+
+class _AudioOnlyProbe(FakeProbe):
+    """Valid for the source video, but decodes no video frames for one cut clip."""
+
+    def __init__(self, reject_name: str) -> None:
+        super().__init__()
+        self.reject_name = reject_name
+
+    def decode_frame_count(self, path):
+        if path.name == self.reject_name:
+            return 0
+        return super().decode_frame_count(path)
+
+
+class _EmptyClipExtractor(FakeExtractor):
+    """Writes zero bytes for every cut, like a failed ffmpeg run."""
+
+    def extract(self, source, destination, start, end) -> None:
+        self.calls.append((start, end))
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(b"")
+
+
+class _EmptyClipProbe(FakeProbe):
+    """Reports zero decoded frames for an empty cut, like FFmpegMediaProbe."""
+
+    def decode_frame_count(self, path):
+        if path.name.startswith("cut_") and path.stat().st_size == 0:
+            return 0
+        return super().decode_frame_count(path)
+
+
+def test_export_rejects_clip_without_a_video_stream(client, worker, app, settings, extractor) -> None:
+    dataset, _, candidates = _search_with_candidates(client, worker)
+    bad = candidates[0]
+    probe = _AudioOnlyProbe(f"cut_{bad['id']}.mp4")
+    export_worker = JobWorker(settings, storage=app.state.storage, probe=probe, extractor=extractor)
+
+    created = client.post(
+        f"/api/v1/datasets/{dataset['id']}/exports", json={"include_unreviewed": True}
+    )
+    assert created.status_code == 202, created.text
+    assert export_worker.run_once() is True
+    export_id = created.json()["export"]["id"]
+    export = client.get(f"/api/v1/exports/{export_id}").json()
+    assert export["status"] == "ready"
+
+    with _download_export(client, export_id) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        names = set(archive.namelist())
+        csv_rows = {
+            int(r["candidate_id"]): r
+            for r in csv.DictReader(io.StringIO(archive.read("labels.csv").decode()))
+        }
+    by_id = {item["candidate_id"]: item["clip"] for item in manifest["items"]}
+    assert by_id[bad["id"]] == {
+        "file": None,
+        "status": "failed",
+        "start_seconds": bad["start_seconds"],
+        "end_seconds": bad["end_seconds"],
+    }
+    assert f"clips/candidate_{bad['id']:05d}.mp4" not in names
+    assert csv_rows[bad["id"]]["clip_file"] == ""
+    for candidate in candidates[1:]:
+        assert by_id[candidate["id"]]["status"] == "ready"
+        assert by_id[candidate["id"]]["file"] in names
+    assert not list(settings.storage_root.glob("tmp*"))
+
+
+def test_export_rejects_empty_extracted_clip(client, worker, app, settings) -> None:
+    dataset, _, candidates = _search_with_candidates(client, worker)
+    export_worker = JobWorker(
+        settings,
+        storage=app.state.storage,
+        probe=_EmptyClipProbe(),
+        extractor=_EmptyClipExtractor(),
+    )
+
+    created = client.post(
+        f"/api/v1/datasets/{dataset['id']}/exports", json={"include_unreviewed": True}
+    )
+    assert created.status_code == 202, created.text
+    assert export_worker.run_once() is True
+    export_id = created.json()["export"]["id"]
+    export = client.get(f"/api/v1/exports/{export_id}").json()
+    assert export["status"] == "ready"
+
+    with _download_export(client, export_id) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        assert not [n for n in archive.namelist() if n.startswith("clips/")]
+    assert {i["clip"]["status"] for i in manifest["items"]} == {"failed"}
+    assert manifest["item_count"] == len(candidates)
+    assert not list(settings.storage_root.glob("tmp*"))
+
+
+def test_export_over_size_limit_fails_without_attribute_error(
+    client, worker, app, settings, probe, extractor
+) -> None:
+    dataset, _, _ = _search_with_candidates(client, worker)
+    tiny = settings.model_copy(update={"max_export_bytes": 10})
+    tiny_worker = JobWorker(
+        tiny, storage=app.state.storage, probe=probe, extractor=extractor
+    )
+    created = client.post(
+        f"/api/v1/datasets/{dataset['id']}/exports", json={"include_unreviewed": True}
+    )
+    assert created.status_code == 202, created.text
+    export_id = created.json()["export"]["id"]
+    job_id = created.json()["job"]["id"]
+    assert tiny_worker.run_once() is True
+
+    job = client.get(f"/api/v1/jobs/{job_id}").json()
+    assert job["status"] == "failed"
+    assert job["attempts"] == 1  # deterministic size failure: never requeued
+    assert job["error_code"] == "EXPORT_TOO_LARGE"
+    assert "10 bytes" in job["error_message"]
+    assert "VLM_MAX_EXPORT_BYTES" in job["error_message"]
+
+    export = client.get(f"/api/v1/exports/{export_id}").json()
+    assert export["status"] == "failed"
+    assert export["error_message"] == job["error_message"]
+
+
+def test_export_storage_error_fails_cleanly_without_retry(
+    client, worker, app, monkeypatch
+) -> None:
+    dataset, _, _ = _search_with_candidates(client, worker)
+
+    def _boom(*args, **kwargs):
+        raise StorageError("storage key is not a usable path")
+
+    monkeypatch.setattr(app.state.storage, "save_stream", _boom)
+    created = client.post(
+        f"/api/v1/datasets/{dataset['id']}/exports", json={"include_unreviewed": True}
+    )
+    assert created.status_code == 202, created.text
+    export_id = created.json()["export"]["id"]
+    job_id = created.json()["job"]["id"]
+    assert worker.run_once() is True
+
+    job = client.get(f"/api/v1/jobs/{job_id}").json()
+    assert job["status"] == "failed"
+    assert job["attempts"] == 1
+    assert job["error_code"] == "STORAGE_ERROR"
+    assert job["error_message"] == "storage key is not a usable path"
+
+    export = client.get(f"/api/v1/exports/{export_id}").json()
+    assert export["status"] == "failed"
+    assert export["error_message"] == job["error_message"]

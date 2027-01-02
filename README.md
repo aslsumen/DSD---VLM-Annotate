@@ -15,8 +15,9 @@ what the current UI drives — see [project_to_dataset_mapping.md](docs/project_
 > silently become a negative.
 
 **Course:** Distributed Software Development (DSD) 2026/2027 · **Customer:** Gordan Kreković / Visage
-Technologies · **Status:** Sprint 3 (November 2026) — mock adapter is the default, the `videojev` real adapter is
-integrated; see [Status](#status).
+Technologies · **Status:** **Post-Beta RC on `main` — audit remediation 2026-12-19.** Sign-in is enforced by
+default; the explicit mock adapter remains the safe default, with the real local VideoJev-4B and cloud Gemini
+adapters available. See [Status](#status).
 
 ---
 
@@ -46,7 +47,8 @@ Work on `main`. The old `backend` branch was merged through PR #42; do not use i
 ## 2. Run the web app (no GPU)
 
 **Fast path (Windows PowerShell or macOS/Linux):** a setup script installs everything, migrates the database and
-builds the UI.
+builds the UI. The launchers below then start in the **fail-closed** profile: session sign-in required, API docs
+hidden unless explicitly enabled, Alembic as schema authority, and an empty static API token.
 
 ```powershell
 # Windows
@@ -83,7 +85,8 @@ repository root). To use another data source, put `VLM_DATA_DIR=...` in a separa
 `--env-file that.env` to `admin`, `start` and `stop` (this file replaces the repository `.env`; same as setting
 `VLM_ENV_FILE`), or export `VLM_DATA_DIR`. `VLM_DATABASE_URL` is an optional override (for example PostgreSQL).
 
-Open <http://127.0.0.1:8000> (UI) and <http://127.0.0.1:8000/api/docs> (API). The setup script already built
+Open <http://127.0.0.1:8000> (UI). Interactive API docs at `/api/docs` are **404 under the default fail-closed profile**
+unless `VLM_EXPOSE_API_DOCS=true` (or you use the explicit `-OpenLocal` profile). The setup script already built
 `frontend/dist`; if you change the UI, rebuild it and restart the API (it mounts `dist/` at startup).
 
 **Manual path** (if you prefer to see every step):
@@ -100,14 +103,23 @@ npm ci
 npm run build
 ```
 
-> **Migration order matters.** Always run `alembic upgrade head` **before** starting the API for the first time.
-> The API has `VLM_AUTO_CREATE_SCHEMA=true`, so starting it on an empty database creates the tables *without*
-> Alembic's version row; a later migration then fails with `table ... already exists`. Fix: stop the API, delete
-> the development database (`<data dir>/vlm_annotate.db`, it contains no real data), run `alembic upgrade head`, and
-> start the API again.
+> **Migration order and schema authority.** The release/demo baseline in `.env.example` sets
+> `VLM_AUTO_CREATE_SCHEMA=false`; `scripts/vlm.ps1`/`vlm.sh` default it to `false` and run `alembic upgrade head`
+> before launching. Starting an older profile with automatic table creation on an empty DB would create tables
+> without an Alembic version row; if that happens, stop the API, remove the disposable dev DB, run
+> `alembic upgrade head`, and restart. Never rely on `create_all` for a real data directory.
 
-> **Keep `VLM_API_TOKEN` unset for demos.** Browsers cannot send the bearer header to `<video>`, so enabling the
-> token makes source-video and clip playback return 401 (known limitation R-18).
+> **Authentication is fail-closed by default (2026-12-19).** The launchers and `.env.example` set
+> `VLM_AUTH_REQUIRED=true` and keep `VLM_API_TOKEN` empty. Create the first administrator with
+> `scripts/vlm.ps1 admin` / `scripts/vlm.sh admin` (or keep an existing account). For an explicit local-only
+> open server use `scripts/vlm.ps1 start -OpenLocal` / `scripts/vlm.sh start --open-local`, or set
+> `VLM_AUTH_REQUIRED=false`; that is the synthetic-administrator development profile and must never be exposed to
+> a network. When auth is required, `/api/docs`, `/api/redoc` and `/api/openapi.json` return 404 unless
+> `VLM_EXPOSE_API_DOCS=true`; `/api/v1/adapters` and `/api/v1/system/media` require a signed-in session.
+
+> **Keep `VLM_API_TOKEN` unset for browser demos.** Browsers cannot send the bearer header to `<video>`, so
+> enabling the static token makes source-video and clip playback return 401 (known limitation R-18) even though
+> dataset sign-in uses a media-only cookie. Signed-in sessions play video normally.
 
 ## 3. Run the GPU engine (optional)
 
@@ -122,30 +134,38 @@ Start here:
 - [video_grounding/docs/COMPATIBILITY.md](video_grounding/docs/COMPATIBILITY.md) — verified CUDA/torch/driver matrix
 - [video_grounding/docs/USAGE.md](video_grounding/docs/USAGE.md) — configuration, CLI, troubleshooting
 
-The adapter is enabled only in the worker: `VLM_VLM_ADAPTER=videojev VLM_VIDEOJEV_CONFIG=video_grounding/configs/<file>.yaml`.
-The API accepts such jobs without the engine; a worker without it fails the job with `ADAPTER_UNAVAILABLE`.
+For the real adapter, run **both API and worker** inside the WSL2 engine venv with `VLM_VLM_ADAPTER=videojev` and an
+absolute `VLM_VIDEOJEV_CONFIG=.../videojev-8gb.yaml` (see [INSTALLATION_MANUAL §5.1](docs/INSTALLATION_MANUAL.md#51-real-inference-with-the-videojev-adapter-worker-only)
+and [COMMANDS_CHEAT_SHEET §3.5](docs/COMMANDS_CHEAT_SHEET.md#35-manual-api--worker-launches)). Native search creation
+checks adapter availability in the **API** process and rejects an unavailable adapter with `409 ADAPTER_UNAVAILABLE`;
+the Windows root `.venv` truthfully reports `videojev` unavailable, so the old "mock API on Windows" note does not
+apply to a real `videojev` search.
 
 ## Verify the build
 
 ```powershell
-# Windows
-.\.venv\Scripts\python.exe -m pytest backend -q                 # 234 tests
-.\.venv\Scripts\python.exe -m ruff check backend\app backend\tests
-.\.venv\Scripts\python.exe scripts\smoke_e2e.py                 # real ffmpeg, 26/26 checks
-cd frontend; npm run build; npm test                            # frontend unit suite (9 spec files)
+# Windows (from the repository root; the backend pytest config lives in backend/)
+cd backend
+..\.venv\Scripts\python.exe -m pytest -q                       # 511 passed, 9 skipped (2026-12-19)
+..\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider   # leaves no test scratch behind
+..\.venv\Scripts\python.exe -m ruff check app tests
+..\.venv\Scripts\python.exe -m alembic heads; ..\.venv\Scripts\python.exe -m alembic check
+cd ..
+.\.venv\Scripts\python.exe scripts\smoke_e2e.py                # real ffmpeg, isolated open profile, 26/26
+cd frontend; npm test; npm run build                           # 27 files / 323 tests + tsc/Vite build
 ```
-
-Known local failure (verified 2026-11-30, Windows): `test_cli_and_paths.py::test_relative_paths_resolve_against_repo_root_not_cwd`
-fails because the resolved SQLite URL percent-encodes the drive letter (`C%3A` instead of `C:`). It is a path-handling
-gap in the test on Windows, not a product defect, and it is unrelated to the API.
 
 ```bash
-# macOS / Linux
-./.venv/bin/python -m pytest backend -q
-./.venv/bin/python -m ruff check backend/app backend/tests
-./.venv/bin/python scripts/smoke_e2e.py
-cd frontend && npm run build && npm test
+# macOS / Linux equivalents
+cd backend && ../.venv/bin/python -m pytest -q && ../.venv/bin/python -m ruff check app tests && cd ..
+.venv/bin/python scripts/smoke_e2e.py
+cd frontend && npm test && npm run build
 ```
+
+Additional gates: live-Gemini tests are opt-in (`VLM_RUN_LIVE_GEMINI=1`, key needed), the WSL2 GPU engine suite is
+`video_grounding/.venv/bin/python -m pytest -q video_grounding/tests` (**97 passed** on 2026-12-19), and the browser
+suites are described in [docs/TEST_PLAN.md](docs/TEST_PLAN.md). The deliverable evidence and exact Phase-5 results
+are in [docs/ACCEPTANCE_TEST_REPORT_2026-12.md](docs/ACCEPTANCE_TEST_REPORT_2026-12.md).
 
 ## Troubleshooting
 
@@ -177,9 +197,9 @@ traceback when you ask for help.
 | Candidate intervals with proposal/preview separation | Working, tested |
 | True/false-positive review, corrections, explicit unreviewed | Working (API + UI), tested |
 | Dataset export: manifest, labels.csv, clips, provenance | Working, tested |
-| Responsive web UI | Working — build + 104 unit tests + a committed Playwright browser pass (`npm run test:browser`) |
-| **Real VLM inference** | **Integrated, not yet validated on product footage** — `videojev` adapter (VideoJev-4B, worker GPU); mock stays the default |
-| 10–30 minute real footage validation | Pending for 10–30 minute product footage. A 52-second public clip passed the real VideoJev web smoke on the RTX 3070 laptop. |
+| Responsive web UI | Working — 27 Vitest files / **323 tests**, TypeScript/Vite build, Playwright browser QA (desktop + mobile 390×844) and 14-check visual preflight evidenced in `docs/evidence/` |
+| **Real VLM inference (optional GPU worker)** | Integrated and evidenced — `videojev` adapter (VideoJev-4B, WSL2 + RTX 4060 8 GB, torch 2.8.0+cu128) passed a real 40 s web smoke on 2026-12-18 (197.5 s, 1 candidate, export ready); three real matched clips + `long_10min` stress were measured. `mock` remains the explicit default. |
+| 10–30 minute real footage validation | `long_10min` (600 s) real API+worker stress passed (`334.9 s`, 0 OOM/failures). Full 20-minute and 30-minute GPU runs were **not executed**; the 2026-12-04 53-video held-out result is retained as a clearly labelled historical reference, not rerun. |
 
 ## Repository map
 
@@ -190,7 +210,7 @@ backend/
     services/          storage, media (ffmpeg), pipeline (queue/export)
 adapters/          VLMAdapter boundary: mock (test), gemini (optional), videojev (real)
   alembic/             database migrations (initial schema verified)
-  tests/               234 pytest tests (incl. search fan-out / status / scoping / listing / idempotency,
+  tests/               511 passed + 9 skipped in 40+ files (2026-12-19; incl. full-route role matrix,
                        job-lifecycle sync on cancel / reaper / retry / video delete, review-filter combinations,
                        concurrent search completion and restart, dataset authorization on the shared legacy routes,
                        job/SearchVideo/Search consistency and the reconcile sweep, video deletion atomicity and
@@ -232,24 +252,54 @@ Read more: [Architecture](docs/ARCHITECTURE.md) · [Design Description](docs/DES
 
 ## Status
 
-Sprint 3 is in progress (2026-11-16 → 2026-11-29; Alpha gate 29 Nov). `main` contains the tested vertical slice
-(mock adapter is the default), the opt-in `videojev` adapter and the `video_grounding` engine (Linux/WSL2 only).
-On held-out long videos (2026-12-04), coverage against the 0.85 target was 0.903 for cooking (meets it) and 0.895 for driving (meets it on the number, but its chance level is 0.67 and lane changes are at chance); IoU ≥ 0.3 recall, a boundary diagnostic, was 0.863 and 0.475. Charades-STA is a reference only (possibly in-domain for the model, unverified).
-See [MODEL_EVALUATION.md](docs/MODEL_EVALUATION.md).
+**Post-Beta release candidate on `main` (audit remediation, 2026-12-19; branch `fix/audit-remediation` merged).**
+The repository contains the complete self-hosted MVP workflow: enforced session authentication and global roles;
+datasets, memberships and invitations; asynchronous fan-out searches with staged progress, cooperative cancel,
+Canceled history and retry/restart; frame-accurate human review with independent annotations and 412 conflict
+protection; multi-format dataset exports; read-only Admin Benchmarks; and an optional real VideoJev-4B GPU worker
+plus a Gemini adapter for prompt refinement and cloud detection. The explicit **mock** adapter remains the default
+for safe demos and CI.
 
-Accounts, global roles, invitations, sessions, datasets, memberships (including revocation), searches (fan-out,
-aggregated status, history, cancel and restart, idempotent creation), dataset-scoped exports, candidate paging and
-thumbnails, and dataset authorization on the shared legacy routes are implemented in the backend and covered by the
-suite (234 tests as of 2026-12-08). The frontend is cut over to datasets, searches, review and dataset exports, and uses
-candidate `offset` paging, the thumbnail route and membership add/remove. The project export ZIP contains
-`openlabel.json` (OpenLABEL 1.0.0, see
-[docs/DATASET_FORMAT.md](docs/DATASET_FORMAT.md)). Rerunning a search for newly
-uploaded videos, signed media URLs (R-18) and the remaining account self-service (password reset, user
-deactivation) are still Sprint 3/4 scope.
+**Verified release (2026-12-19):** `main` verified code tree is merge commit
+[`1bdb47d6bf975665ddfb8c0f6d7269207ed24f1e`](https://github.com/aslsumen/DSD---VLM-Annotate/commit/1bdb47d6bf975665ddfb8c0f6d7269207ed24f1e)
+(`fix/audit-remediation` were commits `778d5f3`, `e464e00`, `7c0d5e3`, `5b8b961`, `af6e6e4`). GitHub Actions on that
+tree: [Frontend CI](https://github.com/aslsumen/DSD---VLM-Annotate/actions/runs/50515724356) success,
+[Backend CI](https://github.com/aslsumen/DSD---VLM-Annotate/actions/runs/50515724354) success,
+[Push on main / CodeQL](https://github.com/aslsumen/DSD---VLM-Annotate/actions/runs/50515723930) success;
+[Dependabot alert #36](https://github.com/aslsumen/DSD---VLM-Annotate/security/dependabot/36) is **fixed** (vite 7.3.8).
+A documentation-only release-record commit follows; see the final release report for its SHA.
 
-Course artifacts are tracked in [docs/course/DSD_DELIVERABLES_REGISTER.md](docs/course/DSD_DELIVERABLES_REGISTER.md).
-Known gap: the official `Guidelines (SCRUM, Presentations)` files are behind a FER login wall, so decks are
-provisional ([checklist](docs/course/OFFICIAL_GUIDELINES_CHECKLIST.md)).
+**Fresh gates on the final tree (2026-12-19):** backend **511 passed, 9 skipped in 190.71 s** (4 opt-in live-Gemini
+tests **executed separately and passed: 15 passed in 6.76 s**; 5 Windows symlink host limits skipped), ruff clean;
+frontend **27 files / 323 tests** + TypeScript/Vite build; WSL2 GPU engine **97 passed in 46.10 s**; `smoke_e2e.py`
+**26/26**; fresh Playwright **integration `--beta` / `--review-integrity` / `--review-ux` / `session2-audit` (15/15)**
+and **visual preflight 14/14 with 25 screenshots**, clean UTF-8 logs and no errors; isolated fail-closed security probe
+**PASS**. Evidence: [ACCEPTANCE_TEST_REPORT_2026-12.md](docs/ACCEPTANCE_TEST_REPORT_2026-12.md) §7/§10.4,
+`docs/evidence/audit-remediation-*`, machine summary `docs/evidence/audit-remediation-verification-20261219.json`.
+Vite is pinned at **7.3.8** (patched for GHSA-p4f5-76q4-ffq7); `npm audit` at upgrade reported 0 vulnerabilities.
+
+**Security baseline (2026-12-19):** `Settings.auth_required` defaults **true** and `Settings.auto_create_schema` defaults **false**; launchers enforce sign-in and Alembic authority, `.env.example` sets `VLM_AUTO_CREATE_SCHEMA=false`; legacy `/projects*` and project-owned `/videos`, `/jobs`, `/candidates` and
+exports are manager-only under session auth (anonymous → 401, annotator → 403). Public health exposes only the DB
+dialect, media diagnostics never expose local binary paths, API docs are off unless `VLM_EXPOSE_API_DOCS=true`,
+security headers are set and the credential/paid routes are rate-limited. Invitations and password-reset links are emailed
+through the deploying organisation's own SMTP server once `VLM_EMAIL_BACKEND` is set (off by default, see
+[INSTALLATION_MANUAL §5.3](docs/INSTALLATION_MANUAL.md)). Until then `POST /auth/password-reset/request` returns 501
+`EMAIL_DELIVERY_UNAVAILABLE`, and administrators generate single-use links from **Users → Reset password** (shown
+once, 30 min, revokes sessions).
+
+**Honest evidence boundary:** the 2026-12-04 53-video held-out GPU result is a stored prior reference, not rerun in
+December 18–19; coverage 0.903 cooking / 0.895 driving against 0.85, with driving weak over chance and IoU≥0.3
+recall 0.863 / 0.475. Real 20/30-minute runs were not executed. The real matched sample (40 s demo, 20 s cooking,
+30 s driving), `long_10min` API+worker stress and 40 s real GPU web smoke are the current real evidence. Baseline
+vs improved remains an open tuning decision. See [MODEL_EVALUATION.md](docs/MODEL_EVALUATION.md) and
+[FINAL_MVP_SCOPE_AND_FUTURE_WORK.md](docs/FINAL_MVP_SCOPE_AND_FUTURE_WORK.md).
+
+**Known limitations / deferred:** no bundled mail server (email needs the customer's SMTP server), no
+AWS/managed hosting or 50-video assignment scheduler, no
+full Verifier conflict-resolution workflow (architectural placeholder only), and no self-hosted multi-worker
+distributed rate limiter (the included limiter is per process). Course/Scrum Markdown deliverables and
+slide-by-slide blueprints are prepared in `docs/` and `presentations/source/`; PPTX generation and course-page
+upload are manual team actions. See [docs/course/DSD_DELIVERABLES_REGISTER.md](docs/course/DSD_DELIVERABLES_REGISTER.md).
 
 ## Documentation index
 
@@ -268,6 +318,8 @@ provisional ([checklist](docs/course/OFFICIAL_GUIDELINES_CHECKLIST.md)).
 | Decisions | [docs/decisions/](docs/decisions/) |
 | **Review decision contract (Beta, #68)** | [REVIEW_API_CONTRACT.md](docs/REVIEW_API_CONTRACT.md) |
 | Decks and upload checklist | [presentations/README.md](presentations/README.md) |
+| **Every verified command (setup, DB, start/stop, GPU, tests, QA, benchmarks, demo video)** | [COMMANDS_CHEAT_SHEET.md](docs/COMMANDS_CHEAT_SHEET.md) |
+| **Final presentation blueprint (12 January, Markdown only; speaker notes, commands, Q&A)** | [08-final-presentation-slides.md](presentations/source/08-final-presentation-slides.md) |
 
 ## Data and privacy
 

@@ -1,0 +1,6 @@
+=== WSL2 GPU engine verification (clean UTF-8) 2026-12-19 ===
+python 3.12.3 torch 2.8.0+cu128 cuda_available True
+........................................................................ [ 74%]
+.........................                                                [100%]
+97 passed in 46.10s
+ENGINE_PYTEST_RC=0

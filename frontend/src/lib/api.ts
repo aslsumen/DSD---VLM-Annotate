@@ -8,6 +8,7 @@
 import type {
   AdminBenchmarks,
   Dataset,
+  DatasetStats,
   Search,
   SearchDetail,
   SearchInput,
@@ -17,6 +18,8 @@ import type {
   Candidate,
   DatasetExport,
   DatasetMember,
+  EmailService,
+  EmailTestResult,
   ExportCreated,
   Health,
   InvitationCreated,
@@ -161,7 +164,7 @@ function reportUnauthorized(status: number, token: string, code?: string): void 
 }
 
 function invalidSessionResponse(): ApiError {
-  return new ApiError(200, "INVALID_RESPONSE", "The API returned unexpected authentication data.");
+  return new ApiError(200, "INVALID_RESPONSE", "The server returned unexpected sign-in data.");
 }
 
 function isUser(value: unknown): value is User {
@@ -205,8 +208,7 @@ function networkError(): ApiError {
   return new ApiError(
     0,
     "NETWORK_ERROR",
-    "Could not reach the API. Is the backend running? Start it with " +
-      "`uvicorn app.main:app --port 8000` in backend/ and retry.",
+    "Could not reach the server. Check your connection and try again.",
   );
 }
 
@@ -262,7 +264,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   const { token, signal } = auth;
   function checkAborted() {
     if (signal?.aborted && signal.reason?.name === "TimeoutError") {
-      throw new ApiError(0, "TIMEOUT", "The API did not respond in time.");
+      throw new ApiError(0, "TIMEOUT", "The server did not respond in time. Try again.");
     }
     signal?.throwIfAborted();
   }
@@ -294,7 +296,7 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   checkAborted();
   if (options.token !== undefined && response.redirected) throw invalidSessionResponse();
   if (response.ok && options.expectedStatus !== undefined && response.status !== options.expectedStatus) {
-    throw new ApiError(response.status, "INVALID_RESPONSE", "The API returned an unexpected status.");
+    throw new ApiError(response.status, "INVALID_RESPONSE", "The server returned an unexpected status.");
   }
   checkAborted();
   try {
@@ -349,6 +351,10 @@ export const api = {
   getHealth: (signal?: AbortSignal): Promise<Health> =>
     request<Health>("/health", { signal }),
 
+  /** The same public route for signed-out pages: sends no session token. */
+  getPublicHealth: (signal?: AbortSignal): Promise<Health> =>
+    request<Health>("/health", { signal, token: "", expectedStatus: 200 }),
+
   listAdapters: (signal?: AbortSignal): Promise<AdaptersResponse> =>
     request<AdaptersResponse>("/adapters", { signal }),
 
@@ -357,9 +363,17 @@ export const api = {
 
   listDatasets: (signal?: AbortSignal) => request<Dataset[]>("/datasets", { signal }),
 
+  datasetStats: (signal: AbortSignal) => request<DatasetStats[]>("/datasets/stats", { signal }),
+
   getDataset: (id: number, signal?: AbortSignal) => request<Dataset>(`/datasets/${id}`, { signal }),
 
   createDataset: (name: string) => request<Dataset>("/datasets", { method: "POST", body: { name } }),
+
+  /** Deletes the dataset with its videos, searches, candidates, review decisions and exports. */
+  deleteDataset: (id: number, etag: string, videos: number, searches: number): Promise<void> =>
+    request<void>(`/datasets/${id}?expected_videos=${videos}&expected_searches=${searches}`, {
+      method: "DELETE", headers: { "If-Match": etag },
+    }),
 
   async listSearches(datasetId: number, signal?: AbortSignal): Promise<Search[]> {
     const searches: Search[] = [];
@@ -382,7 +396,8 @@ export const api = {
       method: "POST", body: input, headers: { "Idempotency-Key": key },
     }),
 
-  changeSearch: (datasetId: number, id: number, operation: "cancel" | "retry") =>
+  /** `extend` runs the search on the dataset's videos it has not covered yet (DS-7). */
+  changeSearch: (datasetId: number, id: number, operation: "cancel" | "retry" | "extend") =>
     request<SearchDetail>(`/datasets/${datasetId}/searches/${id}/${operation}`, { method: "POST" }),
 
   /**
@@ -477,13 +492,16 @@ export const api = {
   listExports: (datasetId: number, signal?: AbortSignal) =>
     request<DatasetExport[]>(`/datasets/${datasetId}/exports`, { signal }),
 
+  /** Accepted candidates are always exported; rejected (as negatives) and unreviewed ones on request. */
   createExport: (
     datasetId: number,
     includeUnreviewed: boolean,
     format: "zip" | "openlabel" | "activitynet" | "thumos" = "zip",
+    includeRejected = false,
   ) =>
     request<ExportCreated>(`/datasets/${datasetId}/exports`, {
-      method: "POST", body: { include_unreviewed: includeUnreviewed, format },
+      method: "POST",
+      body: { include_unreviewed: includeUnreviewed, include_rejected: includeRejected, format },
     }),
 
   deleteExport: (id: number) => request<void>(`/exports/${id}`, { method: "DELETE" }),
@@ -546,9 +564,24 @@ export const api = {
 
   listUsers: (signal?: AbortSignal): Promise<User[]> => request<User[]>("/auth/users", { signal }),
 
+  /** Administrator only (USR-7): change an account's global role or (de)activate it. */
+  updateUser: (userId: number, changes: { role?: UserRole; is_active?: boolean }): Promise<User> =>
+    request<User>(`/auth/users/${userId}`, { method: "PATCH", body: changes }),
+
   /** Admin-only verified benchmarks + plug-and-play adapter evaluation contract. */
   getAdminBenchmarks: (signal?: AbortSignal): Promise<AdminBenchmarks> =>
     request<AdminBenchmarks>("/admin/benchmarks", { signal }),
+
+  /** Administrator Email page: delivery settings (read-only) and the outbox. */
+  getEmailService: (signal?: AbortSignal): Promise<EmailService> =>
+    request<EmailService>("/admin/email", { signal }),
+
+  /** Sends one email now, bypassing the queue; errors carry a safe diagnostic. */
+  sendTestEmail: (to: string): Promise<EmailTestResult> =>
+    request<EmailTestResult>("/admin/email/test", { method: "POST", body: { to } }),
+
+  clearFailedEmails: (): Promise<{ removed: number }> =>
+    request<{ removed: number }>("/admin/email/failed", { method: "DELETE" }),
 
   /**
    * Probe used at start-up: succeeds when the deployment does not require a
@@ -629,7 +662,7 @@ function uploadWithProgress(
     };
 
     xhr.onerror = () => reject(networkError());
-    xhr.onabort = () => reject(new ApiError(0, "UPLOAD_ABORTED", "The upload was cancelled."));
+    xhr.onabort = () => reject(new ApiError(0, "UPLOAD_ABORTED", "The upload was canceled."));
 
     const form = new FormData();
     form.append("file", file, file.name);

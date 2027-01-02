@@ -1,10 +1,12 @@
-# Week 04 Report — 2026-11-16 → 2026-11-22 (draft, written 2026-11-19)
+# Week 04 Report — 2026-11-16 → 2026-11-22
 
-**Sprint:** 3 (2026-11-16 → 2026-11-29) · **Status:** in progress (Thursday)
+**Sprint:** 3 (2026-11-16 → 2026-11-29) · **Status:** final, reconstructed after week close (draft 2026-11-19; finalised 2026-12-19 from git history)
 **Team capacity:** still not supplied by the team
 
-> Draft mid-week report. Upload/presentation evidence and client answers are only recorded when they exist in
-> this repository; nothing is assumed.
+> Originally drafted mid-week on 2026-11-19. Finalised on 2026-12-19 from the actual commits dated 2026-11-16..22:
+> `git log --since=2026-11-16 --until=2026-11-23 --no-merges` = **24 commits**. Upload/presentation evidence and
+> customer answers are recorded only where they exist in this repository; nothing is assumed. The 90-test count
+> below is the draft-time snapshot, not a current count (current gates: `ACCEPTANCE_TEST_REPORT_2026-12.md`).
 
 ## 1. Goal
 
@@ -53,3 +55,15 @@ global roles, datasets and the export schema.
 - Client answers on privacy, reviewer attribution, dataset meaning and JSON fields.
 - Gemini key status and privacy approval.
 - Team capacity and supervisor access.
+
+## 6. Post-week factual addendum (written 2026-12-19 from git history)
+
+- **Merged/implemented by 2026-11-22 visible in `main` history:** session auth/invitations/datasets (`fd73a94`, 2026-11-19),
+  frontend redesign aligned to v1.2 (`6eb4721`, 2026-11-19), Search/SearchVideo fan-out and status aggregation
+  (`acc2ead`, `e045196`, `d865056`, `d8b8aa8`, `c0a8c92`, 2026-11-20/21), OpenLABEL schema/review draft (`847c9c0`, 11-19),
+  search retry/deletion (`1503292`, 11-19), cross-platform onboarding/setup (`0f46429`, 11-16).
+- **Still unverified/not done at week end:** Status presentation (2026-11-17) and any upload evidence; login/dataset UI
+  integration; Alpha deck/source; refresh/password reset (implemented later, 2026-12-11); signed media URLs (media cookie
+  implemented later); real 10–30 minute validation; team capacity/supervisor access/guidelines.
+- **Assessment:** technical Sprint 3 foundation advanced well; course evidence for the Status presentation remained
+  unrecorded. No meeting attendance, upload confirmation or customer feedback is inferred from commit activity.

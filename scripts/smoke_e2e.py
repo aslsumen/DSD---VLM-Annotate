@@ -30,6 +30,11 @@ WORKSPACE = Path(tempfile.mkdtemp(prefix="vlm-annotate-smoke-"))
 os.environ["VLM_DATA_DIR"] = str(WORKSPACE / "data")
 os.environ["VLM_DATABASE_URL"] = f"sqlite:///{(WORKSPACE / 'smoke.db').as_posix()}"
 os.environ["VLM_ENVIRONMENT"] = "smoke"
+# This harness drives the legacy project API on an isolated throwaway DB; it is
+# an explicit open local profile, never a deployment default.
+os.environ["VLM_AUTH_REQUIRED"] = "false"
+os.environ["VLM_RATE_LIMIT_ENABLED"] = "false"
+os.environ["VLM_AUTO_CREATE_SCHEMA"] = "true"
 
 from app import db  # noqa: E402
 from app.config import get_settings  # noqa: E402

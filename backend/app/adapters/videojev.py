@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib.metadata
+import importlib.util
 import shutil
 import tempfile
 from pathlib import Path
@@ -18,6 +19,17 @@ from . import AdapterError, AdapterUnavailable, JobInterrupted, ProposalRequest,
 
 # One model backend per worker process, reused across jobs (loading takes tens of seconds).
 _BACKENDS: dict[str | None, Any] = {}
+
+
+def _engine_importable() -> bool:
+    """True only when this Python environment can actually run the GPU engine."""
+    try:
+        return (
+            importlib.util.find_spec("video_grounding") is not None
+            and importlib.util.find_spec("torch") is not None
+        )
+    except (ImportError, ValueError):
+        return False
 
 
 def _engine_version() -> str:
@@ -36,11 +48,18 @@ class VideoJevAdapter:
 
     def __init__(self, config_path: str | None = None) -> None:
         self._config_path = config_path
-        self.version = f"videojev-4b-{_engine_version()}"
+        self._engine_ready = _engine_importable()
+        self.version = (
+            f"videojev-4b-{_engine_version()}" if self._engine_ready else "videojev-4b-unavailable"
+        )
 
     def is_available(self) -> bool:
-        # The API process enqueues jobs without the engine installed, so only the config is
-        # checked here; a worker without the engine fails the job with AdapterUnavailable.
+        # The UI uses this flag to decide what a worker on this machine can run.
+        # Advertising an engine that cannot be imported would enqueue jobs that
+        # fail at execution with ADAPTER_UNAVAILABLE; the worker also keeps its
+        # explicit AdapterUnavailable path for config changes after startup.
+        if not self._engine_ready:
+            return False
         return self._config_path is None or Path(self._config_path).is_file()
 
     def propose(self, request: ProposalRequest) -> list[ProposedInterval]:

@@ -6,16 +6,50 @@ application factory cannot touch the repository's real data directory.
 
 from __future__ import annotations
 
+import atexit
 import os
+import shutil
 import tempfile
+import time
 from pathlib import Path
 
 TEST_ROOT = Path(tempfile.mkdtemp(prefix="vlm-annotate-tests-"))
+
+
+def _cleanup_test_root() -> None:
+    """Best-effort removal at interpreter exit; Windows may still hold a handle."""
+    try:
+        from app import db as db_module
+
+        db_module.engine.dispose()
+    except Exception:  # pragma: no cover - interpreter shutdown order
+        pass
+    for _ in range(4):
+        shutil.rmtree(TEST_ROOT, ignore_errors=True)
+        if not TEST_ROOT.exists():
+            return
+        time.sleep(0.05)
+
+
+atexit.register(_cleanup_test_root)
+
+
+def pytest_sessionfinish(session, exitstatus) -> None:
+    """Remove the isolated test tree after the last test, before atexit."""
+    _cleanup_test_root()
 os.environ["VLM_DATA_DIR"] = str(TEST_ROOT / "data")
 os.environ["VLM_DATABASE_URL"] = f"sqlite:///{(TEST_ROOT / 'test.db').as_posix()}"
 os.environ["VLM_ENVIRONMENT"] = "test"
 os.environ["VLM_API_TOKEN"] = ""
 os.environ["VLM_VLM_ADAPTER"] = "mock"
+# Existing unit/API tests exercise the explicit open developer profile; the
+# fail-closed production default is covered by auth_app / the security matrix.
+os.environ["VLM_AUTH_REQUIRED"] = "false"
+# Test fixtures create/drop their own schema; opt in explicitly to what is a
+# fail-closed Alembic-only default everywhere else.
+os.environ["VLM_AUTO_CREATE_SCHEMA"] = "true"
+# Dedicated limiter tests opt in; keep the shared fixtures free of cross-test state.
+os.environ["VLM_RATE_LIMIT_ENABLED"] = "false"
 
 import pytest  # noqa: E402
 from app import db  # noqa: E402
@@ -34,9 +68,11 @@ class FakeProbe:
         height: int = 1080,
         fps: float = 30.0,
         frame_count: int | None = None,
+        decoded_frames: int | None = None,
     ) -> None:
         self.fps = fps
         self.frame_count = frame_count
+        self.decoded_frames = decoded_frames
         self.duration = duration
         self.width = width
         self.height = height
@@ -53,6 +89,42 @@ class FakeProbe:
             codec="h264",
             frame_count=self.frame_count,
         )
+
+    def decode_frame_count(self, path: Path) -> int:
+        if self.fail_with is not None:
+            raise self.fail_with
+        if self.decoded_frames is not None:
+            return self.decoded_frames
+        return max(1, round(self.duration * self.fps))
+
+    def verify_clip(
+        self,
+        path: Path,
+        *,
+        source: Path,
+        expected_frames: int | None,
+        start_seconds: float,
+        end_seconds: float,
+    ) -> None:
+        if self.fail_with is not None:
+            raise self.fail_with
+        decoded = self.decode_frame_count(path)
+        if decoded <= 0:
+            raise MediaError("CLIP_EXTRACTION_FAILED", "extracted clip has no usable video stream")
+        if self.decoded_frames is None:
+            # Synthetic clips are assumed complete unless a test says otherwise.
+            return
+        if expected_frames is not None and decoded != expected_frames:
+            raise MediaError(
+                "CLIP_EXTRACTION_FAILED",
+                f"extracted clip is incomplete: {decoded} of {expected_frames} frames decoded",
+            )
+        if (
+            expected_frames is None
+            and self.fps
+            and decoded < round((end_seconds - start_seconds) * self.fps) - 1
+        ):
+            raise MediaError("CLIP_EXTRACTION_FAILED", "extracted clip is incomplete")
 
 
 class FakeExtractor:
@@ -133,6 +205,7 @@ def auth_settings(settings: Settings) -> Settings:
         database_url=settings.database_url,
         data_dir=settings.data_dir,
         auth_max_failed_logins=3,
+        auth_failed_login_window_minutes=15,
         auth_lockout_minutes=5,
     )
 
@@ -171,28 +244,47 @@ def make_video_bytes() -> bytes:
     return b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64
 
 
-def create_project(client, name: str = "Test project") -> dict:
-    response = client.post("/api/v1/projects", json={"name": name, "description": "fixture"})
+def create_project(
+    client, name: str = "Test project", headers: dict[str, str] | None = None
+) -> dict:
+    response = client.post(
+        "/api/v1/projects",
+        json={"name": name, "description": "fixture"},
+        headers=headers,
+    )
     assert response.status_code == 201, response.text
     return response.json()
 
 
-def create_action(client, project_id: int, name: str = "wave", description: str | None = None):
+def create_action(
+    client,
+    project_id: int,
+    name: str = "wave",
+    description: str | None = None,
+    headers: dict[str, str] | None = None,
+):
     response = client.post(
         f"/api/v1/projects/{project_id}/actions",
         json={
             "name": name,
             "description": description or "a person waves at the camera",
         },
+        headers=headers,
     )
     assert response.status_code == 201, response.text
     return response.json()
 
 
-def upload_video(client, project_id: int, filename: str = "clip.mp4") -> dict:
+def upload_video(
+    client,
+    project_id: int,
+    filename: str = "clip.mp4",
+    headers: dict[str, str] | None = None,
+) -> dict:
     response = client.post(
         f"/api/v1/projects/{project_id}/videos",
         files={"file": (filename, make_video_bytes(), "video/mp4")},
+        headers=headers,
     )
     assert response.status_code == 201, response.text
     return response.json()

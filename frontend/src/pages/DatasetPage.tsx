@@ -20,9 +20,10 @@ import {
   Toast,
 } from "../components/ui";
 import { api, toApiError, type ApiError } from "../lib/api";
+import { confirmsDatasetName, datasetDeleteErrorMessage, datasetDeletionSummary } from "../lib/datasets";
 import { formatBytes, formatClock, formatDate, formatResolution, percent } from "../lib/format";
 import { useApiData, useStatusPolling } from "../lib/hooks";
-import { navigate } from "../lib/router";
+import { navigate, parseRoute } from "../lib/router";
 import { loadHistory } from "../lib/operations";
 import { historySearchStatus, isActive } from "../lib/search";
 import { useSession } from "../lib/session";
@@ -77,6 +78,12 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
   const [deletingVideo, setDeletingVideo] = useState<Video | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [toast, setToast] = useState("");
+  const [confirmation, setConfirmation] = useState<{
+    tag: string; videos: number; searches: number;
+  } | null>(null);
+  const [datasetBusy, setDatasetBusy] = useState(false);
+  const [datasetError, setDatasetError] = useState<string | null>(null);
+  const [confirmName, setConfirmName] = useState("");
 
   const anyActive = data.data?.searches.some(({ search }) => isActive(search.status)) ?? false;
 
@@ -128,6 +135,36 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
     } finally {
       setDeleteBusy(false);
       setDeletingVideo(null);
+      reload();
+    }
+  }
+
+  function openDatasetDelete() {
+    setDatasetError(null);
+    setConfirmName("");
+    setActionError(null);
+    setConfirmation({ tag: dataset.deletion_etag, videos: videos.length, searches: searches.length });
+  }
+
+  async function removeDataset() {
+    if (datasetBusy || !confirmation || confirmation.tag !== dataset.deletion_etag ||
+        !confirmsDatasetName(dataset.name, confirmName)) return;
+    setDatasetBusy(true);
+    setDatasetError(null);
+    try {
+      await api.deleteDataset(datasetId, confirmation.tag, confirmation.videos, confirmation.searches);
+      // The person may have moved on while the request ran: only leave the deleted dataset's own view.
+      const route = parseRoute(window.location.hash);
+      if (route.name === "dataset" && route.datasetId === datasetId) navigate("/");
+    } catch (failure) {
+      const error = toApiError(failure);
+      if (error.status === 412 || error.status === 404) {
+        setConfirmation(null);
+        setActionError(error);
+      } else {
+        setDatasetError(datasetDeleteErrorMessage(error));
+      }
+      setDatasetBusy(false);
       reload();
     }
   }
@@ -185,6 +222,21 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
                 <Icon name="search" />
                 New search
               </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={upload !== null || anyActive}
+                title={
+                  anyActive
+                    ? "Cancel the running search or wait for it to finish first"
+                    : upload !== null
+                      ? "Wait for the upload to finish"
+                      : "Delete this dataset with its videos, searches, decisions and exports"
+                }
+                onClick={openDatasetDelete}
+              >
+                Delete dataset
+              </button>
             </>
           ) : null
         }
@@ -193,7 +245,7 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
       {data.error ? <ErrorNotice error={data.error} onRetry={data.reload} title="Refresh failed" /> : null}
       {actionError ? <ErrorNotice error={actionError} title="The action failed" /> : null}
       {session.role === "administrator" ? (
-        <div className="verifier-note verifier-note--inline" role="note" aria-label="Verifier architectural placeholder">
+        <div className="verifier-note verifier-note--inline" role="note" aria-label="How review decisions are exported">
           <Icon name="info" size={15} />
           <div>
             <strong>{VERIFIER_NOTE_TITLE}</strong>
@@ -284,8 +336,11 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
                             {video.original_filename}
                           </span>
                           {video.status !== "ready" ? (
-                            <span className="chip chip--failed" title={video.error_message ?? undefined}>
-                              {video.status}
+                            <span
+                              className={video.status === "failed" ? "chip chip--failed" : "chip chip--running"}
+                              title={video.error_message ?? undefined}
+                            >
+                              {video.status === "failed" ? "Failed" : "Processing"}
                             </span>
                           ) : null}
                         </span>
@@ -339,7 +394,7 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
                 ? readyVideos.length
                   ? "Describe an action in plain language and run it on every video of this dataset."
                   : "Upload a video, then run a search."
-                : "Searches launched by an administrator will appear here."}
+                : "Searches started by an Administrator or Dataset Administrator will appear here."}
             </EmptyState>
           )}
           {!session.canManage ? (
@@ -376,6 +431,57 @@ export function DatasetPage({ datasetId }: { datasetId: number }) {
             The video file is removed from the dataset, with its processing jobs, candidates and preview clips.
           </p>
           <Notice tone="warning">All review decisions for this video will be permanently deleted.</Notice>
+        </Dialog>
+      ) : null}
+
+      {confirmation && confirmation.tag === dataset.deletion_etag ? (
+        <Dialog
+          title={`Delete ${dataset.name}?`}
+          onClose={() => setConfirmation(null)}
+          busy={datasetBusy}
+          actions={
+            <>
+              <button type="button" className="btn btn-ghost" disabled={datasetBusy} onClick={() => setConfirmation(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                disabled={datasetBusy || !confirmsDatasetName(dataset.name, confirmName)}
+                onClick={() => void removeDataset()}
+              >
+                {datasetBusy ? "Deleting…" : "Delete dataset"}
+              </button>
+            </>
+          }
+        >
+          <form
+            className="stack"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (confirmsDatasetName(dataset.name, confirmName)) void removeDataset();
+            }}
+          >
+            <Notice tone="warning">{datasetDeletionSummary(confirmation.videos, confirmation.searches)}</Notice>
+            <div className="field">
+              <label htmlFor="confirm-dataset-name">
+                Type <strong>{dataset.name}</strong> to confirm
+              </label>
+              <input
+                id="confirm-dataset-name"
+                className="input"
+                value={confirmName}
+                autoComplete="off"
+                disabled={datasetBusy}
+                onChange={(event) => setConfirmName(event.target.value)}
+              />
+            </div>
+            {datasetError ? (
+              <div className="field-error" role="alert">
+                {datasetError}
+              </div>
+            ) : null}
+          </form>
         </Dialog>
       ) : null}
 

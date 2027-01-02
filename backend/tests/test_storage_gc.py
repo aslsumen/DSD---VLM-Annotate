@@ -361,7 +361,10 @@ def test_failed_delete_queues_nothing(client, monkeypatch) -> None:
     assert _pending_keys() == []
 
 
-def test_stale_intents_preserve_reused_job_and_video_directories(client, worker, monkeypatch):
+def test_deferred_cleanup_removes_old_directories_and_keeps_the_replacement(
+    client, worker, monkeypatch
+):
+    """IDs are never reused, so a deferred intent still owns its path (#136 review)."""
     from app.api import videos
 
     dataset = _create_dataset(client)
@@ -373,18 +376,23 @@ def test_stale_intents_preserve_reused_job_and_video_directories(client, worker,
         assert client.delete(f"/api/v1/videos/{old['id']}").status_code == 204
     replacement = _upload_video(client, dataset["id"])
     _launch_search(client, dataset["id"])
-    assert replacement["id"] == old["id"] and _job_id_of(replacement["id"]) == old_job
-    paths = [
-        worker.storage.path_for(key) / "current"
-        for key in (engine_job_key(old_job), feature_cache_key(replacement["id"]))
-    ]
-    for path in paths:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"replacement")
+    new_job = _job_id_of(replacement["id"])
+    assert replacement["id"] != old["id"] and new_job != old_job
+
+    def populate(keys, content):
+        paths = [worker.storage.path_for(key) / "current" for key in keys]
+        for path in paths:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        return paths
+
+    stale = populate((engine_job_key(old_job), feature_cache_key(old["id"])), b"old")
+    current = populate((engine_job_key(new_job), feature_cache_key(replacement["id"])), b"new")
     with db.SessionLocal() as session:
         purge_storage(session, worker.storage, grace_seconds=0)
     assert not _pending_keys()
-    assert all(path.read_bytes() == b"replacement" for path in paths)
+    assert not any(path.parent.exists() for path in stale)
+    assert all(path.read_bytes() == b"new" for path in current)
 
 
 def test_directory_removal_failure_is_retried(client, worker, monkeypatch):
@@ -487,12 +495,53 @@ def test_stale_worker_cannot_fail_or_heartbeat_a_reused_job(client):
         assert client.delete(f"/api/v1/videos/{old['id']}").status_code == 204
         replacement = _upload_video(client, dataset["id"])
         _launch_search(client, dataset["id"])
-        assert replacement["id"] == old["id"]
+        assert replacement["id"] != old["id"]
         with db.SessionLocal() as peer:
             claimed = claim_next_job(peer)
-            assert (claimed.id, claimed.attempts) == (old_id, old_attempt)
+            new_id = claimed.id
+            assert new_id != old_id
             assert not heartbeat(peer, old_id, old_attempt, started_at=old_start)
         stale.expire_all()
         fail_job_now(stale, original, "OLD", "late preflight")
     with db.SessionLocal() as peer:
-        assert peer.get(ProcessingJob, old_id).status.value == "running"
+        assert peer.get(ProcessingJob, old_id) is None
+        assert peer.get(ProcessingJob, new_id).status.value == "running"
+
+
+def test_export_sweep_keeps_published_files_and_collects_abandoned_copies(client, worker):
+    from app.models import DatasetExport
+
+    storage = _storage(client)
+    dataset = _create_dataset(client)
+    _upload_video(client, dataset["id"])
+    _launch_search(client, dataset["id"])
+    assert worker.run_once()
+    created = client.post(
+        f"/api/v1/datasets/{dataset['id']}/exports", json={"include_unreviewed": True}
+    ).json()
+    assert worker.run_once()
+    root = storage.path_for("exports")
+    abandoned = [root / ("a" * 32 + ".zip"), root / ("42-" + "b" * 32 + ".zip.part")]
+    unrelated = root / "operator-backup.zip"
+    for path in [*abandoned, unrelated]:
+        path.write_bytes(b"fixture")
+    with db.SessionLocal() as session:
+        key = session.get(DatasetExport, created["export"]["id"]).storage_key
+        purge_storage(session, storage, grace_seconds=300)
+        assert all(path.exists() for path in abandoned)
+        purge_storage(session, storage, grace_seconds=0)
+        assert not any(path.exists() for path in abandoned)
+        assert unrelated.exists()
+        assert storage.exists(key)
+
+
+def test_cleanup_retries_progress_even_with_a_full_batch_of_new_work(client):
+    from app.services.storage_gc import flush_pending_deletions
+
+    with db.SessionLocal() as session:
+        session.add(PendingDeletion(storage_key="old", reason="video", attempts=10))
+        session.commit()
+        record_deletions(session, keys=["new1", "new2", "new3"], reason="video")
+        session.commit()
+        assert flush_pending_deletions(session, _storage(client), limit=2) == 2
+        assert set(session.scalars(select(PendingDeletion.storage_key))) == {"new2", "new3"}

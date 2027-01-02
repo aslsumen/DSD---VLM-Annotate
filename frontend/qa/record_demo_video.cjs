@@ -19,7 +19,7 @@
  * Run from the repo root:  node frontend/qa/record_demo_video.cjs
  */
 const { spawn, execFile } = require('node:child_process');
-const { randomUUID } = require('node:crypto');
+const { randomBytes, randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
@@ -37,7 +37,10 @@ const scratchRoot = path.join(src, 'tmp');
 const serverRoot = path.join(scratchRoot, 'demo-video-recording');
 const idleRoot = path.join(scratchRoot, 'demo-video-recording-idle');
 const secret = 'Synthetic-Demo-' + randomUUID();
-const demoPassword = 'Demo-Passw0rd!2026';
+// Ephemeral per-run account password for the disposable recording DB; never a
+// shared credential. An operator may inject VLM_DEMO_PASSWORD for local runs.
+const demoPassword = process.env.VLM_DEMO_PASSWORD
+  || `D-${randomBytes(24).toString('base64url')}-a9!Z`;
 const adminEmail = 'demo-admin@example.test';
 const anaEmail = 'demo-ana@example.test';
 const brunoEmail = 'demo-bruno@example.test';
@@ -84,6 +87,7 @@ async function main() {
     VLM_API_TOKEN: '',
     VLM_VLM_ADAPTER: 'mock',
     VLM_AUTO_CREATE_SCHEMA: 'false',
+    VLM_RATE_LIMIT_ENABLED: 'false',
     VLM_BOOTSTRAP_TOKEN: secret,
     PYTHONDONTWRITEBYTECODE: '1',
     ...extra,
@@ -559,9 +563,9 @@ async function main() {
       },
     });
 
-    // ================= SCENE 6: Exports, verifier placeholder, mock notice, ready export (~20 s) =================
+    // ================= SCENE 6: Exports, review-consolidation note, mock notice, ready export (~20 s) =================
     await record({
-      id: 's6_export', scene: 6, banner: '[ADMIN — Export · OpenLABEL / ActivityNet / THUMOS · verifier placeholder]', token: admin.access_token,
+      id: 's6_export', scene: 6, banner: '[ADMIN — Export · OpenLABEL / ActivityNet / THUMOS · review consolidation note]', token: admin.access_token,
       prepare: async (page) => { await page.goto(base + '/#/export?dataset=' + ds.id); await page.getByRole('heading', { name: 'Export dataset', exact: true }).waitFor(); },
       actions: async (page, { mark, installOverlay }) => {
         await sleep(2400);
@@ -569,6 +573,8 @@ async function main() {
         await page.locator('input[type=checkbox]').first().scrollIntoViewIfNeeded().catch(() => {});
         await sleep(700);
         await page.getByRole('radio', { name: /THUMOS-style CSV/ }).click();
+        // Bruno's rejection is the latest decision, so the export needs the negatives (EXP-2).
+        await page.getByRole('checkbox', { name: 'Include rejected candidates as negatives' }).check();
         await sleep(1500);
         mark('format_thumos');
         await page.getByRole('button', { name: 'Create export', exact: true }).click();

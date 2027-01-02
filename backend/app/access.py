@@ -38,6 +38,7 @@ from collections.abc import Iterable
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .db import reserve_sqlite_writer
 from .deps import Principal
 from .errors import ApiError
 from .models import (
@@ -57,8 +58,13 @@ from .models import (
 #: listed because :func:`_require_membership_then_roles` lets it through first.
 DATASET_WRITE_ROLES: tuple[UserRole, ...] = (UserRole.dataset_admin,)
 
+# Global roles a Dataset Administrator may invite or add to an accessible dataset.
+DATASET_ADMIN_ASSIGNABLE_ROLES = (UserRole.annotator, UserRole.dataset_admin)
+
 __all__ = [
+    "DATASET_ADMIN_ASSIGNABLE_ROLES",
     "DATASET_WRITE_ROLES",
+    "can_access_legacy_projects",
     "dataset_for_candidate",
     "dataset_for_job",
     "dataset_for_video",
@@ -69,6 +75,39 @@ __all__ = [
     "filter_visible_jobs",
     "is_dataset_member",
 ]
+
+
+def can_access_legacy_projects(principal: Principal) -> bool:
+    """Whether this caller may use the unscoped legacy project surface.
+
+    ``VLM_AUTH_REQUIRED=false`` gives an anonymous synthetic administrator and
+    ``VLM_API_TOKEN`` authenticates as the static administrator; both remain
+    supported. Real signed-in callers need an admin/manager role. An annotator
+    has no project assignment, so it is refused rather than silently granted
+    access to every legacy row.
+    """
+    return principal.role in (UserRole.administrator, UserRole.dataset_admin) and (
+        principal.is_authenticated or principal.user is None
+    )
+
+
+def _enforce_legacy_project_access(principal: Principal) -> None:
+    """Fail closed on project-owned rows under session enforcement."""
+    if can_access_legacy_projects(principal):
+        return
+    if not principal.is_authenticated:
+        raise ApiError(
+            401,
+            "UNAUTHENTICATED",
+            "sign-in is required for legacy project resources",
+            {"hint": "POST /api/v1/auth/login and send Authorization: Bearer <token>"},
+        )
+    raise ApiError(
+        403,
+        "FORBIDDEN",
+        "annotators cannot access legacy project resources",
+        {"required_roles": ["administrator", "dataset_admin"]},
+    )
 
 
 def is_dataset_member(session: Session, dataset_id: int, user_id: int | None) -> bool:
@@ -84,6 +123,17 @@ def is_dataset_member(session: Session, dataset_id: int, user_id: int | None) ->
         )
         is not None
     )
+
+
+def lock_dataset(session: Session, dataset_id: int, *, exclusive: bool = False) -> Dataset:
+    """Hold the dataset until commit. Deletion and export creation require exclusive access."""
+    reserve_sqlite_writer(session)
+    stmt = select(Dataset).where(Dataset.id == dataset_id)
+    stmt = stmt.with_for_update() if exclusive else stmt.with_for_update(read=True, key_share=True)
+    dataset = session.scalar(stmt.execution_options(populate_existing=True))
+    if dataset is None:
+        raise ApiError(404, "DATASET_NOT_FOUND", f"dataset {dataset_id} does not exist")
+    return dataset
 
 
 def _dataset_or_none(session: Session, dataset_id: int | None) -> Dataset | None:
@@ -207,6 +257,7 @@ def enforce_video_access(
     """Authorize ``principal`` against a video served by a shared route."""
     dataset = dataset_for_video(session, video)
     if dataset is None:
+        _enforce_legacy_project_access(principal)
         return
     _require_membership_then_roles(
         session,
@@ -229,7 +280,8 @@ def enforce_job_access(
     dataset = dataset_for_job(session, job)
     if dataset is None:
         if job.project_id is not None:
-            return  # legacy project job, unchanged
+            _enforce_legacy_project_access(principal)
+            return
         # Neither a project nor a resolvable dataset: a dataset search job whose
         # video was deleted.  Nobody outside the administrator can reason about
         # it, so fail closed instead of falling back to "no check".
@@ -258,6 +310,7 @@ def enforce_candidate_access(
     """Authorize ``principal`` against a candidate served by a shared route."""
     dataset = dataset_for_candidate(session, candidate)
     if dataset is None:
+        _enforce_legacy_project_access(principal)
         return
     _require_membership_then_roles(
         session,
@@ -278,6 +331,7 @@ def enforce_export_access(
 ) -> None:
     """Authorize ``principal`` against an export; legacy project exports are open."""
     if export.dataset_id is None:
+        _enforce_legacy_project_access(principal)
         return
     dataset = session.get(Dataset, export.dataset_id)
     if dataset is None:
@@ -311,7 +365,7 @@ def filter_visible_jobs(
     for job in jobs:
         dataset = dataset_for_job(session, job)
         if dataset is None:
-            if job.project_id is not None:
+            if job.project_id is not None and can_access_legacy_projects(principal):
                 visible.append(job)
             continue
         if job.kind == JobKind.dataset_export and principal.role not in DATASET_WRITE_ROLES:
