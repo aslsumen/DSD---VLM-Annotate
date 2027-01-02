@@ -224,7 +224,7 @@ cd backend
 cd ..
 ```
 
-- Only options: `--email`, `--name`, `--password-stdin`. There is no inline `--password` or role option; the CLI always creates a global **Administrator**. Run it per data source (use `-EnvFile`/`--env-file` or `VLM_DATA_DIR`). It writes directly to the configured DB and does not need a bootstrap token. Duplicate email returns `EMAIL_ALREADY_EXISTS`. Use a password that meets the shared policy (minimum 8 characters by default); prompts are the safest form. On Windows PowerShell pipeline input is `... | .\scripts\vlm.ps1 admin ... -PasswordStdin`; bash uses `< <password-file>`.
+- Only options: `--email`, `--name`, `--password-stdin`. There is no inline `--password` or role option; the CLI always creates a global **Administrator**. Run it per data source (use `-EnvFile`/`--env-file` or `VLM_DATA_DIR`). It writes directly to the configured DB and does not need a bootstrap token. Duplicate email returns `EMAIL_ALREADY_EXISTS`. Use a password that meets the shared policy (minimum 8 characters by default); prompts are the safest form. On Windows use `Get-Content <password-file> -Encoding UTF8 | .\scripts\vlm.ps1 admin ... -PasswordStdin`; bash uses `< <password-file>`.
 - **HTTP bootstrap alternative:** set `VLM_BOOTSTRAP_TOKEN` in the server environment/env file, then `POST /api/v1/auth/bootstrap` with header `X-Bootstrap-Token: <token>` and JSON `{ "email": "...", "full_name": "...", "password": "..." }`. It works only while **no user exists**; with the token unset it returns 403 `BOOTSTRAP_DISABLED`. Not needed for launcher/CLI setup.
 - WSL2 fresh data dir: run the direct CLI from `backend/` with the §3.5 exports and the engine venv, e.g. `../video_grounding/.venv/bin/python -m app.cli create-admin`. Otherwise sign-in against an account-less DB is impossible.
 
@@ -281,7 +281,7 @@ scripts/vlm.sh stop
 scripts/vlm.sh stop --env-file ./other.env
 ```
 
-- Foreground streams logs and exits non-zero if either process dies (the other is stopped). On macOS/Linux both modes wait up to 30 s for the launched API to answer `/api/v1/health` and check that the worker is alive. Detached mode prints the URL, log paths and stop command, then returns without further supervision. **`stop` is forced** on Windows (`taskkill /T /F`); bash sends TERM then KILL after 10 s, so a long GPU job may be cut at 10 s — prefer stopping when no job is running.
+- Foreground streams logs and exits non-zero if either process dies (the other is stopped). Both modes wait up to 30 s for the launched API to answer `/api/v1/health` and check that the worker is alive. Detached mode prints the URL, log paths and stop command, then returns without further supervision. **`stop` is forced** on Windows (`taskkill /T /F`); bash sends TERM then KILL after 10 s, so a long GPU job may be cut at 10 s — prefer stopping when no job is running.
 - Bind to `0.0.0.0` only on a trusted network and never with open mode. Never expose `-OpenLocal` / `--open-local` to a network: it removes sign-in (synthetic administrator), along with the API docs policy. Stop afterwards and restart without it for any demo with an audience.
 
 **Explicit local open-dev opt-out:**
@@ -443,7 +443,7 @@ cd backend
   Requires a key visible as `GEMINI_API_KEY`/`VLM_GEMINI_API_KEY` (never echoed). Fresh 2026-12-19 run: **15 passed in 6.76 s** (includes the 4 opt-in live tests). Transient provider errors can skip or fail; report the actual result; live tests are not part of offline CI. Offline full suite remains deterministic.
 - **Engine suite:** from repo root inside WSL2; recorded **97 passed in 46.10 s**. Never install torch into the root venv; never run `uv sync --extra videojev` unconstrained (§1.5).
 - **Backend CI parity**: `.github/workflows/backend-ci.yml` runs on PRs and pushes to `main`/`ci/infrastructure` on Ubuntu: Python 3.12, `pip install -r requirements.lock.txt`, clean-DB `alembic upgrade head` + `alembic current --check-heads` + `alembic check`, `ruff check app tests`, `pytest -q` with temp env. CI does **not** run smoke, live Gemini, GPU engine or browser suites.
-- **Frontend CI parity**: Node 22.x (22.12+). From `frontend/`, run `node --test ../scripts/check_node_version.test.cjs`, `npm ci`, `npm test` and `npm run build`. Browser QA is local evidence, not CI. A separate GitHub-managed CodeQL / “Push on main” check runs on `main` (no CodeQL workflow file in `.github/workflows/`); it also passed on the verified tree.
+- **Frontend CI parity**: Node 22.x (22.12+). From `frontend/`, run `node --test ../scripts/check_node_version.test.cjs`, `npm ci`, `npm test` and `npm run build`. The Windows job of `backend-ci.yml` runs `setup.ps1` from a clean checkout, then the launcher tests and the smoke test. Browser QA is local evidence, not CI. A separate GitHub-managed CodeQL / “Push on main” check runs on `main` (no CodeQL workflow file in `.github/workflows/`); it also passed on the verified tree.
 
 ### 4.1 End-to-end smoke — `scripts/smoke_e2e.py`
 

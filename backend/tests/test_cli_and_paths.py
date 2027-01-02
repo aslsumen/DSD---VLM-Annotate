@@ -7,6 +7,7 @@ import io
 import pytest
 from app import cli
 from app.config import REPO_ROOT, Settings, get_settings, reset_settings_cache
+from sqlalchemy.engine import make_url
 from tests.conftest import login_user
 
 
@@ -37,7 +38,8 @@ def test_relative_paths_resolve_against_repo_root_not_cwd(clean_env, tmp_path) -
     assert Settings(_env_file=None).database_url.endswith("/rel-data/vlm_annotate.db")
     clean_env.setenv("VLM_DATABASE_URL", "sqlite:///./other/x.db")
     s = Settings(_env_file=None)
-    assert s.database_url == f"sqlite:///{(REPO_ROOT / 'other' / 'x.db').as_posix()}"
+    # The URL is percent-encoded, so compare the decoded path (the clone may hold an accent).
+    assert make_url(s.database_url).database == (REPO_ROOT / "other" / "x.db").as_posix()
 
 
 def test_explicit_url_wins(clean_env, tmp_path) -> None:

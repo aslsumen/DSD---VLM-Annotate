@@ -28,7 +28,8 @@ from .services.mail import delivery_error, outbox_snapshot, send_test_email
 
 def _password(args: argparse.Namespace) -> str:
     if args.password_stdin:
-        return sys.stdin.readline().rstrip("\r\n")
+        # Windows PowerShell starts the pipe with a BOM when the console uses UTF-8.
+        return sys.stdin.readline().removeprefix("\ufeff").rstrip("\r\n")
     first = getpass.getpass("Password: ")
     if first != getpass.getpass("Password (again): "):
         raise SystemExit("error: passwords do not match")

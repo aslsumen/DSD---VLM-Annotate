@@ -8,6 +8,15 @@ import socket
 import sys
 
 
+def claim(family: int, kind: int, proto: int, address: tuple, *options: tuple[int, int]) -> None:
+    with socket.socket(family, kind, proto) as sock:
+        if family == socket.AF_INET6:
+            sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        for level, option in options:
+            sock.setsockopt(level, option, 1)
+        sock.bind(address)
+
+
 def port_in_use(host: str, port: int) -> bool:
     bound = False
     last_error = None
@@ -15,15 +24,18 @@ def port_in_use(host: str, port: int) -> bool:
         host, port, type=socket.SOCK_STREAM, flags=socket.AI_PASSIVE
     ):
         try:
-            with socket.socket(family, kind, proto) as sock:
-                if os.name == "posix":
-                    # Same option as the server: a port in TIME_WAIT is free.  On Windows
-                    # it would let two servers share the port and hide the conflict.
-                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                if family == socket.AF_INET6:
-                    sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
-                sock.bind(address)
-                bound = True
+            if os.name == "nt":
+                # Windows lets 127.0.0.1 and 0.0.0.0 share a port.  The exclusive option
+                # reveals a server on one address when we want all of them; the second
+                # bind reveals a server on all addresses when we want only one.
+                exclusive = (socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE)
+                claim(family, kind, proto, address, exclusive)
+                wildcard = "::" if family == socket.AF_INET6 else "0.0.0.0"
+                claim(family, kind, proto, (wildcard, port))
+            else:
+                # Same option as the server: a port in TIME_WAIT is free.
+                claim(family, kind, proto, address, (socket.SOL_SOCKET, socket.SO_REUSEADDR))
+            bound = True
         except OSError as exc:
             if exc.errno == errno.EADDRINUSE:
                 return True

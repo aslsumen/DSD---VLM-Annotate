@@ -68,16 +68,24 @@ straight to migrations and the UI build.
 Then create the first administrator (once per data dir) and start the API and the worker together:
 
 ```bash
-# macOS / Linux                         # Windows PowerShell: scripts\vlm.ps1 <same subcommands>, -Detach / -EnvFile / -Port
+# macOS / Linux
 scripts/vlm.sh admin                    # prompts for email, name, password; applies migrations first
 scripts/vlm.sh start                    # API + worker in the foreground, Ctrl+C stops both
 scripts/vlm.sh start --detach           # leave them running in the background
 scripts/vlm.sh stop
 ```
 
+```powershell
+# Windows
+Set-ExecutionPolicy -Scope Process Bypass -Force    # once per PowerShell window: allows vlm.ps1 and npm
+scripts\vlm.ps1 admin
+scripts\vlm.ps1 start                               # add -Detach to leave them running in the background
+scripts\vlm.ps1 stop
+```
+
 `start` applies migrations, prints the data dir and database it is using, and writes logs to
 `<data dir>/logs/` (`api.log`, `worker.log`). Options: `--host`, `--port` (default `127.0.0.1:8000`),
-`--env-file`. Only one worker may run per GPU machine, so a second `start` for the same data dir is refused.
+`--env-file` (`-BindHost`, `-Port`, `-EnvFile` on Windows). Only one worker may run per GPU machine, so a second `start` for the same data dir is refused.
 
 **Data source.** `VLM_DATA_DIR` is the single knob: the database (`<data dir>/vlm_annotate.db`), uploads, clips,
 exports and logs all live under it (default: `data/` in the repository; a relative path is resolved against the

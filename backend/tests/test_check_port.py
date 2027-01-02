@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import os
 import runpy
 import socket
 import subprocess
@@ -68,3 +69,14 @@ def test_ipv6_loopback_when_available():
         assert busy.returncode == 1
         assert "already in use" in busy.stderr
     assert run(port, "::1").returncode == 0
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows lets these two addresses share a port")
+@pytest.mark.parametrize(("used", "wanted"), [("127.0.0.1", "0.0.0.0"), ("0.0.0.0", "127.0.0.1")])
+def test_windows_shared_port_is_refused(used, wanted):
+    with socket.socket() as server:
+        server.bind((used, 0))
+        server.listen()
+        busy = run(server.getsockname()[1], wanted)
+    assert busy.returncode == 1
+    assert "already in use" in busy.stderr

@@ -1,11 +1,13 @@
 # Installation Manual
 
 **Status:** living document (2027-01-17 static deliverable will freeze this)
-**Verified environment:** Windows 11 · Python 3.14.4 · Node 24.22 · ffmpeg bundled via `imageio-ffmpeg`
+**Verified environment:** Windows 11 · Python 3.14.11 · Node 24.24 · ffmpeg bundled via `imageio-ffmpeg`
 **Verified on:** the full local workflow was exercised on Windows 11 throughout Sessions 1–3. On 2027-01-01 the
 steps below were followed from a fresh clone on macOS 27 (Apple Silicon, Python 3.12 and 3.14, Node 26, no system
-ffmpeg), including §6 and the browser workflow. That Mac already had Python, Node and git: a clean-machine reinstall
-is still a release checklist item. Re-run §6 on your host.
+ffmpeg), including §6 and the browser workflow. That Mac already had Python, Node and git. On 2027-01-02 they were
+followed from a fresh clone on a Windows 11 PC without a supported Python or Node (§2.1, §3, §4 and §6, also from a
+folder with spaces and an accent). Python and Node were portable copies there, so the `winget` commands of §1 are not
+verified. Re-run §6 on your host.
 **GPU engine:** `video_grounding/` is optional, Linux/WSL2 only, and documented separately — it is **not**
 needed to run the web app.
 
@@ -16,17 +18,32 @@ course demo all three run on one machine.
 
 | Requirement | Version | Notes |
 |---|---|---|
-| Python | 3.12 – 3.14 (verified 3.14.4) | `python --version` (Windows) / `python3 --version` (macOS/Linux) |
+| Python | 3.12 – 3.14 (verified 3.14.11) | `python --version` (Windows) / `python3 --version` (macOS/Linux). On Windows, 3.15 does not work: a pinned package has no build for it |
 | Node.js | **20.x ≥ 20.19, 22.x ≥ 22.12, or ≥ 24** (24 LTS recommended) | `node --version` — required by Vite 7 and Vitest 4 |
 | npm | bundled with Node | `npm --version` |
 | Disk | ≥ 5 GB free | videos, clips and exports |
 | OS | Windows 10/11 verified end-to-end; macOS verified from a fresh clone; Linux expected | Linux not yet verified with these steps (CI runs the backend and frontend tests on Ubuntu) |
 | NVIDIA GPU | optional | only for `video_grounding/` (Linux/WSL2); the app runs without it |
 
+On Windows, install what is missing, then open a **new** PowerShell window:
+
+```powershell
+winget install -e --id Git.Git
+winget install -e --id Python.Python.3.14
+winget install -e --id OpenJS.NodeJS.LTS
+```
+
 ffmpeg does **not** need a system install: the `imageio-ffmpeg` wheel ships a binary. Set
 `VLM_FFMPEG_BINARY` only if you want to use a different build.
 
 ## 2. Get the code
+
+On Windows, run this first in every new PowerShell window. By default Windows blocks scripts, including `npm`. The
+setting only applies to that window:
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass -Force
+```
 
 ```powershell
 git clone https://github.com/aslsumen/DSD---VLM-Annotate.git
@@ -51,6 +68,8 @@ The script checks Python/Node versions, creates `.venv`, installs the backend lo
 builds the UI. The pip calls are bounded (`--no-cache-dir --disable-pip-version-check --no-input --timeout 20
 --retries 2`), so a stale cache lock or an unreachable package index fails in about a minute instead of hanging
 with no output; a failed `pip --upgrade pip` is a warning, not an error, and the lockfile install must succeed.
+The script uses the first `python` (Windows) or `python3` (macOS/Linux) on PATH. To use another one, set `PYTHON`
+to its path, for example `$env:PYTHON = "C:\Python314\python.exe"`.
 Pass `-SkipInstall` (Windows) or `SKIP_INSTALL=1` (macOS/Linux) to skip the install step when `.venv` already
 matches `backend/requirements.lock.txt`. Then create the first administrator and start the app with
 `scripts/vlm.sh admin` and `scripts/vlm.sh start` (`scripts\vlm.ps1` on Windows; section 3).
@@ -109,7 +128,14 @@ cd ..
 A new database has no users. Create the first administrator from the command line (no token needed; it writes
 to the database directly and may be repeated to add more administrators):
 
+```powershell
+# Windows
+scripts\vlm.ps1 admin                # prompts for email, name and password (twice)
+Get-Content password.txt -Encoding UTF8 | scripts\vlm.ps1 admin -Email a@b.c -Name "Ada" -PasswordStdin
+```
+
 ```bash
+# macOS / Linux
 scripts/vlm.sh admin                 # prompts for email, name and password (twice)
 scripts/vlm.sh admin --email a@b.c --name "Ada" --password-stdin < password.txt
 ```
@@ -119,22 +145,30 @@ scripts/vlm.sh admin --email a@b.c --name "Ada" --password-stdin < password.txt
 
 ### 3.2 Start and stop
 
+```powershell
+# Windows
+scripts\vlm.ps1 start                         # API + worker, foreground; Ctrl+C stops both
+scripts\vlm.ps1 start -Detach                 # background; prints URL, log paths and the stop command
+scripts\vlm.ps1 start -BindHost 0.0.0.0 -Port 8001
+scripts\vlm.ps1 stop
+```
+
 ```bash
+# macOS / Linux
 scripts/vlm.sh start                          # API + worker, foreground; Ctrl+C stops both
 scripts/vlm.sh start --detach                 # background; prints URL, log paths and the stop command
 scripts/vlm.sh start --host 0.0.0.0 --port 8001
 scripts/vlm.sh stop
 ```
 
-On Windows use `scripts\vlm.ps1` with `-Detach`, `-BindHost`, `-Port`, `-EnvFile`, `-Email`, `-Name`,
-`-PasswordStdin`. `start` applies migrations, prints the data dir and database in use, writes logs to
+On Windows, `--env-file` is `-EnvFile`. `start` applies migrations, prints the data dir and database in use, writes logs to
 `<data dir>/logs/api.log` and `worker.log`, and keeps pid files in `<data dir>/run/`. If those pid files point
 at live processes, `start` refuses (only one worker may run per GPU machine; a second one can run out of GPU
-memory). Choose an available port from 1 to 65535. On macOS and Linux, `start` waits up to 30 seconds after
+memory). Choose an available port from 1 to 65535. `start` waits up to 30 seconds after
 migration for the new API instance to answer `/api/v1/health` and checks that the worker is still running.
 In the foreground, if either process exits, the launcher stops the other and exits with an error.
 After a detached start returns, the processes run independently. Use `stop` to shut them down.
-On macOS and Linux, `stop` waits for an ongoing startup to finish before checking the process IDs.
+`stop` waits for an ongoing startup to finish before checking the process IDs.
 
 On Windows, `start` also creates `<data dir>\tmp` and points `TEMP` and `TMP` at it for both processes. This
 matters for uploads: Starlette spools every multipart part over 1 MB to a temporary file, so a Windows temp
@@ -169,7 +203,7 @@ Invoke-RestMethod http://127.0.0.1:8000/api/v1/health      # macOS/Linux: curl h
 
 ## 4. Web UI
 
-The commands are the same on Windows, macOS and Linux.
+The commands are the same on Windows, macOS and Linux. If Windows refuses to load `npm.ps1`, see the start of §2.
 
 **Development (hot reload, port 5173):**
 
@@ -483,8 +517,9 @@ cd ..
 cd frontend && npm test && npm run build
 ```
 
-Live Gemini tests require a key and `VLM_RUN_LIVE_GEMINI=1`. Pytest skips the Bash launcher tests on
-Windows and the IPv6 check on hosts without IPv6 loopback. Symlink tests may also be skipped on Windows.
+Live Gemini tests require a key and `VLM_RUN_LIVE_GEMINI=1`. Pytest skips the Bash launcher tests on Windows, the
+PowerShell launcher tests on macOS and Linux, and the IPv6 check on hosts without IPv6 loopback. Symlink tests may
+also be skipped on Windows.
 
 WSL2 GPU engine checks are in §5.1. The media diagnostics endpoint requires sign-in in the fail-closed profile:
 
@@ -536,6 +571,10 @@ without `data/storage/` has no videos or clips. Restore by copying it back befor
 | `npm ci` or Vite fails with an engine/version error | Incompatible Node version | Install Node 24 LTS and rerun `npm ci` in `frontend/` |
 | Engine install fails on Windows | GPU engine is Linux/WSL2 only | Use WSL2; the app works without the engine |
 | `python` not found (macOS/Linux) | Only `python3` is installed | Use `python3` or set `PYTHON=python3` for the setup script |
+| `vlm.ps1` or `npm.ps1` cannot be loaded, running scripts is disabled (Windows) | Default execution policy | `Set-ExecutionPolicy -Scope Process Bypass -Force`, in each new PowerShell window |
+| `setup.ps1` says `'python' does not run Python` (Windows) | Python is missing; `python` is a shortcut to the Microsoft Store | Install Python 3.14 (§1) and open a new PowerShell window |
+| `setup.ps1` finds the wrong Python version (Windows) | Another Python comes first on PATH | `$env:PYTHON = "<path to python.exe>"` and rerun. `py -0p` lists the installed versions |
+| `start` says `cannot listen on ...` with `WinError 10013` (Windows) | Windows reserved that port, often for Docker or Hyper-V | Use another port. `netsh interface ipv4 show excludedportrange protocol=tcp` lists the reserved ones |
 | `.venv/bin/python` not found (Windows) | Unix path used on Windows | Use `.venv\Scripts\python.exe` |
 
 ## 9. Optional: PostgreSQL
