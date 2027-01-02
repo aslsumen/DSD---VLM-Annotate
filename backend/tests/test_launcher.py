@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -35,6 +37,9 @@ def launch(tmp_path):
         '  touch "$VLM_DATA_DIR/migrating"\n'
         '  while [ -f "$VLM_DATA_DIR/pause" ]; do sleep 0.05; done\n'
         "fi\n"
+        'if [ "$2" = alembic ] && [ -n "$BLOCK_PID" ]; then\n'
+        '  mkdir "$VLM_DATA_DIR/run/$BLOCK_PID" || exit 1\n'
+        "fi\n"
         'exec "$TEST_PYTHON" "$@"\n'
     )
     python.chmod(0o755)
@@ -42,6 +47,7 @@ def launch(tmp_path):
     env = dict(
         os.environ,
         TEST_PYTHON=sys.executable,
+        BLOCK_PID="",
         VLM_ENV_FILE=str(tmp_path / ".env"),
         VLM_DATA_DIR=str(tmp_path),
         VLM_DATABASE_URL=f"sqlite:///{tmp_path}/test.db",
@@ -49,7 +55,27 @@ def launch(tmp_path):
         VLM_AUTO_CREATE_SCHEMA="false",
     )
 
-    def run(*args, fail_worker=False, stderr=subprocess.PIPE):
+    def run(*args, fail_worker=False, stderr=subprocess.PIPE, block_pid=""):
+        if block_pid:
+            # Isolate the launcher's process group so the test can detect and
+            # clean up even children whose PID was never written.
+            with subprocess.Popen(
+                ["bash", str(scripts / "vlm.sh"), *args],
+                env={**env, "BLOCK_PID": block_pid},
+                start_new_session=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            ) as process:
+                try:
+                    out, err = process.communicate(timeout=50)
+                    with pytest.raises(ProcessLookupError):
+                        os.killpg(process.pid, 0)
+                    return subprocess.CompletedProcess(process.args, process.returncode, out, err)
+                finally:
+                    with suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGTERM)
+
         return subprocess.run(
             ["bash", str(scripts / "vlm.sh"), *args],
             env={**env, "FAIL_WORKER": str(int(fail_worker))},
@@ -172,8 +198,8 @@ def test_stop_during_migration_waits_for_both_children(tmp_path, launch):
 def test_cleanup_keeps_surviving_pid_and_respects_restart(tmp_path):
     # Run only the shutdown functions. Simulate a process refusing both signals.
     source = (ROOT / "scripts/vlm.sh").read_text()
-    functions = source[source.index("read_pid()"):source.index("api_ready()")]
-    functions += source[source.index("cleanup()"):source.index("enter_lock()")]
+    functions = source[source.index("read_pid()") : source.index("api_ready()")]
+    functions += source[source.index("cleanup()") : source.index("enter_lock()")]
     script = r"""
 set -eu
 API_PID=api.pid WORKER_PID=worker.pid
@@ -189,7 +215,41 @@ if cleanup; then exit 1; fi
 [ "$(read_pid api.pid)" = 123 ]
 [ ! -e worker.pid ]
 echo 789 >api.pid
+LOCK_HELD=0
 cleanup
 [ "$(read_pid api.pid)" = 789 ]
 """
-    subprocess.run([shutil.which("bash")], cwd=tmp_path, input=(functions + script).encode(), check=True)
+    subprocess.run(
+        [shutil.which("bash")], cwd=tmp_path, input=(functions + script).encode(), check=True
+    )
+
+
+@pytest.mark.parametrize("filename", ["api.pid", "worker.pid"])
+def test_failed_pid_write_leaves_no_children(tmp_path, launch, filename):
+    port = free_port()
+    result = launch("start", "--detach", "--port", port, block_pid=filename)
+    assert result.returncode != 0
+    assert filename in result.stderr
+    assert "Running:" not in result.stdout
+    assert (tmp_path / "run" / filename).is_dir()
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", int(port)))
+
+
+@pytest.mark.parametrize("contents", [None, "", "invalid", "-1"])
+def test_stop_reports_unusable_pid(tmp_path, launch, contents):
+    run = tmp_path / "run"
+    run.mkdir()
+    pid = run / "api.pid"
+    if contents is None:
+        pid.mkdir()
+    else:
+        pid.write_text(contents)
+    other = run / "worker.pid"
+    other.write_text("99999999")
+    result = launch("stop")
+    assert result.returncode != 0
+    assert "Stopped (" not in result.stdout
+    assert "invalid or unreadable PID file" in result.stderr
+    assert pid.exists()
+    assert not other.exists()

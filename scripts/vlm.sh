@@ -130,36 +130,62 @@ migrate() {
 
 # Keep the original child PIDs while supervising. A later start can replace
 # the PID files after an external stop, before the foreground loop wakes up.
-read_pid() { cat "$1" 2>/dev/null || true; }
+read_pid() {
+  local pid
+  if [ ! -e "$1" ] && [ ! -L "$1" ]; then return 0; fi
+  if [ -f "$1" ] && [ ! -L "$1" ] && pid="$(cat "$1")" && [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then
+    echo "$pid"
+  else
+    echo "error: invalid or unreadable PID file: $1" >&2
+    return 1
+  fi
+}
 
 alive() {
   [[ "$1" =~ ^[1-9][0-9]*$ ]] && ps -p "$1" -o command= 2>/dev/null | grep -Fq -- "$2"
 }
 
-# stop_one PIDFILE PATTERN PID: TERM, wait up to 10 s, then KILL.
+# Before releasing the startup lock, we own the children even if writing a
+# PID failed or nohup has not exec'd Python yet. Later, verify process identity.
+still_running() {
+  if [ "$3" = startup ]; then
+    # A child can already be a zombie while the EXIT trap runs. Also
+    # exclude a PID that has since been reused by an unrelated process.
+    ps -p "$1" -o ppid=,stat= 2>/dev/null | grep -Eq "^[[:space:]]*$$[[:space:]]+[^Z[:space:]]"
+  else
+    alive "$1" "$2"
+  fi
+}
+
 stop_one() {
-  local pid="$3" i=0
-  [ -n "$pid" ] && [ "$(read_pid "$1")" = "$pid" ] || return 0
-  if alive "$pid" "$2"; then
+  local file="$1" pattern="$2" pid="$3" mode="$4" i=0 recorded
+  if [ "$mode" != startup ]; then
+    recorded="$(read_pid "$file")" || return 1
+    if [ "$mode" = external ]; then pid="$recorded"; fi
+    [ "$pid" = "$recorded" ] || return 0
+  fi
+  [ -n "$pid" ] || return 0
+  if still_running "$pid" "$pattern" "$mode"; then
     kill "$pid" 2>/dev/null || true
-    while alive "$pid" "$2" && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
-    if alive "$pid" "$2"; then
+    while still_running "$pid" "$pattern" "$mode" && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+    if still_running "$pid" "$pattern" "$mode"; then
       kill -9 "$pid" 2>/dev/null || true
       i=0
-      while alive "$pid" "$2" && [ "$i" -lt 20 ]; do sleep 0.1; i=$((i + 1)); done
-      if alive "$pid" "$2"; then
-        echo "error: $2 (PID $pid) is still running; keeping $1" >&2
+      while still_running "$pid" "$pattern" "$mode" && [ "$i" -lt 20 ]; do sleep 0.1; i=$((i + 1)); done
+      if still_running "$pid" "$pattern" "$mode"; then
+        echo "error: $pattern (PID $pid) is still running; keeping $file" >&2
         return 1
       fi
     fi
   fi
-  if [ "$(read_pid "$1")" = "$pid" ]; then rm -f "$1"; fi
+  recorded="$(read_pid "$file")" || return 1
+  if [ "$recorded" = "$pid" ]; then rm -f "$file"; fi
 }
 
 stop_all() {
   local failed=0
-  stop_one "$API_PID" uvicorn "$1" || failed=1
-  stop_one "$WORKER_PID" app.worker "$2" || failed=1
+  stop_one "$API_PID" uvicorn "${2:-}" "$1" || failed=1
+  stop_one "$WORKER_PID" app.worker "${3:-}" "$1" || failed=1
   return "$failed"
 }
 
@@ -190,8 +216,12 @@ cleanup() {
   if [ -n "$TAIL_PID" ]; then kill "$TAIL_PID" 2>/dev/null || true; fi
   # Foreground supervision releases the startup lock. Serialize cleanup
   # with external stop/restart before checking or removing either PID file.
-  if [ "$LOCK_HELD" = 0 ]; then enter_lock stop; fi
-  stop_all "$API_CHILD" "$WORKER_CHILD"
+  if [ "$LOCK_HELD" = 0 ]; then
+    enter_lock stop
+    stop_all foreground "$API_CHILD" "$WORKER_CHILD"
+  else
+    stop_all startup "$API_CHILD" "$WORKER_CHILD"
+  fi
 }
 
 # Hold the same lock through startup and shutdown. A stop during migration
@@ -226,14 +256,16 @@ case "$CMD" in
     ;;
 
   stop)
-    stop_all "$(read_pid "$API_PID")" "$(read_pid "$WORKER_PID")"
+    stop_all external
     echo "Stopped (data dir: $DATA_DIR)"
     ;;
 
   start)
     show_source
     mkdir -p "$LOG_DIR"
-    if alive "$(read_pid "$API_PID")" uvicorn || alive "$(read_pid "$WORKER_PID")" app.worker; then
+    previous_api="$(read_pid "$API_PID")"
+    previous_worker="$(read_pid "$WORKER_PID")"
+    if alive "$previous_api" uvicorn || alive "$previous_worker" app.worker; then
       die "already running for this data dir (pid files in $RUN_DIR); only one worker may run per GPU machine. Stop it first: scripts/vlm.sh stop${ENV_FILE:+ --env-file $ENV_FILE}"
     fi
     "$PY" "$ROOT/scripts/check_port.py" "$HOST" "$PORT" || exit 1
