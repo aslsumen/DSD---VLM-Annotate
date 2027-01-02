@@ -139,17 +139,28 @@ alive() {
 # stop_one PIDFILE PATTERN PID: TERM, wait up to 10 s, then KILL.
 stop_one() {
   local pid="$3" i=0
+  [ -n "$pid" ] && [ "$(read_pid "$1")" = "$pid" ] || return 0
   if alive "$pid" "$2"; then
     kill "$pid" 2>/dev/null || true
     while alive "$pid" "$2" && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
-    if alive "$pid" "$2"; then kill -9 "$pid" 2>/dev/null || true; fi
+    if alive "$pid" "$2"; then
+      kill -9 "$pid" 2>/dev/null || true
+      i=0
+      while alive "$pid" "$2" && [ "$i" -lt 20 ]; do sleep 0.1; i=$((i + 1)); done
+      if alive "$pid" "$2"; then
+        echo "error: $2 (PID $pid) is still running; keeping $1" >&2
+        return 1
+      fi
+    fi
   fi
   if [ "$(read_pid "$1")" = "$pid" ]; then rm -f "$1"; fi
 }
 
 stop_all() {
-  stop_one "$API_PID" uvicorn "$1"
-  stop_one "$WORKER_PID" app.worker "$2"
+  local failed=0
+  stop_one "$API_PID" uvicorn "$1" || failed=1
+  stop_one "$WORKER_PID" app.worker "$2" || failed=1
+  return "$failed"
 }
 
 # A different server can claim the port during migration. Only accept this
@@ -177,15 +188,18 @@ PY
 cleanup() {
   trap - INT TERM EXIT
   if [ -n "$TAIL_PID" ]; then kill "$TAIL_PID" 2>/dev/null || true; fi
+  # Foreground supervision releases the startup lock. Serialize cleanup
+  # with external stop/restart before checking or removing either PID file.
+  if [ "$LOCK_HELD" = 0 ]; then enter_lock stop; fi
   stop_all "$API_CHILD" "$WORKER_CHILD"
 }
 
 # Hold the same lock through startup and shutdown. A stop during migration
 # must wait for the launcher to publish its PIDs or finish cleaning up.
-if [ "$CMD" = start ] || [ "$CMD" = stop ]; then
+enter_lock() {
   mkdir -p "$RUN_DIR"
   exec 9>"$RUN_DIR/start.lock"
-  "$PY" - "$CMD" <<'PYLOCK'
+  "$PY" - "$1" <<'PYLOCK'
 import fcntl
 import sys
 
@@ -197,6 +211,11 @@ except BlockingIOError:
     print("Waiting for the current start or stop to finish...", file=sys.stderr)
     fcntl.flock(9, fcntl.LOCK_EX)
 PYLOCK
+  LOCK_HELD=1
+}
+
+if [ "$CMD" = start ] || [ "$CMD" = stop ]; then
+  enter_lock "$CMD"
 fi
 
 case "$CMD" in
@@ -248,6 +267,7 @@ case "$CMD" in
       if [ "$ready" = 1 ]; then break; fi
       sleep 0.5
     done
+    LOCK_HELD=0
     exec 9>&-
     if [ "$DETACH" = 1 ]; then
       trap - INT TERM EXIT

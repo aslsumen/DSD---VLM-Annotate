@@ -70,6 +70,8 @@ builds the UI. The pip calls are bounded (`--no-cache-dir --disable-pip-version-
 with no output; a failed `pip --upgrade pip` is a warning, not an error, and the lockfile install must succeed.
 The script uses the first `python` (Windows) or `python3` (macOS/Linux) on PATH. To use another one, set `PYTHON`
 to its path, for example `$env:PYTHON = "C:\Python314\python.exe"`.
+On Windows, setup checks and reuses the interpreter in an existing `.venv`. To switch versions, stop the application,
+move `.venv` aside, then rerun setup with the desired `PYTHON`.
 Pass `-SkipInstall` (Windows) or `SKIP_INSTALL=1` (macOS/Linux) to skip the install step when `.venv` already
 matches `backend/requirements.lock.txt`. Then create the first administrator and start the app with
 `scripts/vlm.sh admin` and `scripts/vlm.sh start` (`scripts\vlm.ps1` on Windows; section 3).
@@ -169,6 +171,9 @@ migration for the new API instance to answer `/api/v1/health` and checks that th
 In the foreground, if either process exits, the launcher stops the other and exits with an error.
 After a detached start returns, the processes run independently. Use `stop` to shut them down.
 `stop` waits for an ongoing startup to finish before checking the process IDs.
+If a process survives, the launcher reports an error and keeps its PID file. On Windows, if the launcher cannot
+verify a process, retry `stop` with the same account and elevation level used for `start`. Check the worker has
+exited before restarting.
 
 On Windows, `start` also creates `<data dir>\tmp` and points `TEMP` and `TMP` at it for both processes. This
 matters for uploads: Starlette spools every multipart part over 1 MB to a temporary file, so a Windows temp

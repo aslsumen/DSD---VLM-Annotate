@@ -166,3 +166,30 @@ def test_stop_during_migration_waits_for_both_children(tmp_path, launch):
     assert started.returncode == 0, started.stderr
     assert stopped.returncode == 0, log.read_text()
     assert not list((tmp_path / "run").glob("*.pid"))
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="requires Bash")
+def test_cleanup_keeps_surviving_pid_and_respects_restart(tmp_path):
+    # Run only the shutdown functions. Simulate a process refusing both signals.
+    source = (ROOT / "scripts/vlm.sh").read_text()
+    functions = source[source.index("read_pid()"):source.index("api_ready()")]
+    functions += source[source.index("cleanup()"):source.index("enter_lock()")]
+    script = r"""
+set -eu
+API_PID=api.pid WORKER_PID=worker.pid
+API_CHILD=123 WORKER_CHILD=456 TAIL_PID="" LOCK_HELD=0
+echo 123 >api.pid
+echo 456 >worker.pid
+enter_lock() { [ "$1" = stop ] && LOCK_HELD=1; }
+alive() { [ "$1" = 123 ]; }
+kill() { return 1; }
+sleep() { :; }
+if cleanup; then exit 1; fi
+[ "$LOCK_HELD" = 1 ]
+[ "$(read_pid api.pid)" = 123 ]
+[ ! -e worker.pid ]
+echo 789 >api.pid
+cleanup
+[ "$(read_pid api.pid)" = 789 ]
+"""
+    subprocess.run([shutil.which("bash")], cwd=tmp_path, input=(functions + script).encode(), check=True)

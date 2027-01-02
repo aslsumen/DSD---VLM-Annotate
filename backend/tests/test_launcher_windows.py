@@ -41,7 +41,7 @@ if "alembic" in args and os.path.exists(pause):
 
 @pytest.fixture
 def data_dir(tmp_path):
-    return tmp_path / "donn\u00e9es (1)"
+    return tmp_path / "donn\u00e9es [test] (1)"
 
 
 @pytest.fixture
@@ -215,6 +215,7 @@ def test_commands_leave_the_powershell_session_unchanged(launch):
     assert "Auth mode: REQUIRED" in result.stdout, result.stderr
     assert "auth=[]" in result.stdout
     assert "same=True" in result.stdout
+    assert "same=True" in result.stdout
 
 
 @pytest.mark.parametrize("code_page", [850, 65001])
@@ -237,3 +238,79 @@ def test_admin_password_from_the_pipeline(data_dir, launch, code_page):
     db.close()
     assert verify_password(password, hashes["a@example.com"])
     assert verify_password("password-2027", hashes["b@example.com"])
+
+
+@pytest.mark.parametrize("hidden", [True, False])
+def test_stop_preserves_unconfirmed_pid_and_handles_other_process(data_dir, launch, hidden):
+    run = data_dir / "run"
+    run.mkdir(parents=True)
+    (run / "api.pid").write_text("12345")
+    (run / "worker.pid").write_text("12346")
+    line = "$null" if hidden else "'app.main:app'"
+    result = launch(
+        command=(
+            "function Get-CimInstance($Filter) { if ($Filter -eq 'ProcessId=12345') { "
+            f"[pscustomobject]@{{Name='cmd.exe'; CommandLine={line}}} }} }}; "
+            "function Get-Process { [pscustomobject]@{} | Add-Member ScriptMethod WaitForExit "
+            "{ $false } -PassThru }; "
+            "function cmd { [Console]::Error.WriteLine('attempted taskkill'); $global:LASTEXITCODE=1 }; "
+            r"scripts\vlm.ps1 stop"
+        )
+    )
+    assert result.returncode != 0
+    assert "Stopped (" not in result.stdout
+    assert ("attempted taskkill" in result.stderr) == (not hidden)
+    assert ("Cannot verify PID" if hidden else "Could not confirm termination") in result.stderr
+    assert pid_files(data_dir) == ["api.pid"]
+    (run / "api.pid").unlink()
+
+
+def test_pid_write_failure_stops_new_process(launch):
+    result = launch(
+        command=(
+            "function Set-Content($LiteralPath, $Value) { "
+            "$global:child = Get-Process -Id $Value; throw 'PID write failed' }; "
+            f"try {{ scripts\\vlm.ps1 start -Detach -Port {free_port()} }} "
+            "catch { $_.Exception.Message }; "
+            '"exited=$($global:child.HasExited)"'
+        )
+    )
+    assert "PID write failed" in result.stdout, result.stderr
+    assert "exited=True" in result.stdout
+
+
+def test_foreground_cleanup_after_restart(tmp_path, data_dir, launch):
+    # Hold the supervisor just after it releases the startup lock.
+    command = (
+        "function Write-Host { if ($args[0] -like 'Running:*') { "
+        "[IO.File]::WriteAllText(($env:TEST_DIR + '\\ready'), ''); "
+        "while (Test-Path ($env:TEST_DIR + '\\pause_supervisor')) { "
+        "Start-Sleep -Milliseconds 100 } } }; "
+        f"scripts\\vlm.ps1 start -Port {free_port()}"
+    )
+    pause = tmp_path / "pause_supervisor"
+    pause.touch()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        supervisor = pool.submit(launch, command=command)
+        try:
+            wait_for((tmp_path / "ready").exists, supervisor)
+            assert launch("stop").returncode == 0
+            port = free_port()
+            restarted = launch("start", "-Detach", "-Port", port)
+            assert restarted.returncode == 0, restarted.stderr
+            files = [data_dir / "run" / name for name in ("api.pid", "worker.pid")]
+            new_pids = [path.read_text() for path in files]
+        finally:
+            pause.unlink()
+        assert supervisor.result().returncode == 1
+    assert [path.read_text() for path in files] == new_pids
+    socket.create_connection(("127.0.0.1", int(port)), timeout=2).close()
+
+
+def test_setup_checks_existing_venv(launch):
+    result = launch(
+        command=r"scripts\setup.ps1 -SkipInstall -SkipFrontend",
+        PYTHON="missing-python.exe",
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Setup complete" in result.stdout

@@ -5,7 +5,7 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -SkipFrontend
 #   powershell -ExecutionPolicy Bypass -File scripts\setup.ps1 -SkipInstall   (deps already installed)
 #
-# Set $env:PYTHON to a python.exe to use another interpreter than the first one on PATH.
+# Set $env:PYTHON to select the interpreter when creating a new .venv.
 #
 # The script installs the backend dependencies into .venv, applies Alembic
 # migrations, and (unless -SkipFrontend) installs and builds the React UI.
@@ -30,9 +30,14 @@ function Stop-Setup([string]$message) {
 }
 
 # Check every prerequisite before the slow steps.
-$python = if ($env:PYTHON) { $env:PYTHON } else { "python" }
+$venvPython = Join-Path $root ".venv\Scripts\python.exe"
+$reuseVenv = Test-Path -LiteralPath $venvPython -PathType Leaf
+$python = if ($reuseVenv) { $venvPython } elseif ($env:PYTHON) { $env:PYTHON } else { "python" }
 $pythonHelp = "Install Python 3.14 (winget install -e --id Python.Python.3.14) and retry in a new PowerShell window. " +
     "If it is installed but another python comes first on PATH, set `$env:PYTHON to the full path of its python.exe."
+if ($reuseVenv) {
+    $pythonHelp = "Existing .venv is incompatible. Move it aside and rerun setup with Python 3.12-3.14."
+}
 if (-not (Get-Command $python -ErrorAction SilentlyContinue)) {
     Stop-Setup "Python not found ($python). $pythonHelp"
 }
@@ -55,12 +60,11 @@ if (-not $SkipFrontend) {
     if ($LASTEXITCODE -ne 0) { exit 1 }
 }
 
-if (-not (Test-Path (Join-Path $root ".venv\Scripts\python.exe"))) {
+if (-not $reuseVenv) {
     Write-Host "Creating .venv ..."
     & $python -m venv .venv
     if ($LASTEXITCODE -ne 0) { Stop-Setup "$python -m venv failed" }
 }
-$venvPython = Join-Path $root ".venv\Scripts\python.exe"
 
 if (-not $SkipInstall) {
     Write-Host "Installing backend dependencies ..."

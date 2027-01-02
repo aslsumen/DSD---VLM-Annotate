@@ -44,8 +44,8 @@ function Stop-Script([string]$message) {
 
 $root = Split-Path -Parent $PSScriptRoot
 $py = Join-Path $root ".venv\Scripts\python.exe"
-if (-not (Test-Path $py)) { Stop-Script "$py not found; run first: powershell -ExecutionPolicy Bypass -File scripts\setup.ps1" }
-if ($EnvFile -and -not (Test-Path $EnvFile -PathType Leaf)) { Stop-Script "env file not found: $EnvFile" }
+if (-not (Test-Path -LiteralPath $py)) { Stop-Script "$py not found; run first: powershell -ExecutionPolicy Bypass -File scripts\setup.ps1" }
+if ($EnvFile -and -not (Test-Path -LiteralPath $EnvFile -PathType Leaf)) { Stop-Script "env file not found: $EnvFile" }
 
 function Test-EnvFileDefines([string]$key) {
     return [bool]($envFileText -match ("(?m)^\s*" + [regex]::Escape($key) + "\s*="))
@@ -72,7 +72,7 @@ function Use-DataTempDir {
         finally { $fs.Dispose() }
     }
     catch { Stop-Script "temp dir $tmpDir is not writable: $($_.Exception.Message)" }
-    finally { Remove-Item $probe -Force -ErrorAction SilentlyContinue }
+    finally { Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue }
     $env:TEMP = $tmpDir
     $env:TMP = $tmpDir
 }
@@ -89,8 +89,8 @@ function Invoke-Migrate {
 # Each process runs as `cmd /c python ... >> log 2>&1` (one log per process); the pid
 # file holds the cmd pid, and taskkill /T stops the whole tree.
 function Read-Pid($file) {
-    if (-not (Test-Path $file)) { return 0 }
-    $text = "$(Get-Content $file -Raw)".Trim()
+    if (-not (Test-Path -LiteralPath $file)) { return 0 }
+    $text = "$(Get-Content -LiteralPath $file -Raw)".Trim()
     if ($text -match "^[1-9]\d{0,8}$") { return [int]$text }
     return 0
 }
@@ -99,37 +99,60 @@ function Read-Pid($file) {
 # command line is hidden ($null) when it was started as another user or as administrator.
 function Test-Alive([int]$id, [string]$module) {
     if ($id -eq 0) { return $false }
-    $p = Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction SilentlyContinue
-    return [bool]($p -and $p.Name -eq "cmd.exe" -and ($null -eq $p.CommandLine -or $p.CommandLine.Contains($module)))
+    $p = Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction Stop
+    if (-not $p -or $p.Name -ne "cmd.exe") { return $false }
+    if ([string]::IsNullOrWhiteSpace($p.CommandLine)) {
+        throw "Cannot verify PID $id. Retry as the user who started VLM Annotate."
+    }
+    return $p.CommandLine.Contains($module)
+}
+
+function Stop-Tree([int]$id) {
+    $process = Get-Process -Id $id -ErrorAction Stop
+    cmd /c "taskkill /PID $id /T /F >nul 2>&1"
+    $code = $LASTEXITCODE
+    if (-not $process.WaitForExit(5000) -or $code -ne 0) {
+        throw "Could not confirm termination of tree PID $id (taskkill exit $code)."
+    }
 }
 
 function Stop-One($file, [string]$module, [int]$id) {
-    if (Test-Alive $id $module) { cmd /c "taskkill /PID $id /T /F >nul 2>&1" }
-    # After an external stop, a later start may already have replaced the pid file.
-    if ((Read-Pid $file) -eq $id) { Remove-Item $file -Force -ErrorAction SilentlyContinue }
+    if ($id -eq 0 -or (Read-Pid $file) -ne $id) { return }
+    if (Test-Alive $id $module) { Stop-Tree $id }
+    Remove-Item -LiteralPath $file -Force
 }
 
 function Stop-All([int]$apiId, [int]$workerId) {
-    Stop-One $apiPid "app.main:app" $apiId
-    Stop-One $workerPid "app.worker" $workerId
+    $failures = @()
+    try { Stop-One $apiPid "app.main:app" $apiId }
+    catch { $failures += $_.Exception.Message }
+    try { Stop-One $workerPid "app.worker" $workerId }
+    catch { $failures += $_.Exception.Message }
+    if ($failures) { throw ($failures -join [Environment]::NewLine) }
 }
 
 function Start-Logged($pidFile, $log, $pyArgs) {
     $line = "/c `"`"$py`" $pyArgs >> `"$log`" 2>&1`""
     $p = Start-Process -FilePath cmd.exe -ArgumentList $line -WindowStyle Hidden -PassThru
-    Set-Content -Path $pidFile -Value $p.Id
+    try { Set-Content -LiteralPath $pidFile -Value $p.Id }
+    catch {
+        if (-not $p.HasExited) { Stop-Tree $p.Id }
+        throw
+    }
     return $p
 }
 
 # Hold the same lock through startup and shutdown, as in vlm.sh: a stop during migration
 # waits until the launcher has written its pid files or cleaned up.
-function Enter-Lock {
+function Enter-Lock([switch]$Wait) {
     New-Item -ItemType Directory -Force -Path $runDir | Out-Null
     $waiting = $false
     while ($true) {
         try { return [System.IO.File]::Open((Join-Path $runDir "start.lock"), "OpenOrCreate", "ReadWrite", "None") }
         catch [System.IO.IOException] {
-            if ($Command -eq "start") { Stop-Script "another start or stop is in progress for this data dir" }
+            # Only sharing and lock violations are transient.
+            if (($_.Exception.HResult -band 0xffff) -notin 32, 33) { throw }
+            if (-not $Wait) { Stop-Script "another start or stop is in progress for this data dir" }
             if (-not $waiting) { [Console]::Error.WriteLine("Waiting for the current start or stop to finish...") }
             $waiting = $true
             Start-Sleep -Milliseconds 200
@@ -155,7 +178,7 @@ function Test-ApiReady([string]$instance) {
 
 $script:offsets = @{}
 function Show-NewLog($file) {
-    if (-not (Test-Path $file)) { return }
+    if (-not (Test-Path -LiteralPath $file)) { return }
     $fs = [System.IO.File]::Open($file, "Open", "Read", "ReadWrite")
     try {
         if (-not $script:offsets.ContainsKey($file)) { $script:offsets[$file] = $fs.Length }
@@ -177,14 +200,14 @@ $savedEncoding = $global:OutputEncoding
 $lock = $null
 Push-Location
 try {
-    if ($EnvFile) { $env:VLM_ENV_FILE = (Resolve-Path $EnvFile).Path }
+    if ($EnvFile) { $env:VLM_ENV_FILE = (Resolve-Path -LiteralPath $EnvFile).Path }
     $env:PYTHONUNBUFFERED = "1"
-    Set-Location (Join-Path $root "backend")
+    Set-Location -LiteralPath (Join-Path $root "backend")
 
     # Fail-closed profile defaults: enforce session auth and run against Alembic-managed
     # schema unless the operator explicitly opted out in the environment or env file.
     $effectiveEnvFile = if ($env:VLM_ENV_FILE) { $env:VLM_ENV_FILE } else { Join-Path $root ".env" }
-    $envFileText = if (Test-Path $effectiveEnvFile -PathType Leaf) { Get-Content -Raw -Path $effectiveEnvFile } else { "" }
+    $envFileText = if (Test-Path -LiteralPath $effectiveEnvFile -PathType Leaf) { Get-Content -Raw -LiteralPath $effectiveEnvFile } else { "" }
     if ($OpenLocal) {
         $env:VLM_AUTH_REQUIRED = "false"
     }
@@ -233,7 +256,7 @@ try {
             exit $LASTEXITCODE
         }
         "stop" {
-            $lock = Enter-Lock
+            $lock = Enter-Lock -Wait
             Stop-All (Read-Pid $apiPid) (Read-Pid $workerPid)
             Write-Host "Stopped (data dir: $dataDir)"
         }
@@ -273,7 +296,7 @@ try {
                     if ($api.HasExited -or $worker.HasExited -or (Get-Date) -ge $deadline) {
                         [Console]::Error.WriteLine("error: failed to start; last API and worker log lines:")
                         foreach ($log in $apiLog, $workerLog) {
-                            Get-Content $log -Tail 15 -ErrorAction SilentlyContinue | ForEach-Object { [Console]::Error.WriteLine($_) }
+                            Get-Content -LiteralPath $log -Tail 15 -ErrorAction SilentlyContinue | ForEach-Object { [Console]::Error.WriteLine($_) }
                         }
                         exit 1
                     }
@@ -281,6 +304,7 @@ try {
                     Start-Sleep -Milliseconds 500
                 }
                 $lock.Dispose()
+                $lock = $null
 
                 if ($Detach) {
                     $keepRunning = $true
@@ -301,6 +325,7 @@ try {
             }
             finally {
                 if (-not $keepRunning) {
+                    if (-not $lock) { $lock = Enter-Lock -Wait }
                     Stop-All $(if ($api) { $api.Id } else { 0 }) $(if ($worker) { $worker.Id } else { 0 })
                 }
             }
