@@ -332,6 +332,11 @@ class GeminiAdapter:
                 elapsed = 0.0
 
     def propose(self, request: ProposalRequest) -> list[ProposedInterval]:
+        self.last_usage = {}
+        self.last_requests = 0
+        self.last_diagnostics = {}
+        self.last_provider_events = []
+        self.last_validated_intervals = []
         if not self._api_key and self._client_factory is None:
             raise AdapterUnavailable(
                 "Gemini adapter is not configured: set GEMINI_API_KEY in the environment or .env."
@@ -342,8 +347,6 @@ class GeminiAdapter:
             genai_types = None
 
         client = self._client()
-        self.last_usage = {}
-        self.last_requests = 0
         self.last_diagnostics = {
             "provider_raw_count": 0,
             "adapter_validated_count": 0,
